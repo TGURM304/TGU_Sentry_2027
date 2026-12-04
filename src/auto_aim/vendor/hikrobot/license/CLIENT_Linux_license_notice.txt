@@ -1,0 +1,498 @@
+Open Source Software Licenses
+
+The information in this document applies to this product
+1.  Software Licensed under the Mozilla Public License, version 2.0
+
+  This product includes software licensed under the Mozilla Public License 2.0 .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the Mozilla Public License 2.0:
+
+   Public Suffix List 883ced078a83f9d79a98933145425c221a5e51f0
+   This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+   SPDX-License-Identifier: MPL-2.0
+   Please see below Urls for more details.
+   https://www.mozilla.org/MPL/2.0/
+   https://opensource.org/licenses/MPL-2.0
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+2.  Software Licensed under the UNICODE, INC. LICENSE AGREEMENT
+
+  This product includes software licensed under the UNICODE, INC. LICENSE AGREEMENT .
+  Please see Appendix I below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the UNICODE, INC. LICENSE AGREEMENT:
+
+   ICU for C/C++ (ICU4C) 56
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+3.  Software Licensed under the libjpeg License
+
+  This product includes software licensed under the libjpeg License .
+  Please see Appendix II below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the libjpeg License:
+
+   libjpeg-turbo 3.0.2
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+4.  Software Licensed under the GNU Lesser General Public License v2.1
+
+  This product includes software licensed under the GNU Lesser General Public License v2.1 only .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the GNU Lesser General Public License v2.1 only:
+
+   FFmpeg n8.0
+   Copyright (C) 1991, 1999 Free Software Foundation, Inc.
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+   qwt 6.2.0
+   Copyright (C) 1991, 1999 Free Software Foundation, Inc.
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+
+   SPDX-License-Identifier: LGPL-2.1-only
+   Please see below Urls for more details.
+   https://www.gnu.org/licenses/old-licenses/lgpl-2.1-standalone.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+5.  Software Licensed under the MIT License
+
+  This product includes software licensed under the MIT License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the MIT License:
+
+   libexpat 2.8.2
+   libexpat 2.7.5
+   Microsoft.NETCore.Platforms 1.1.0
+   HarfBuzz 11.1.0
+   NETStandard.Library 2.0.3
+
+   SPDX-License-Identifier: MIT
+   Please see below Urls for more details.
+   https://opensource.org/license/mit/
+   https://spdx.org/licenses/MIT.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+6.  Software Licensed under the GNU General Public License v2.0
+
+  This product includes software licensed under the GNU General Public License v2.0 only .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the GNU General Public License v2.0 only:
+
+   D-Bus dbus-1.13.12
+   Copyright (C) 1989, 1991 Free Software Foundation, Inc.
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA
+
+   SPDX-License-Identifier: GPL-2.0-only
+   Please see below Urls for more details.
+   https://www.gnu.org/licenses/old-licenses/gpl-2.0-standalone.html
+   https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+7.  Software Licensed under the GNU Lesser General Public License v2.1
+
+  This product includes software licensed under the GNU Lesser General Public License v2.1 only .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the GNU Lesser General Public License v2.1 only:
+
+   libusb 1.0.20
+   Copyright (C) 1991, 1999 Free Software Foundation, Inc.
+   51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+   SPDX-License-Identifier: LGPL-2.1-only
+   Please see below Urls for more details.
+   https://www.gnu.org/licenses/old-licenses/lgpl-2.1-standalone.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+8.  Software Licensed under the Proprietary
+
+  This product includes software licensed under the Proprietary .
+  Please see Appendix III below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the Proprietary:
+
+   QT 5.15.17
+   qtbase 5.15.17
+   qtbase 5.15.19
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+9.  Software Licensed under the BSD 2-Clause "Simplified" License
+
+  This product includes software licensed under the BSD 2-Clause "Simplified" License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the BSD 2-Clause "Simplified" License:
+
+   libtiff 4.7.1
+   Copyright (c) 1988-1997 Sam Leffler
+   Copyright (c) 1991-1997 Silicon Graphics, Inc.
+   All rights reserved.
+
+   SPDX-License-Identifier: BSD-2-Clause
+   Please see below Urls for more details.
+   https://opensource.org/licenses/BSD-2-Clause
+   https://spdx.org/licenses/BSD-2-Clause.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+10.  Software Licensed under the libpng License
+
+  This product includes software licensed under the libpng License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the libpng License:
+
+   libpng v1.6.47
+
+   SPDX-License-Identifier: Libpng
+   Please see below Urls for more details.
+   http://www.libpng.org/pub/png/src/libpng-LICENSE.txt
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+11.  Software Licensed under the The zlib License
+
+  This product includes software licensed under the zlib License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the zlib License:
+
+   zlib 1.3.1
+   Copyright notice:
+   
+    (C) 1995-2022 Jean-loup Gailly and Mark Adler
+
+   SPDX-License-Identifier: Zlib
+   Please see below Urls for more details.
+   http://www.zlib.net/zlib_license.html
+   https://opensource.org/licenses/Zlib
+   https://spdx.org/licenses/Zlib.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+12.  Software Licensed under the The zlib License
+
+  This product includes software licensed under the zlib License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the zlib License:
+
+   zlib 1.1.3
+   Copyright notice:
+   
+    (C) 1995-2022 Jean-loup Gailly and Mark Adler
+
+   SPDX-License-Identifier: Zlib
+   Please see below Urls for more details.
+   http://www.zlib.net/zlib_license.html
+   https://opensource.org/licenses/Zlib
+   https://spdx.org/licenses/Zlib.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+13.  Software Licensed under the The zlib License
+
+  This product includes software licensed under the zlib License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the zlib License:
+
+   zlib v1.3.1
+   Copyright notice:
+   
+    (C) 1995-2022 Jean-loup Gailly and Mark Adler
+
+   SPDX-License-Identifier: Zlib
+   Please see below Urls for more details.
+   http://www.zlib.net/zlib_license.html
+   https://opensource.org/licenses/Zlib
+   https://spdx.org/licenses/Zlib.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+14.  Software Licensed under the The zlib License
+
+  This product includes software licensed under the zlib License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the zlib License:
+
+   TinyXML2 11.0.0
+
+   SPDX-License-Identifier: Zlib
+   Please see below Urls for more details.
+   http://www.zlib.net/zlib_license.html
+   https://opensource.org/licenses/Zlib
+   https://spdx.org/licenses/Zlib.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+15.  Software Licensed under the Freetype Project License
+
+  This product includes software licensed under the Freetype Project License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the Freetype Project License:
+
+   freetype 2.4.7
+   Copyright 1996-2002, 2006 by
+     David Turner, Robert Wilhelm, and Werner Lemberg
+
+   SPDX-License-Identifier: FTL
+   Please see below Urls for more details.
+   http://freetype.fis.uniroma2.it/FTL.TXT
+   http://git.savannah.gnu.org/cgit/freetype/freetype2.git/tree/docs/FTL.TXT
+   http://gitlab.freedesktop.org/freetype/freetype/-/raw/master/docs/FTL.TXT
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+16.  Software Licensed under the Freetype Project License
+
+  This product includes software licensed under the Freetype Project License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the Freetype Project License:
+
+   freetype 2.14.1
+   Copyright 1996-2002, 2006 by
+     David Turner, Robert Wilhelm, and Werner Lemberg
+
+   SPDX-License-Identifier: FTL
+   Please see below Urls for more details.
+   http://freetype.fis.uniroma2.it/FTL.TXT
+   http://git.savannah.gnu.org/cgit/freetype/freetype2.git/tree/docs/FTL.TXT
+   http://gitlab.freedesktop.org/freetype/freetype/-/raw/master/docs/FTL.TXT
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+17.  Software Licensed under the Freetype Project License
+
+  This product includes software licensed under the Freetype Project License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the Freetype Project License:
+
+   freetype 2.13.2
+   Copyright 1996-2002, 2006 by
+     David Turner, Robert Wilhelm, and Werner Lemberg
+
+   SPDX-License-Identifier: FTL
+   Please see below Urls for more details.
+   http://freetype.fis.uniroma2.it/FTL.TXT
+   http://git.savannah.gnu.org/cgit/freetype/freetype2.git/tree/docs/FTL.TXT
+   http://gitlab.freedesktop.org/freetype/freetype/-/raw/master/docs/FTL.TXT
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+18.  Software Licensed under the BSD 3-Clause "New" or "Revised" License
+
+  This product includes software licensed under the BSD 3-Clause "New" or "Revised" License .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the BSD 3-Clause "New" or "Revised" License:
+
+   PCRE 8.38
+   PCRE2 pcre2-10.45
+   PCRE2 10.43
+   double-conversion 3.1.5
+   libzip 1.11.4
+   Opus 1.1
+   libpng 1.6.54
+   opus codec 1.1.0
+   libjpeg-turbo 2.1.3
+   libjpeg-turbo 3.0.3
+
+   SPDX-License-Identifier: BSD-3-Clause
+   Please see below Urls for more details.
+   https://opensource.org/licenses/BSD-3-Clause
+   https://www.eclipse.org/org/documents/edl-v10.php
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+19.  Software Licensed under the PNG Reference Library version 2
+
+  This product includes software licensed under the PNG Reference Library version 2 .
+  Please see below for the terms of this license.
+
+  Specifically, the following software included in this product is
+  subject to the PNG Reference Library version 2:
+
+   libpng v1.6.43
+   * Copyright (c) 1995-2018 The PNG Reference Library Authors.
+   * Copyright (c) 2018 Cosmin Truta.
+   * Copyright (c) 2000-2002, 2004, 2006-2018 Glenn Randers-Pehrson.
+   * Copyright (c) 1996-1997 Andreas Dilger.
+   * Copyright (c) 1995-1996 Guy Eric Schalnat, Group 42, Inc.
+   libpng 1.6.55
+   * Copyright (c) 1995-2018 The PNG Reference Library Authors.
+   * Copyright (c) 2018 Cosmin Truta.
+   * Copyright (c) 2000-2002, 2004, 2006-2018 Glenn Randers-Pehrson.
+   * Copyright (c) 1996-1997 Andreas Dilger.
+   * Copyright (c) 1995-1996 Guy Eric Schalnat, Group 42, Inc.
+
+   SPDX-License-Identifier: libpng-2.0
+   Please see below Urls for more details.
+   http://www.libpng.org/pub/png/src/libpng-LICENSE.txt
+   https://spdx.org/licenses/libpng-2.0.html
+
+  All software listed above is copyright by the respective author.
+  Please see the source code for detailed information.
+
+
+20. Disclaimer
+  All software listed in the above is provided without any liability or warranty from their copyright holders.
+
+21. Availability of Source Code
+  Provided that you are interested in all the open source code embedded in this  product,
+  please contact us at (opensource@hikrobotics.com). Noted that you are responsible for copying and mailing a hard copy at your request.
+  The software supplier will provide you with the respective source code and materials for a charge covering the cost of
+  performing such distribution (such as the cost of media, and shipping) in accordance with the terms and conditions of the applicable licenses.
+
+Appendix I
+   
+UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
+See Terms of Use for definitions of Unicode Inc.'s
+Data Files and Software.
+
+NOTICE TO USER: Carefully read the following legal agreement.
+BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
+DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
+YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT.
+IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
+THE DATA FILES OR SOFTWARE.
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright ? 1991-2019 Unicode, Inc. All rights reserved.
+Distributed under the Terms of Use in https://www.unicode.org/copyright.html.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Unicode data files and any associated documentation
+(the "Data Files") or Unicode software and any associated documentation
+(the "Software") to deal in the Data Files or Software
+without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, and/or sell copies of
+the Data Files or Software, and to permit persons to whom the Data Files
+or Software are furnished to do so, provided that either
+(a) this copyright and permission notice appear with all copies
+of the Data Files or Software, or
+(b) this copyright and permission notice appear in associated
+Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
+NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
+DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder
+shall not be used in advertising or otherwise to promote the sale,
+use or other dealings in these Data Files or Software without prior
+written authorization of the copyright holder.
+
+Appendix II
+   
+LICENSE TERMS (ships as a part of the libjpeg package in the README file)
+=============
+
+1. We don't promise that this software works.  (But if you find any bugs,
+   please let us know!)
+2. You can use this software for whatever you want.  You don't have to pay us.
+3. You may not pretend that you wrote this software.  If you use it in a
+   program, you must acknowledge somewhere in your documentation that
+   you've used the IJG code.
+
+In legalese:
+
+The authors make NO WARRANTY or representation, either express or implied,
+with respect to this software, its quality, accuracy, merchantability, or
+fitness for a particular purpose.  This software is provided "AS IS", and you,
+its user, assume the entire risk as to its quality and accuracy.
+
+This software is copyright (C) 1991-2016, Thomas G. Lane, Guido Vollbeding.
+All Rights Reserved except as specified below.
+
+Permission is hereby granted to use, copy, modify, and distribute this
+software (or portions thereof) for any purpose, without fee, subject to these
+conditions:
+(1) If any part of the source code for this software is distributed, then this
+README file must be included, with this copyright and no-warranty notice
+unaltered; and any additions, deletions, or changes to the original files
+must be clearly indicated in accompanying documentation.
+(2) If only executable code is distributed, then the accompanying
+documentation must state that "this software is based in part on the work of
+the Independent JPEG Group".
+(3) Permission for use of this software is granted only if the user accepts
+full responsibility for any undesirable consequences; the authors accept
+NO LIABILITY for damages of any kind.
+
+These conditions apply to any software derived from or based on the IJG code,
+not just to the unmodified library.  If you use our work, you ought to
+acknowledge us.
+
+Permission is NOT granted for the use of any IJG author's name or company name
+in advertising or publicity relating to this software or products derived from
+it.  This software may be referred to only as "the Independent JPEG Group's
+software".
+
+We specifically permit and encourage the use of this software as the basis of
+commercial products, provided that all warranty or liability claims are
+assumed by the product vendor.
+
+Appendix III
+   
+
