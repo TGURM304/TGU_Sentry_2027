@@ -29,6 +29,10 @@ namespace host_serial {
         }
     } // namespace
 
+    bool is_open() {
+        return port >= 0;
+    }
+
     void init(const std::string &path, int baud_rate) {
         if (port >= 0) throw std::logic_error("serial input already open");
         const auto speed = serial_speed(baud_rate);

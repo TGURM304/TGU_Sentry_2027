@@ -9,6 +9,8 @@ namespace host_serial {
     // One reader owns init, process_rx, and close. Input is nonblocking.
     void init(const std::string &device, int baud_rate);
 
+    bool is_open();
+
     bool process_rx(); // false on EOF/disconnect; init again to reopen.
     void close();
 }

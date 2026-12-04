@@ -11,14 +11,9 @@ namespace host_packets {
 
         std::uint32_t timestamp{}; // 下位机状态快照时间，ms
 
-        float raw_accel[3]{}; // m/s²
-        float raw_gyro[3]{}; // rad/s
-        float temperature{}; // °C
         float accel[3]{}; // m/s²
         float gyro[3]{}; // rad/s
         float quaternion[4]{}; // w, x, y, z
-        float roll{}, pitch{}, yaw{}; // rad
-        float yaw_total_angle{}; // rad
     };
 
     struct GimbalState {

@@ -1,0 +1,18 @@
+host_comm:
+  ros__parameters:
+    # 串口设备
+    device: /dev/ttyACM0
+    # 波特率
+    baud_rate: 921600
+    # 串口接收轮询间隔，单位 ms
+    poll_period_ms: 1
+    # 超时重连时间间隔
+    reconnect_period_ms: 1000
+    # /host_comm/status 诊断消息的发布间隔，单位 ms
+    status_period_ms: 500
+    # 神秘sim_time
+    use_sim_time: false
+    # IMU超时时间
+    imu_timeout_ms: 500
+    # IMU 消息的 header.frame_id
+    imu_frame_id: imu_link
