@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>host_comm</name>
+  <version>0.1.0</version>
+  <description>Typed MCU telemetry receiver for Linux.</description>
+  <maintainer email="interweave@qq.com">Interweave</maintainer>
+  <license>Unspecified</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
