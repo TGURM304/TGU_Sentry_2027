@@ -1,4 +1,4 @@
-"""Start the USB camera and Foxglove Bridge."""
+"""启动 USB 相机和 Foxglove Bridge"""
 
 import os
 

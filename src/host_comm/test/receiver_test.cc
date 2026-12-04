@@ -19,7 +19,7 @@ namespace {
         std::uint8_t bytes[5];
     };
 #pragma pack(pop)
-    // Fixed test vectors generated independently with Python binascii.crc_hqx.
+    // 使用 Python binascii.crc_hqx 独立生成的固定测试数据
     constexpr std::uint8_t sample[] = {0xa5, 0x5a, 0x20, 0x01, 0x05, 0x00, 0x05, 0xe0, 0xff, 0x11, 0x00, 0x66, 0xd9};
     constexpr std::uint8_t old_layout[] = {0xa5, 0x5a, 0x20, 0x01, 0x01, 0x00, 0x05, 0x99, 0x08};
 
@@ -35,7 +35,7 @@ namespace {
         EXPECT_FALSE(host_comm::receive(other));
         ASSERT_TRUE(host_comm::receive(value));
         EXPECT_EQ(value.channel, 5);
-        // Copy packed array elements to aligned scalars for gtest.
+        // 将紧凑数组元素复制到对齐的标量后交给 gtest
         EXPECT_EQ(+value.samples[0], -32);
         EXPECT_EQ(+value.samples[1], 17);
         EXPECT_FALSE(host_comm::receive(value));

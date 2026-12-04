@@ -3,8 +3,8 @@
 #include <cstdint>
 
 namespace host_packets {
-    // 每种包使用唯一的 ID，按传输方向从对应范围选取，其余范围保留。
-    // 0x100–0x1FF：下位机 → 上位机；0x200–0x2FF：上位机 → 下位机。
+    // 每种包使用唯一的 ID，按传输方向从对应范围选取，其余范围保留
+    // 0x100–0x1FF：下位机 → 上位机；0x200–0x2FF：上位机 → 下位机
 #pragma pack(push, 1)
     struct Imu {
         static constexpr std::uint16_t ID = 0x101;

@@ -1,4 +1,4 @@
-"""Start MCU telemetry and Foxglove Bridge with the vehicle configuration."""
+"""使用整车配置启动下位机遥测与 Foxglove Bridge"""
 
 import os
 

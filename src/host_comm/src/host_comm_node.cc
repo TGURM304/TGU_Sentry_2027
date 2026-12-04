@@ -28,7 +28,7 @@ namespace host_comm {
     public:
         HostCommNode() : Node("host_comm") {
             load_parameters();
-            // Add telemetry publishers and their packet handlers here.
+            // 在此添加遥测发布者与对应的数据包处理函数
             imu_publisher_ = create_publisher<ImuMessage>("~/imu", rclcpp::SensorDataQoS());
             status_publisher_ = create_publisher<DiagnosticArray>("~/status", 5);
             add_receiver(&HostCommNode::publish_imu);
@@ -133,7 +133,7 @@ namespace host_comm {
                 ++invalid_imu_;
                 return;
             }
-            // MCU quaternion is w, x, y, z; ROS stores named x, y, z, w fields.
+            // 下位机四元数顺序为 w、x、y、z，ROS 按字段名赋值
             const double w = packet.quaternion[0];
             const double x = packet.quaternion[1];
             const double y = packet.quaternion[2];

@@ -1,4 +1,4 @@
-"""Check the ROS entry point against an independent encoder and pseudo-terminal."""
+"""使用独立编码器和伪终端验证 ROS 节点入口"""
 
 import binascii
 import math

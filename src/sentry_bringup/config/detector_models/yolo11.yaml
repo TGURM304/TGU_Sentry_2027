@@ -1,0 +1,57 @@
+model_path: ../../models/yolo11.xml
+input_rgb: true
+input_scale: 0.00392156862745098
+padding_value: 0
+center_padding: false
+
+# [1,50,N]，前四项是目标框，随后为联合类别分数和四个 XY
+# 无单独目标分数与颜色通道，直接使用最大类别分数和类别的颜色映射
+output:
+  layout: channels_first
+  keypoint_offset: 42
+  keypoint_order: [ 0, 3, 2, 1 ]
+  class_offset: 4
+  color_offset: -1
+  score_offset: -1
+  score_sigmoid: false
+
+# 顺序来自模型原始类别表，同一编号可对应不同颜色和装甲板尺寸
+classes:
+  - { label: sentry, type: small, color: blue }
+  - { label: sentry, type: small, color: red }
+  - { label: sentry, type: small, color: off }
+  - { label: one, type: small, color: blue }
+  - { label: one, type: small, color: red }
+  - { label: one, type: small, color: off }
+  - { label: two, type: small, color: blue }
+  - { label: two, type: small, color: red }
+  - { label: two, type: small, color: off }
+  - { label: three, type: small, color: blue }
+  - { label: three, type: small, color: red }
+  - { label: three, type: small, color: off }
+  - { label: four, type: small, color: blue }
+  - { label: four, type: small, color: red }
+  - { label: four, type: small, color: off }
+  - { label: five, type: small, color: blue }
+  - { label: five, type: small, color: red }
+  - { label: five, type: small, color: off }
+  - { label: outpost, type: small, color: blue }
+  - { label: outpost, type: small, color: red }
+  - { label: outpost, type: small, color: off }
+  - { label: base, type: big, color: blue }
+  - { label: base, type: big, color: red }
+  - { label: base, type: big, color: off }
+  - { label: base, type: big, color: purple }
+  - { label: base, type: small, color: blue }
+  - { label: base, type: small, color: red }
+  - { label: base, type: small, color: off }
+  - { label: base, type: small, color: purple }
+  - { label: three, type: big, color: blue }
+  - { label: three, type: big, color: red }
+  - { label: three, type: big, color: off }
+  - { label: four, type: big, color: blue }
+  - { label: four, type: big, color: red }
+  - { label: four, type: big, color: off }
+  - { label: five, type: big, color: blue }
+  - { label: five, type: big, color: red }
+  - { label: five, type: big, color: off }

@@ -132,7 +132,7 @@ namespace auto_aim {
         }
 
         void capture() {
-            // One buffer may be encoded while another is queued for preview.
+            // 一帧编码期间，另一帧可以等待预览
             std::array<sensor_msgs::msg::Image::SharedPtr, 3> image_buffers;
             for (auto &image: image_buffers)
                 image = std::make_shared<sensor_msgs::msg::Image>();
@@ -188,8 +188,8 @@ namespace auto_aim {
         void publish_frame(const CameraFrame &frame,
                            const sensor_msgs::msg::Image::SharedPtr &image) {
             auto stamp = now();
-            // Map the local receipt time into ROS time. Device ticks need separate synchronization.
-            // With simulated time, use the current ROS time without subtracting wall-clock duration.
+            // 将本机收帧时刻映射到 ROS 时间，设备计数需要单独同步
+            // 使用仿真时间时直接采用当前 ROS 时间
             if (!get_clock()->ros_time_is_active()) {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     SteadyClock::now() - frame.received_at);
@@ -243,7 +243,7 @@ namespace auto_aim {
             }
             preview_message_.header = image->header;
             try {
-                // Read-only view. The shared message keeps its pool buffer alive.
+                // 只读图像视图，共享消息持有缓冲区的所有权
                 const cv::Mat view(image->height, image->width, CV_8UC3,
                                    const_cast<std::uint8_t *>(image->data.data()), image->step);
                 if (!cv::imencode(".jpg", view, preview_message_.data, jpeg_parameters_)) {

@@ -1,0 +1,28 @@
+# 相对当前模型配置目录，XML 和配套 BIN 须一起更换
+model_path: ../../models/sp_yolov5.xml
+input_rgb: true
+input_scale: 0.00392156862745098
+padding_value: 0
+center_padding: false
+
+# [1,N,22]，每行依次为四个 XY、目标分数、颜色分数和编号分数
+output:
+  layout: candidates_first
+  keypoint_offset: 0
+  keypoint_order: [ 0, 3, 2, 1 ]
+  class_offset: 13
+  color_offset: 9
+  score_offset: 8
+  score_sigmoid: true
+
+colors: [ blue, red, off, purple ]
+classes:
+  - { label: sentry, type: small }
+  - { label: one, type: big }
+  - { label: two, type: small }
+  - { label: three, type: small }
+  - { label: four, type: small }
+  - { label: five, type: small }
+  - { label: outpost, type: small }
+  - { label: base, type: big }
+  - { label: not_armor, type: unknown, enabled: false }
