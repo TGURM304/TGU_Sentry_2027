@@ -1,6 +1,7 @@
 /build/
 /install/
 /log/
+/MvSdkLog/
 
 __pycache__/
 *.py[cod]

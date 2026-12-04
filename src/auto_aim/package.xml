@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>auto_aim</name>
+  <version>0.1.0</version>
+  <description>Auto aim algorithms and USB industrial camera support.</description>
+  <maintainer email="interweave@qq.com">Interweave</maintainer>
+  <license>Unspecified</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>libopencv-dev</depend>
+  <depend>rclcpp</depend>
+  <depend>rcl_interfaces</depend>
+  <depend>sensor_msgs</depend>
+  <depend>diagnostic_msgs</depend>
+  <depend>std_msgs</depend>
+  <exec_depend>libusb-1.0-0</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
