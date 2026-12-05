@@ -3,7 +3,6 @@
 #include <cmath>
 #include <iomanip>
 #include <limits>
-#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -12,9 +11,6 @@
 
 namespace auto_aim {
     namespace {
-        std::mutex sdk_mutex;
-        unsigned int sdk_users = 0;
-
         void check(int result, const char *operation) {
             if (result == MV_OK) return;
             std::ostringstream message;
@@ -23,16 +19,15 @@ namespace auto_aim {
             throw std::runtime_error(message.str());
         }
 
-        void acquire_sdk() {
-            std::lock_guard lock(sdk_mutex);
-            if (sdk_users == 0) check(MV_CC_Initialize(), "MV_CC_Initialize");
-            ++sdk_users;
-        }
+        struct SdkRuntime {
+            SdkRuntime() {
+                check(MV_CC_Initialize(), "MV_CC_Initialize");
+            }
 
-        void release_sdk() noexcept {
-            std::lock_guard lock(sdk_mutex);
-            if (--sdk_users == 0) MV_CC_Finalize();
-        }
+            ~SdkRuntime() {
+                MV_CC_Finalize();
+            }
+        };
 
         template<std::size_t Size>
         std::string device_string(const unsigned char (&text)[Size]) {
@@ -61,6 +56,8 @@ namespace auto_aim {
              (!std::isfinite(*config_.frame_rate) || *config_.frame_rate <= 0))) {
             throw std::invalid_argument("Invalid exposure, gain or frame rate");
         }
+        // SDK 热插拔线程保持到进程退出，重连只销毁设备句柄
+        static const SdkRuntime sdk;
     }
 
     Camera::~Camera() {
@@ -69,8 +66,6 @@ namespace auto_aim {
 
     void Camera::open() {
         close();
-        acquire_sdk();
-        sdk_acquired_ = true;
         try {
             MV_CC_DEVICE_INFO_LIST devices{};
             check(MV_CC_EnumDevices(MV_USB_DEVICE, &devices), "MV_CC_EnumDevices");
@@ -131,10 +126,6 @@ namespace auto_aim {
         handle_ = nullptr;
         opened_ = false;
         grabbing_ = false;
-        if (sdk_acquired_) {
-            release_sdk();
-            sdk_acquired_ = false;
-        }
     }
 
     bool Camera::is_connected() const {

@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(auto_aim LANGUAGES CXX)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcl_interfaces REQUIRED)
@@ -67,6 +71,13 @@ target_compile_options(camera_node PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(camera_node auto_aim_camera Threads::Threads)
 ament_target_dependencies(camera_node rclcpp rcl_interfaces sensor_msgs diagnostic_msgs std_msgs)
 install(TARGETS camera_node DESTINATION lib/${PROJECT_NAME})
+
+add_executable(auto_aim_node src/auto_aim_node.cpp)
+target_compile_features(auto_aim_node PRIVATE cxx_std_20)
+target_compile_options(auto_aim_node PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(auto_aim_node auto_aim_camera auto_aim_detector Threads::Threads)
+ament_target_dependencies(auto_aim_node rclcpp rcl_interfaces sensor_msgs diagnostic_msgs std_msgs)
+install(TARGETS auto_aim_node DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)
