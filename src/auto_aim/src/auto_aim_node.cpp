@@ -1,5 +1,6 @@
 #include "camera/camera.hpp"
 #include "detector/detector.hpp"
+#include "solver/pose_solver.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,10 @@
 #include <vector>
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <geometry_msgs/msg/pose_array.hpp>
+#include <interfaces/msg/armor_pose_array.hpp>
+#include <opencv2/calib3d.hpp>
+#include <opencv2/core/quaternion.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
@@ -53,6 +58,23 @@ namespace auto_aim {
             const auto config = load_detector_config(config_path);
             detector_ = make_detector(config);
             device_ = config.device;
+            PoseSolverConfig pose_config;
+            pose_config.image_size.width = declare_parameter("calibration_width", 0, descriptor);
+            pose_config.image_size.height = declare_parameter("calibration_height", 0, descriptor);
+            const auto matrix = declare_parameter("camera_matrix", std::vector<double>{}, descriptor);
+            const auto distortion = declare_parameter("distortion_coefficients",
+                                                      std::vector<double>{}, descriptor);
+            if (matrix.size() != 9 || distortion.size() != 5)
+                throw std::invalid_argument(
+                    "Camera calibration requires nine matrix values and five distortion values");
+            std::copy(matrix.begin(), matrix.end(), pose_config.camera_matrix.val);
+            std::copy(distortion.begin(), distortion.end(), pose_config.distortion.val);
+            pose_config.small_armor_width_m = declare_parameter("small_armor_width_m", 0.0, descriptor);
+            pose_config.big_armor_width_m = declare_parameter("big_armor_width_m", 0.0, descriptor);
+            pose_config.lightbar_length_m = declare_parameter("lightbar_length_m", 0.0, descriptor);
+            pose_config.max_reprojection_rms_px =
+                    declare_parameter("max_reprojection_rms_px", 0.0, descriptor);
+            pose_solver_ = std::make_unique<PoseSolver>(pose_config);
             const int timeout_ms = declare_parameter("frame_timeout_ms", 1000, descriptor);
             const int read_ms = declare_parameter("read_timeout_ms", 100, descriptor);
             const int reconnect_ms = declare_parameter("reconnect_period_ms", 1000, descriptor);
@@ -77,6 +99,8 @@ namespace auto_aim {
             preview_publisher_ = create_publisher<sensor_msgs::msg::CompressedImage>(
                 "~/image/compressed", qos);
             status_publisher_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("~/status", 5);
+            pose_publisher_ = create_publisher<geometry_msgs::msg::PoseArray>("~/poses", qos);
+            armor_publisher_ = create_publisher<interfaces::msg::ArmorPoseArray>("~/armors", qos);
             preview_timer_ = create_wall_timer(std::chrono::nanoseconds{
                                                    static_cast<std::chrono::nanoseconds::rep>(preview_ns)
                                                }, [this] { publish_preview(); });
@@ -119,6 +143,7 @@ namespace auto_aim {
             std::array<std::shared_ptr<Frame>, 5> buffers;
             for (auto &frame: buffers) frame = std::make_shared<Frame>();
             while (!stopping_ && rclcpp::ok(get_node_base_interface()->get_context())) {
+                bool disconnected = false;
                 try {
                     camera_->open();
                     auto last_frame = SteadyClock::now();
@@ -173,8 +198,10 @@ namespace auto_aim {
                     }
                 } catch (const std::exception &error) {
                     std::lock_guard lock(mutex_);
+                    disconnected = connected_;
                     connected_ = false;
-                    if (camera_error_ != error.what()) RCLCPP_WARN(get_logger(), "%s", error.what());
+                    if (camera_error_ != error.what())
+                        RCLCPP_WARN(get_logger(), "%s", error.what());
                     camera_error_ = error.what();
                 }
                 camera_->close();
@@ -182,6 +209,17 @@ namespace auto_aim {
                 connected_ = false;
                 pending_image_.reset();
                 preview_image_.reset();
+                preview_poses_.clear();
+                pose_count_ = 0;
+                if (disconnected && rclcpp::ok(get_node_base_interface()->get_context())) {
+                    geometry_msgs::msg::PoseArray empty_poses;
+                    empty_poses.header.stamp = now();
+                    empty_poses.header.frame_id = camera_frame_id_;
+                    pose_publisher_->publish(empty_poses);
+                    interfaces::msg::ArmorPoseArray empty_armors;
+                    empty_armors.header = empty_poses.header;
+                    armor_publisher_->publish(empty_armors);
+                }
                 wake_.wait_for(lock, reconnect_period_, [this] { return stopping_.load(); });
             }
         }
@@ -202,10 +240,57 @@ namespace auto_aim {
                 try {
                     const auto start = SteadyClock::now();
                     auto detections = detector_->detect(image->camera.image);
+                    const auto detected = SteadyClock::now();
+                    auto poses = pose_solver_->solve(detections, image->camera.image.size());
                     const auto finished = SteadyClock::now();
-                    const double detect_ms = std::chrono::duration<double, std::milli>(finished - start).count();
+                    const double detect_ms = std::chrono::duration<double, std::milli>(detected - start).count();
+                    const double pose_ms = std::chrono::duration<double, std::milli>(finished - detected).count();
                     const double latency_ms = std::chrono::duration<double, std::milli>(
                         finished - image->camera.received_at).count();
+                    geometry_msgs::msg::PoseArray pose_message;
+                    pose_message.header = image->header;
+                    interfaces::msg::ArmorPoseArray armor_message;
+                    armor_message.header = image->header;
+                    const bool publish_poses = pose_publisher_->get_subscription_count() > 0;
+                    const bool publish_armors = armor_publisher_->get_subscription_count() > 0;
+                    if (publish_poses || publish_armors) {
+                        if (publish_poses) pose_message.poses.reserve(poses.size());
+                        if (publish_armors) armor_message.armors.reserve(poses.size());
+                        for (const auto &armor: poses) {
+                            geometry_msgs::msg::Pose pose;
+                            pose.position.x = armor.position_camera_m[0];
+                            pose.position.y = armor.position_camera_m[1];
+                            pose.position.z = armor.position_camera_m[2];
+                            cv::Matx33d rotation;
+                            cv::Rodrigues(armor.rotation_vector, rotation);
+                            const auto quaternion = cv::Quatd::createFromRotMat(rotation);
+                            pose.orientation.w = quaternion.w;
+                            pose.orientation.x = quaternion.x;
+                            pose.orientation.y = quaternion.y;
+                            pose.orientation.z = quaternion.z;
+                            if (publish_poses) pose_message.poses.push_back(pose);
+                            if (publish_armors) {
+                                interfaces::msg::ArmorPose armor_pose;
+                                armor_pose.pose = pose;
+                                armor_pose.label = armor.detection.label;
+                                armor_pose.color = armor.detection.color;
+                                armor_pose.confidence = armor.detection.confidence;
+                                armor_pose.reprojection_rms_px = armor.reprojection_rms_px;
+                                switch (armor.detection.type) {
+                                    case ArmorType::small:
+                                        armor_pose.armor_type = interfaces::msg::ArmorPose::TYPE_SMALL;
+                                        break;
+                                    case ArmorType::big:
+                                        armor_pose.armor_type = interfaces::msg::ArmorPose::TYPE_BIG;
+                                        break;
+                                    default:
+                                        armor_pose.armor_type = interfaces::msg::ArmorPose::TYPE_UNKNOWN;
+                                        break;
+                                }
+                                armor_message.armors.push_back(std::move(armor_pose));
+                            }
+                        }
+                    }
                     std::lock_guard lock(mutex_);
                     // 断线前的推理和超时结果不能更新当前连接的检测状态
                     if (!connected_ || image->connection_id != connection_id_ ||
@@ -213,13 +298,18 @@ namespace auto_aim {
                         continue;
                     ++processed_frames_;
                     detection_count_ = detections.size();
+                    pose_count_ = poses.size();
                     detect_ms_ = detect_ms;
+                    pose_ms_ = pose_ms;
                     latency_ms_ = latency_ms;
                     last_processed_at_ = finished;
                     error_.clear();
-                    if (connected_ && preview_publisher_->get_subscription_count() > 0) {
+                    if (publish_poses) pose_publisher_->publish(pose_message);
+                    if (publish_armors) armor_publisher_->publish(armor_message);
+                    if (preview_publisher_->get_subscription_count() > 0) {
                         preview_image_ = std::move(image);
                         preview_detections_ = std::move(detections);
+                        preview_poses_ = std::move(poses);
                     }
                 } catch (const std::exception &error) {
                     {
@@ -228,6 +318,8 @@ namespace auto_aim {
                         ++failed_frames_;
                         error_ = error.what();
                         preview_image_.reset();
+                        preview_poses_.clear();
+                        pose_count_ = 0;
                     }
                     RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
                                           "Image processing failed: %s", error.what());
@@ -238,6 +330,7 @@ namespace auto_aim {
         void publish_preview() {
             std::shared_ptr<const Frame> image;
             std::vector<ArmorDetection> detections;
+            std::vector<ArmorPose> poses;
             {
                 std::lock_guard lock(mutex_);
                 if (!preview_image_) return;
@@ -249,6 +342,7 @@ namespace auto_aim {
                 }
                 image = std::move(preview_image_);
                 detections = std::move(preview_detections_);
+                poses = std::move(preview_poses_);
             }
             try {
                 // 仅有预览订阅者时复制绘图，保持原始图像只读
@@ -275,6 +369,17 @@ namespace auto_aim {
                     const auto label = armor.color + " " + armor.label + " " +
                                        cv::format("%.2f", armor.confidence);
                     cv::putText(preview_canvas_, label, points[0], cv::FONT_HERSHEY_SIMPLEX, 0.6, color, 2);
+                }
+                for (const auto &armor: poses) {
+                    for (const auto &point: armor.projected_corners)
+                        cv::circle(preview_canvas_, point, 3, cv::Scalar(255, 255, 255), -1, cv::LINE_AA);
+                    const auto text = cv::format("X %.2f Y %.2f Z %.2f m  RMS %.1f px",
+                                                 armor.position_camera_m[0], armor.position_camera_m[1],
+                                                 armor.position_camera_m[2], armor.reprojection_rms_px);
+                    const auto anchor = armor.detection.corners[3];
+                    cv::putText(preview_canvas_, text,
+                                {static_cast<int>(anchor.x), static_cast<int>(anchor.y + 24)},
+                                cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255, 255, 255), 2);
                 }
                 preview_message_.header = image->header;
                 if (!cv::imencode(".jpg", preview_canvas_, preview_message_.data, jpeg_parameters_))
@@ -351,19 +456,24 @@ namespace auto_aim {
                 add("preview_failed_frames", preview_failed_frames_);
                 add("fps", fps);
                 add("detect_ms", detect_ms_);
+                add("pose_ms", pose_ms_);
                 add("image_latency_ms", latency_ms_);
                 add("detections", detection_count_);
+                add("poses", pose_count_);
             }
             message.status.push_back(std::move(status));
             status_publisher_->publish(message);
         }
 
         std::unique_ptr<Detector> detector_;
+        std::unique_ptr<PoseSolver> pose_solver_;
         std::unique_ptr<Camera> camera_;
         std::string device_, camera_frame_id_;
         Milliseconds frame_timeout_{1000}, read_timeout_{100}, reconnect_period_{1000};
         rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr preview_publisher_;
         rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr status_publisher_;
+        rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr pose_publisher_;
+        rclcpp::Publisher<interfaces::msg::ArmorPoseArray>::SharedPtr armor_publisher_;
         rclcpp::TimerBase::SharedPtr preview_timer_, status_timer_;
         sensor_msgs::msg::CompressedImage preview_message_;
         cv::Mat preview_canvas_;
@@ -375,6 +485,7 @@ namespace auto_aim {
         std::uint64_t connection_id_ = 0;
         std::shared_ptr<const Frame> pending_image_, preview_image_;
         std::vector<ArmorDetection> preview_detections_;
+        std::vector<ArmorPose> preview_poses_;
         SteadyClock::time_point last_processed_at_{}, last_received_at_{};
         SteadyClock::time_point fps_sample_at_ = SteadyClock::now();
         std::uint64_t received_frames_ = 0, processed_frames_ = 0, replaced_frames_ = 0;
@@ -382,8 +493,8 @@ namespace auto_aim {
         std::uint64_t preview_failed_frames_ = 0;
         std::uint64_t read_timeouts_ = 0, device_timestamp_ = 0, fps_sample_received_ = 0;
         std::uint32_t sequence_ = 0;
-        std::size_t detection_count_ = 0;
-        double detect_ms_ = 0, latency_ms_ = 0;
+        std::size_t detection_count_ = 0, pose_count_ = 0;
+        double detect_ms_ = 0, pose_ms_ = 0, latency_ms_ = 0;
         std::string error_, camera_error_, preview_error_;
         std::thread worker_, capture_worker_;
     };

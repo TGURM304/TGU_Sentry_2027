@@ -16,6 +16,18 @@ auto_aim:
     bayer_conversion_quality: 0 # 0 快速，1 均衡，2 最优，3 最优+
     camera_frame_id: camera_optical_frame
 
+    # PnP 内参须与当前相机分辨率和镜头设置对应
+    calibration_width: 1440
+    calibration_height: 1080
+    camera_matrix: [1804.732870826014, 0.0, 699.2553888553208, 0.0, 1801.5524133344552, 565.5724890898845, 0.0, 0.0, 1.0]
+    distortion_coefficients: [-0.07872401754824426, 0.13600600141212216, -0.0003433336633584451, -0.00020620460656843034, -0.011610267305318868]
+
+    # 装甲板尺寸对应模型的四个灯条端点，单位为 m
+    small_armor_width_m: 0.135
+    big_armor_width_m: 0.230
+    lightbar_length_m: 0.056
+    max_reprojection_rms_px: 6.3
+
     # 检测结果 JPEG 预览
-    preview_fps: 24.0
+    preview_fps: 30.0
     jpeg_quality: 50
