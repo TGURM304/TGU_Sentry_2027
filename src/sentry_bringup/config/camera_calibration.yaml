@@ -1,0 +1,33 @@
+camera_calibration:
+  ros__parameters:
+    # 图像来源与数据路径，相对路径以工作区根目录为基准
+    image_topic: /camera/image_raw
+    image_directory: data/camera_calibration/circles
+
+    # 运行周期
+    image_timeout_ms: 1000
+    status_period_ms: 1000
+    preview_fps: 5.0
+
+    # 交错圆点板，以下均为示例值，使用前按实物修改
+    # 每行圆点数与行数，相邻行沿水平方向错开半个列间距
+    board_columns: 4
+    board_rows: 11
+    # 圆点颜色，black 对应白底黑点，white 对应黑底白点
+    circle_color: black
+    # 同一行相邻圆心的水平间距，单位为 mm
+    column_spacing_mm: 20.0
+    # 相邻两行圆心所在直线的垂直间距，单位为 mm
+    row_spacing_mm: 10.0
+    minimum_views: 12
+    # 每个位置、大小和倾斜方向的采样目标，仅用于进度提示
+    coverage_views_per_bin: 2
+
+    # Foxglove JPEG 预览
+    preview_width: 960
+    jpeg_quality: 70
+
+camera:
+  ros__parameters:
+    # 其余相机设置沿用 camera.yaml，标定时降低帧率以减少原始图像传输
+    frame_rate: 50.0
