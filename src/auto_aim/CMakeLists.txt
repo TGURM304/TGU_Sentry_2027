@@ -65,13 +65,6 @@ install(TARGETS auto_aim_detector EXPORT export_auto_aim_detector
         ARCHIVE DESTINATION lib LIBRARY DESTINATION lib)
 ament_export_targets(export_auto_aim_detector HAS_LIBRARY_TARGET)
 ament_export_dependencies(OpenCV OpenVINO)
-add_executable(camera_node src/camera_node.cpp)
-target_compile_features(camera_node PRIVATE cxx_std_20)
-target_compile_options(camera_node PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(camera_node auto_aim_camera Threads::Threads)
-ament_target_dependencies(camera_node rclcpp rcl_interfaces sensor_msgs diagnostic_msgs std_msgs)
-install(TARGETS camera_node DESTINATION lib/${PROJECT_NAME})
-
 add_executable(auto_aim_node src/auto_aim_node.cpp)
 target_compile_features(auto_aim_node PRIVATE cxx_std_20)
 target_compile_options(auto_aim_node PRIVATE -Wall -Wextra -Wpedantic)

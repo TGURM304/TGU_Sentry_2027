@@ -54,10 +54,11 @@ namespace tools {
         std::vector<cv::Point2f> plane;
         for (const auto &point: physical_points) plane.emplace_back(point.x, point.y);
         const auto homography = cv::findHomography(plane, image_points);
-        const float width = static_cast<float>((board.columns - 0.5) * board.column_spacing_mm);
+        const double extra_column = board.asymmetric_grid ? 0.5 : 0.0;
+        const float width = static_cast<float>((board.columns - 1 + extra_column) * board.column_spacing_mm);
         const float height = static_cast<float>((board.rows - 1) * board.row_spacing_mm);
         const std::vector<cv::Point2f> bounds{{0, 0}, {width, 0}, {width, height}, {0, height}};
-        // 投影圆心包围矩形，避免交错排列本身被误计为透视倾斜
+        // 按实际排列投影圆心包围矩形，避免排列方式影响覆盖统计
         std::vector<cv::Point2f> outer;
         cv::perspectiveTransform(bounds, outer, homography);
         SampleView view;
