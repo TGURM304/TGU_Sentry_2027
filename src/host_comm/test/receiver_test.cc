@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 namespace {
+    static_assert(sizeof(host_packets::GimbalState) == 16);
 #pragma pack(push, 1)
     struct Temperature {
         static constexpr std::uint16_t ID = 0x120;

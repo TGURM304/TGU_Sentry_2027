@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<robot name="tgu_sentry_2027">
+  <!-- 整车运动学与外形草稿，长度单位 m，角度单位 rad -->
+  <!-- 所有尺寸、安装位置、机构零位和编码器方向均待实测修正 -->
+  <!-- 采用普通 URDF，直接修改各 joint 的 origin、axis、limit 及 visual 的 geometry -->
+  <!-- base_link 为大 Yaw 运动基准，X 向前、Y 向左、Z 向上 -->
+  <!-- 底盘宽长暂定 0.50 x 0.62，仅保留整体外形和相对大 Yaw 的旋转 -->
+  <!-- 大 Yaw 原点暂定在底盘中心上方 0.20 -->
+  <!-- 此文件只描述机械关系，全局定位的 map、odom 关系由后续定位模块提供 -->
+
+  <material name="chassis_gray"><color rgba="0.18 0.21 0.25 1"/></material>
+  <material name="platform_blue"><color rgba="0.12 0.42 0.70 1"/></material>
+  <material name="joint_orange"><color rgba="0.95 0.48 0.12 1"/></material>
+  <material name="wheel_black"><color rgba="0.06 0.07 0.08 1"/></material>
+  <material name="sensor_green"><color rgba="0.18 0.70 0.42 1"/></material>
+  <material name="camera_gray"><color rgba="0.38 0.42 0.48 1"/></material>
+
+  <!-- 大 Yaw 平台原点暂放在旋转轴中心 -->
+  <link name="base_link">
+    <visual>
+      <geometry><cylinder radius="0.16" length="0.06"/></geometry>
+      <material name="platform_blue"/>
+    </visual>
+  </link>
+
+  <!-- 根为大 Yaw 时，底盘相对大 Yaw 的运动与大 Yaw 相对底盘的转角相反 -->
+  <!-- 暂用负 Z 轴，使 chassis_joint 正值对应大 Yaw 相对底盘的正转角，编码器符号待确认 -->
+  <joint name="chassis_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="chassis"/>
+    <origin xyz="0 0 -0.20" rpy="0 0 0"/>
+    <axis xyz="0 0 -1"/>
+  </joint>
+  <link name="chassis">
+    <visual>
+      <geometry><box size="0.62 0.50 0.10"/></geometry>
+      <material name="chassis_gray"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0.10"/>
+      <geometry><cylinder radius="0.07" length="0.20"/></geometry>
+      <material name="joint_orange"/>
+    </visual>
+  </link>
+
+  <!-- 小 Yaw 零位暂与大 Yaw 正前方一致，实际范围待机械结构确认 -->
+  <joint name="small_yaw_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="small_yaw"/>
+    <origin xyz="0 0 0.075" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+  </joint>
+  <link name="small_yaw">
+    <visual>
+      <origin xyz="0 0 0.055"/>
+      <geometry><box size="0.14 0.18 0.11"/></geometry>
+      <material name="platform_blue"/>
+    </visual>
+  </link>
+
+  <!-- Pitch 正角暂定抬头，限位、力矩和速度为草稿值 -->
+  <joint name="pitch_joint" type="revolute">
+    <parent link="small_yaw"/>
+    <child link="pitch"/>
+    <origin xyz="0.04 0 0.12" rpy="0 0 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-0.35" upper="0.65" effort="1.0" velocity="1.0"/>
+  </joint>
+  <link name="pitch">
+    <visual>
+      <origin xyz="0.04 0 0"/>
+      <geometry><box size="0.18 0.14 0.06"/></geometry>
+      <material name="joint_orange"/>
+    </visual>
+  </link>
+
+  <!-- 相机暂固定在 Pitch 前侧，位置和相机外参待实测 -->
+  <joint name="camera_joint" type="fixed">
+    <parent link="pitch"/>
+    <child link="camera"/>
+    <origin xyz="0.12 0 0.025" rpy="0 0 0"/>
+  </joint>
+  <link name="camera">
+    <visual>
+      <geometry><box size="0.05 0.06 0.04"/></geometry>
+      <material name="camera_gray"/>
+    </visual>
+    <visual>
+      <origin xyz="0.035 0 0" rpy="0 1.5707963267948966 0"/>
+      <geometry><cylinder radius="0.018" length="0.025"/></geometry>
+      <material name="wheel_black"/>
+    </visual>
+  </link>
+  <!-- 相机机体为 X 前 Y 左 Z 上，光学坐标为 X 右 Y 下 Z 前 -->
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera"/>
+    <child link="camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="-1.5707963267948966 0 -1.5707963267948966"/>
+  </joint>
+  <link name="camera_optical_frame"/>
+
+  <!-- 雷达暂固定在大 Yaw 平台后上方，型号与安装外参待确认 -->
+  <joint name="lidar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="lidar"/>
+    <origin xyz="-0.10 0 0.10" rpy="0 0 0"/>
+  </joint>
+  <link name="lidar">
+    <visual>
+      <geometry><cylinder radius="0.04" length="0.06"/></geometry>
+      <material name="sensor_green"/>
+    </visual>
+  </link>
+
+  <!-- MCU 末端 INS 的 IMU 暂挂在 Pitch 原点，实际安装位置与轴向待确认 -->
+  <!-- 此处 imu_link 表示传感器原始安装轴，joint 的 rpy 表示该轴相对 Pitch 的安装旋转 -->
+  <!-- 后续实测后，需核对这里的安装旋转与 robot_state.yaml 中的 IMU 旋转配置 -->
+  <joint name="imu_joint" type="fixed">
+    <parent link="pitch"/>
+    <child link="imu_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="imu_link">
+    <visual>
+      <geometry><box size="0.03 0.02 0.01"/></geometry>
+      <material name="sensor_green"/>
+    </visual>
+  </link>
+</robot>

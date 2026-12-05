@@ -16,11 +16,13 @@
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 
 namespace host_comm {
     using SteadyClock = std::chrono::steady_clock;
     using Milliseconds = std::chrono::milliseconds;
     using ImuMessage = sensor_msgs::msg::Imu;
+    using JointMessage = sensor_msgs::msg::JointState;
     using DiagnosticArray = diagnostic_msgs::msg::DiagnosticArray;
     using DiagnosticStatus = diagnostic_msgs::msg::DiagnosticStatus;
 
@@ -30,8 +32,10 @@ namespace host_comm {
             load_parameters();
             // 在此添加遥测发布者与对应的数据包处理函数
             imu_publisher_ = create_publisher<ImuMessage>("~/imu", rclcpp::SensorDataQoS());
+            joint_publisher_ = create_publisher<JointMessage>("~/joint_states", rclcpp::SensorDataQoS().keep_last(1));
             status_publisher_ = create_publisher<DiagnosticArray>("~/status", 5);
             add_receiver(&HostCommNode::publish_imu);
+            add_receiver(&HostCommNode::publish_joints);
             poll_serial();
 
             io_timer_ = create_wall_timer(poll_period_, [this] { poll_serial(); });
@@ -86,6 +90,7 @@ namespace host_comm {
             }
             connection_error_ = std::move(error);
             last_mcu_timestamp_.reset();
+            last_gimbal_timestamp_.reset();
             next_open_ = SteadyClock::now() + reconnect_period_;
         }
 
@@ -96,6 +101,7 @@ namespace host_comm {
                     host_serial::init(device_, baud_rate_);
                     last_imu_at_ = SteadyClock::now();
                     last_mcu_timestamp_.reset();
+                    last_gimbal_timestamp_.reset();
                     connection_error_.clear();
                     ++sessions_;
                     RCLCPP_INFO(get_logger(), "Serial input connected: %s", device_.c_str());
@@ -152,6 +158,24 @@ namespace host_comm {
             ++published_imu_;
         }
 
+        void publish_joints(const host_packets::GimbalState &packet) {
+            if (!std::isfinite(packet.big_yaw_relative_angle) ||
+                !std::isfinite(packet.small_yaw_relative_angle) || !std::isfinite(packet.pitch_relative_angle)) {
+                ++invalid_joint_states_;
+                return;
+            }
+            JointMessage message;
+            message.header.stamp = now();
+            // chassis_joint 的轴为负 Z，直接使用大 Yaw 相对底盘角表达逆向机械关系
+            message.name = {"chassis_joint", "small_yaw_joint", "pitch_joint"};
+            message.position = {packet.big_yaw_relative_angle, packet.small_yaw_relative_angle,
+                                packet.pitch_relative_angle};
+            // 当前报文未提供关节速度和力矩，保留对应数组为空
+            joint_publisher_->publish(message);
+            last_gimbal_timestamp_ = packet.timestamp;
+            ++published_joint_states_;
+        }
+
         void publish_status() {
             DiagnosticArray message;
             message.header.stamp = now();
@@ -193,6 +217,10 @@ namespace host_comm {
             add("registration_failed", counters.registration_failed);
             add("published_imu", published_imu_);
             add("invalid_imu", invalid_imu_);
+            add("published_joint_states", published_joint_states_);
+            add("invalid_joint_states", invalid_joint_states_);
+            if (last_gimbal_timestamp_)
+                add("last_gimbal_timestamp_ms", *last_gimbal_timestamp_);
             if (last_mcu_timestamp_) {
                 add("imu_age_ms", std::chrono::duration_cast<Milliseconds>(time - last_imu_at_).count());
                 add("last_mcu_timestamp_ms", *last_mcu_timestamp_);
@@ -200,6 +228,9 @@ namespace host_comm {
             auto &time_source = status.values.emplace_back();
             time_source.key = "imu_stamp_source";
             time_source.value = "host_receive_time";
+            auto &joint_time_source = status.values.emplace_back();
+            joint_time_source.key = "joint_stamp_source";
+            joint_time_source.value = "host_receive_time";
             status_publisher_->publish(message);
         }
 
@@ -207,11 +238,13 @@ namespace host_comm {
         int baud_rate_{};
         Milliseconds poll_period_{}, status_period_{}, reconnect_period_{}, imu_timeout_{};
         SteadyClock::time_point last_imu_at_{}, next_open_{};
-        std::optional<std::uint32_t> last_mcu_timestamp_;
+        std::optional<std::uint32_t> last_mcu_timestamp_, last_gimbal_timestamp_;
         std::uint64_t sessions_{}, published_imu_{}, invalid_imu_{};
+        std::uint64_t published_joint_states_{}, invalid_joint_states_{};
 
         std::vector<std::function<void()> > receivers_;
         rclcpp::Publisher<ImuMessage>::SharedPtr imu_publisher_;
+        rclcpp::Publisher<JointMessage>::SharedPtr joint_publisher_;
         rclcpp::Publisher<DiagnosticArray>::SharedPtr status_publisher_;
         rclcpp::TimerBase::SharedPtr io_timer_, status_timer_;
     };

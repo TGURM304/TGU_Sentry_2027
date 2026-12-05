@@ -15,7 +15,7 @@ import unittest
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Imu
+from sensor_msgs.msg import Imu, JointState
 
 
 EXECUTABLE = os.environ['HOST_COMM_TEST_EXECUTABLE']
@@ -29,6 +29,13 @@ def imu_frame(timestamp, *, invalid=False, orientation=(1.0, 0.0, 0.0, 0.0)):
     return b'\xa5\x5a' + data + struct.pack('<H', binascii.crc_hqx(data, 0xffff))
 
 
+def gimbal_frame(timestamp, angles=(0.4, -0.3, 0.2)):
+    payload = struct.pack('<I3f', timestamp, *angles)
+    assert len(payload) == 16
+    data = struct.pack('<HH', 0x102, len(payload)) + payload
+    return b'\xa5\x5a' + data + struct.pack('<H', binascii.crc_hqx(data, 0xffff))
+
+
 class HostCommNodeTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -39,9 +46,12 @@ class HostCommNodeTest(unittest.TestCase):
         self.node = rclpy.create_node('host_comm_node_test')
         self.addCleanup(self.node.destroy_node)
         self.samples = []
+        self.joints = []
         self.report = None
         self.node.create_subscription(
             Imu, '/host_comm/imu', self.samples.append, qos_profile_sensor_data)
+        self.node.create_subscription(
+            JointState, '/host_comm/joint_states', self.joints.append, qos_profile_sensor_data)
         self.node.create_subscription(
             DiagnosticArray, '/host_comm/status', self.on_status, 5)
 
@@ -192,6 +202,35 @@ class HostCommNodeTest(unittest.TestCase):
         master.write(frame[20:] + imu_frame(91))
         self.wait(lambda: len(self.samples) == 1
                   and self.values().get('last_mcu_timestamp_ms') == '91')
+
+    def test_gimbal_feedback_maps_angles_and_rejects_invalid_data(self):
+        master = self.attach_device()
+        self.start_node()
+        self.wait_connected()
+        # 旧版 36 字节载荷必须拒收，防止将旧字段误解释为关节角
+        old_payload = struct.pack('<I8f', 98, 1.0, 0.0, 0.0, 0.0, 0.5, 0.4, -0.3, 0.2)
+        old_data = struct.pack('<HH', 0x102, len(old_payload)) + old_payload
+        master.write(b'\xa5\x5a' + old_data + struct.pack('<H', binascii.crc_hqx(old_data, 0xffff)))
+        self.wait(lambda: self.values()['bad_length'] == '1')
+        self.assertEqual(len(self.joints), 0)
+        frame = gimbal_frame(100)
+        master.write(imu_frame(99) + frame[:10])
+        self.spin_for(0.02)
+        self.assertEqual(len(self.joints), 0)
+        master.write(frame[10:])
+        self.wait(lambda: len(self.joints) == 1)
+        self.assertEqual(self.joints[0].name, ['chassis_joint', 'small_yaw_joint', 'pitch_joint'])
+        for actual, expected in zip(self.joints[0].position, [0.4, -0.3, 0.2]):
+            self.assertAlmostEqual(actual, expected)
+        self.assertEqual(len(self.joints[0].velocity), 0)
+        self.assertEqual(len(self.joints[0].effort), 0)
+        self.assertGreater(self.joints[0].header.stamp.sec, 0)
+        master.write(gimbal_frame(101, angles=(0.0, float('nan'), 0.0)))
+        self.wait(lambda: self.values()['invalid_joint_states'] == '1')
+        self.assertEqual(len(self.joints), 1)
+        self.assertEqual(self.values()['last_gimbal_timestamp_ms'], '100')
+        self.assertEqual(self.values()['joint_stamp_source'], 'host_receive_time')
+        self.assertEqual(len(self.samples), 1)
 
     def test_rejects_invalid_parameters(self):
         cases = (
