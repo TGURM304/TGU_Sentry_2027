@@ -58,3 +58,17 @@ ros2 launch sentry_bringup robot_state.launch.py preview_joint_states:=true
 Foxglove 的图像面板订阅 /auto_aim/debug/image/compressed 可查看相机画面、检测与位姿标注，以及采集、处理和设备诊断，参数在 sentry_bringup/config/auto_aim.yaml 中设置，无订阅者时不绘制调试图像
 
 兼容可视化用的 /auto_aim/poses 默认关闭，需要时设置 publish_pose_array: true
+
+## 运动管理
+
+使用 ros2 launch sentry_bringup motion_control.launch.py 启动 motion_control、robot_state、host_comm 和一个 Foxglove Bridge，已有状态节点运行时可使用 start_robot_state:=false，已有 Bridge 运行时可使用 start_foxglove:=false
+
+/motion_control/cmd_vel 接收 geometry_msgs/msg/TwistStamped，坐标系为 base_link，X 向前、Y 向左，linear.x 与 linear.y 单位为 m/s，angular.z 单位为 rad/s，其余运动分量须为零，时间戳须在 request_timeout_ms 内
+
+/motion_control/authorize 为 std_srvs/srv/SetBool，false 撤销授权，true 需要通信与机器人状态健康且底盘输出协议可用，目前固定拒绝 true，/motion_control/status 报告初始化、待机、运行或故障状态及原因
+
+host_comm 已具备按当前协议编码并发送主机到下位机报文的底层能力，保留现有接收与遥测发布，诊断增加 tx_frames、tx_bytes、tx_failed
+
+本地 STM32 参考协议仅定义了 0x201 云台指令，没有底盘运动报文，因此本阶段不发送底盘指令，也不接入视觉瞄准或击发，人工运动授权保持不可用
+
+实车底盘联调前需由下位机确认运动报文 ID、字段、单位、坐标系、时间戳及有效期、使能与解除方式、通信超时后的独立停车保护、硬件急停机制，再将已确认的协议和发送路径接入

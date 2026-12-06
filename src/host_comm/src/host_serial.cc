@@ -1,5 +1,7 @@
 #include "host_serial.hpp"
 #include <chrono>
+#include <array>
+#include <poll.h>
 #include <termios.h>
 #include <cerrno>
 #include <fcntl.h>
@@ -36,7 +38,7 @@ namespace host_serial {
     void init(const std::string &path, int baud_rate) {
         if (port >= 0) throw std::logic_error("serial input already open");
         const auto speed = serial_speed(baud_rate);
-        const int fd = open(path.c_str(), O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+        const int fd = open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) throw std::system_error(errno, std::generic_category(), path);
         try {
             termios config{};
@@ -62,6 +64,39 @@ namespace host_serial {
         if (port >= 0) ::close(port);
         port = -1;
         host_comm::reset_session();
+    }
+
+    bool send_raw(std::uint16_t id, host_comm::bytes payload) {
+        std::array<std::uint8_t, host_comm::detail::max_payload + 8> frame;
+        const auto size = host_comm::detail::encode(id, payload, frame);
+        if (port < 0 || size == 0) {
+            host_comm::detail::record_tx(0, false);
+            return false;
+        }
+        const auto deadline = clock_type::now() + std::chrono::milliseconds{50};
+        std::size_t sent = 0;
+        while (sent < size) {
+            const auto count = ::write(port, frame.data() + sent, size - sent);
+            if (count > 0) {
+                sent += static_cast<std::size_t>(count);
+                continue;
+            }
+            if (count < 0 && errno == EINTR) continue;
+            if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - clock_type::now()).count();
+                if (remaining > 0) {
+                    pollfd wait{port, POLLOUT, 0};
+                    if (::poll(&wait, 1, static_cast<int>(remaining)) > 0 &&
+                        (wait.revents & POLLOUT)) continue;
+                }
+            }
+            host_comm::detail::record_tx(0, false);
+            close();
+            return false;
+        }
+        host_comm::detail::record_tx(size, true);
+        return true;
     }
 
     bool process_rx() {

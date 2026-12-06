@@ -1,12 +1,12 @@
 #pragma once
 #include <array>
+#include <span>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
 #include <utility>
-#include <span>
 #include <typeinfo>
 
 namespace host_comm {
@@ -15,6 +15,7 @@ namespace host_comm {
     struct counters {
         std::uint64_t received{}, overwritten{}, unknown_id{}, bad_length{}, bad_crc{};
         std::uint64_t incomplete{}, registration_failed{}, rx_bytes{};
+        std::uint64_t tx_frames{}, tx_bytes{}, tx_failed{};
     };
 
     namespace detail {
@@ -72,6 +73,9 @@ namespace host_comm {
         }
 
         bool read(std::uint16_t id, const std::type_info &type, void *out, std::size_t size);
+        std::size_t encode(std::uint16_t id, bytes payload,
+                           std::array<std::uint8_t, max_payload + 8> &frame);
+        void record_tx(std::size_t frame_size, bool sent);
     }
 
     // 首次读取登记类型，后续读取返回最新的未读数据包

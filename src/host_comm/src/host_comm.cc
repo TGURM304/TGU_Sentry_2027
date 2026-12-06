@@ -64,6 +64,32 @@ namespace host_comm {
         return totals;
     }
 
+    std::size_t detail::encode(std::uint16_t id, bytes payload,
+                               std::array<std::uint8_t, max_payload + 8> &frame) {
+        if (id < 0x200 || id > 0x2ff || payload.size() > max_payload) return 0;
+        frame[0] = 0xa5;
+        frame[1] = 0x5a;
+        frame[2] = static_cast<std::uint8_t>(id);
+        frame[3] = static_cast<std::uint8_t>(id >> 8);
+        frame[4] = static_cast<std::uint8_t>(payload.size());
+        frame[5] = static_cast<std::uint8_t>(payload.size() >> 8);
+        std::copy(payload.begin(), payload.end(), frame.begin() + 6);
+        const auto crc = crc16({frame.data() + 2, payload.size() + 4});
+        frame[payload.size() + 6] = static_cast<std::uint8_t>(crc);
+        frame[payload.size() + 7] = static_cast<std::uint8_t>(crc >> 8);
+        return payload.size() + 8;
+    }
+
+    void detail::record_tx(std::size_t frame_size, bool sent) {
+        std::lock_guard guard(lock);
+        if (sent) {
+            ++totals.tx_frames;
+            totals.tx_bytes += frame_size;
+        } else {
+            ++totals.tx_failed;
+        }
+    }
+
     void reset_session() {
         std::lock_guard guard(lock);
         buffer_.clear();

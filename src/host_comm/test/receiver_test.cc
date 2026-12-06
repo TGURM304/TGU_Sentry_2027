@@ -102,4 +102,41 @@ namespace {
         EXPECT_FALSE(host_serial::receive(value));
         ::close(master);
     }
+
+    TEST(Receiver, SendsFirmwareCommandFrameAndCountsFailures) {
+        static_assert(sizeof(host_packets::GimbalCommand) == 21);
+        int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        ASSERT_GE(master, 0);
+        ASSERT_EQ(grantpt(master), 0);
+        ASSERT_EQ(unlockpt(master), 0);
+        ASSERT_NE(ptsname(master), nullptr);
+        host_serial::init(ptsname(master), 115200);
+        host_packets::GimbalCommand packet{};
+        packet.sequence = 1;
+        packet.reference_timestamp = 42;
+        packet.valid_axes = 3;
+        packet.big_yaw_angle_delta = 1.0f;
+        packet.small_yaw_target_angle = 2.0f;
+        packet.pitch_target_angle = 3.0f;
+        const auto before = host_serial::stats();
+        ASSERT_TRUE(host_serial::send(packet));
+        constexpr std::uint8_t expected[] = {
+            0xa5, 0x5a, 0x01, 0x02, 0x15, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x03, 0x00,
+            0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x40, 0x00,
+            0x00, 0x40, 0x40, 0x84, 0x20
+        };
+        std::array<std::uint8_t, sizeof(expected)> actual{};
+        ASSERT_EQ(::read(master, actual.data(), actual.size()),
+                  static_cast<ssize_t>(actual.size()));
+        EXPECT_TRUE(std::equal(actual.begin(), actual.end(), std::begin(expected)));
+        EXPECT_EQ(host_serial::stats().tx_frames, before.tx_frames + 1);
+        EXPECT_EQ(host_serial::stats().tx_bytes, before.tx_bytes + sizeof(expected));
+        EXPECT_FALSE(host_serial::send_raw(0x101, {}));
+        EXPECT_TRUE(host_serial::is_open());
+        host_serial::close();
+        EXPECT_FALSE(host_serial::send(packet));
+        EXPECT_EQ(host_serial::stats().tx_failed, before.tx_failed + 2);
+        ::close(master);
+    }
 }

@@ -28,6 +28,14 @@ namespace host_packets {
 
     struct GimbalCommand {
         static constexpr std::uint16_t ID = 0x201;
+
+        std::uint32_t sequence{};
+        std::uint32_t reference_timestamp{}; // 对应 GimbalState.timestamp
+        std::uint8_t valid_axes{}; // bit0 大 yaw，bit1 小 yaw，bit2 pitch
+
+        float big_yaw_angle_delta{}; // 大 yaw 惯性航向运动增量，rad
+        float small_yaw_target_angle{}; // 相对参考大 yaw 正前方的目标方位，rad
+        float pitch_target_angle{}; // 相对参考大 yaw 水平面的目标仰角，rad
     };
 
 #pragma pack(pop)

@@ -104,6 +104,9 @@ namespace host_comm {
                     last_gimbal_timestamp_.reset();
                     connection_error_.clear();
                     ++sessions_;
+                    session_id_ = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            SteadyClock::now().time_since_epoch()).count());
                     RCLCPP_INFO(get_logger(), "Serial input connected: %s", device_.c_str());
                 } catch (const std::system_error &error) {
                     connection_failed(error.what());
@@ -207,6 +210,7 @@ namespace host_comm {
             const auto counters = host_serial::stats();
             add("connected", connected);
             add("sessions", sessions_);
+            add("session_id", session_id_);
             add("rx_bytes", counters.rx_bytes);
             add("received", counters.received);
             add("overwritten", counters.overwritten);
@@ -215,6 +219,9 @@ namespace host_comm {
             add("bad_crc", counters.bad_crc);
             add("incomplete", counters.incomplete);
             add("registration_failed", counters.registration_failed);
+            add("tx_frames", counters.tx_frames);
+            add("tx_bytes", counters.tx_bytes);
+            add("tx_failed", counters.tx_failed);
             add("published_imu", published_imu_);
             add("invalid_imu", invalid_imu_);
             add("published_joint_states", published_joint_states_);
@@ -239,7 +246,7 @@ namespace host_comm {
         Milliseconds poll_period_{}, status_period_{}, reconnect_period_{}, imu_timeout_{};
         SteadyClock::time_point last_imu_at_{}, next_open_{};
         std::optional<std::uint32_t> last_mcu_timestamp_, last_gimbal_timestamp_;
-        std::uint64_t sessions_{}, published_imu_{}, invalid_imu_{};
+        std::uint64_t sessions_{}, session_id_{}, published_imu_{}, invalid_imu_{};
         std::uint64_t published_joint_states_{}, invalid_joint_states_{};
 
         std::vector<std::function<void()> > receivers_;

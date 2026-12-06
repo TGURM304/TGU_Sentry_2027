@@ -192,6 +192,7 @@ class HostCommNodeTest(unittest.TestCase):
 
         master = self.attach_device()
         self.wait_connected()
+        first_session = self.values()['session_id']
         frame = imu_frame(90)
         master.write(frame[:20])
         self.spin_for(0.03)
@@ -200,6 +201,7 @@ class HostCommNodeTest(unittest.TestCase):
 
         master = self.attach_device()
         self.wait_connected('2')
+        self.assertNotEqual(self.values()['session_id'], first_session)
         self.assertNotIn('last_mcu_timestamp_ms', self.values())
         master.write(frame[20:] + imu_frame(91))
         self.wait(lambda: len(self.samples) == 1
