@@ -9,6 +9,8 @@ find_package(geometry_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
     "msg/ArmorPose.msg"
     "msg/ArmorPoseArray.msg"
+    "msg/TrackedTarget.msg"
+    "msg/TrackedTargetArray.msg"
     DEPENDENCIES std_msgs geometry_msgs)
 
 ament_export_dependencies(rosidl_default_runtime)

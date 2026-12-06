@@ -14,7 +14,21 @@ auto_aim:
     gain: 1.0
     frame_rate: 165.0
     bayer_conversion_quality: 0 # 0 快速，1 均衡，2 最优，3 最优+
+    # 图像使用光学坐标系，三维位姿使用 X 前 Y 左 Z 上的相机机体坐标系
     camera_frame_id: camera_optical_frame
+    camera_body_frame_id: camera
+    imu_topic: /robot_state/imu
+    imu_frame_id: imu_link
+    imu_max_skew_ms: 20
+
+    # 跟踪以图像采集时间计算确认、失效及目标切换
+    tracker_max_match_distance_m: 0.4
+    tracker_confirmation_ms: 30
+    tracker_lost_timeout_ms: 150
+    tracker_position_gain: 0.7
+    tracker_velocity_gain: 0.05
+    tracker_switch_margin_m: 0.4
+    tracker_switch_hold_ms: 80
 
     # PnP 内参须与当前相机分辨率和镜头设置对应
     calibration_width: 1440

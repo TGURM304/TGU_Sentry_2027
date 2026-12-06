@@ -26,7 +26,7 @@ namespace auto_aim {
         double reprojection_rms_px = 0;
     };
 
-    // 输入角点和输出位置均位于相机光学坐标系，三维距离使用米
+    // 输入角点位于图像坐标系，输出位姿位于相机机体坐标系 X 前 Y 左 Z 上，距离使用米
     class PoseSolver {
     public:
         explicit PoseSolver(PoseSolverConfig config);

@@ -55,10 +55,24 @@ namespace {
         ASSERT_EQ(poses.size(), 2U);
         EXPECT_EQ(poses[0].detection.label, "three");
         EXPECT_EQ(poses[0].detection.color, "red");
-        EXPECT_NEAR(poses[0].position_camera_m[0], 0.1, 1e-3);
-        EXPECT_NEAR(poses[0].position_camera_m[2], 2.0, 1e-3);
-        EXPECT_NEAR(poses[1].position_camera_m[0], -0.2, 1e-3);
-        EXPECT_NEAR(poses[1].position_camera_m[2], 3.0, 1e-3);
+        EXPECT_NEAR(poses[0].position_camera_m[0], 2.0, 1e-3);
+        EXPECT_NEAR(poses[0].position_camera_m[1], -0.1, 1e-3);
+        EXPECT_NEAR(poses[0].position_camera_m[2], 0.04, 1e-3);
+        EXPECT_NEAR(poses[1].position_camera_m[0], 3.0, 1e-3);
+        EXPECT_NEAR(poses[1].position_camera_m[1], 0.2, 1e-3);
+        EXPECT_NEAR(poses[1].position_camera_m[2], -0.03, 1e-3);
+        const cv::Matx33d optical_to_camera{0, 0, 1,
+                                             -1, 0, 0,
+                                              0, -1, 0};
+        cv::Matx33d actual_rotation;
+        cv::Matx33d expected_optical_rotation;
+        cv::Rodrigues(poses[0].rotation_vector, actual_rotation);
+        cv::Rodrigues(cv::Vec3d{0.05, -0.1, 0.02}, expected_optical_rotation);
+        const cv::Matx33d expected_rotation = optical_to_camera * expected_optical_rotation;
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < 3; ++column)
+                EXPECT_NEAR(actual_rotation(row, column), expected_rotation(row, column), 1e-2);
+        }
         EXPECT_LT(poses[0].reprojection_rms_px, 0.1);
         EXPECT_LT(poses[1].reprojection_rms_px, 0.1);
     }
@@ -73,7 +87,7 @@ namespace {
             unknown, degenerate, detection(auto_aim::ArmorType::small, {0, 0, 2})
         }, {1440, 1080});
         ASSERT_EQ(poses.size(), 1U);
-        EXPECT_NEAR(poses.front().position_camera_m[2], 2.0, 1e-3);
+        EXPECT_NEAR(poses.front().position_camera_m[0], 2.0, 1e-3);
     }
 
     TEST(PoseSolverTest, RefinesObliqueDetectionBeforeApplyingErrorLimit) {
@@ -87,7 +101,7 @@ namespace {
         };
         const auto poses = solver.solve({target}, {1440, 1080});
         ASSERT_EQ(poses.size(), 1U);
-        EXPECT_NEAR(poses.front().position_camera_m[2], 0.318, 0.02);
+        EXPECT_NEAR(poses.front().position_camera_m[0], 0.318, 0.02);
         EXPECT_LT(poses.front().reprojection_rms_px, 5.0);
     }
 
