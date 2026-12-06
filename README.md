@@ -52,3 +52,9 @@ ros2 launch sentry_bringup robot_state.launch.py preview_joint_states:=true
 预览关节角在 `sentry_bringup/config/robot_model_joint_states.yaml` 中修改，模型发布参数在 `robot_model.yaml` 中修改
 
 修改源文件后重新构建 `sentry_bringup` 并重启，整车安装参数、编码器方向及 TF 发布职责仍需按实际硬件确认
+
+自瞄通过 ros2 launch sentry_bringup auto_aim.launch.py 启动，检测、跟踪和诊断分别发布到 /auto_aim/armors、/auto_aim/tracked、/auto_aim/status
+
+Foxglove 的图像面板订阅 /auto_aim/debug/image/compressed 可查看相机画面、检测与位姿标注，以及采集、处理和设备诊断，参数在 sentry_bringup/config/auto_aim.yaml 中设置，无订阅者时不绘制调试图像
+
+兼容可视化用的 /auto_aim/poses 默认关闭，需要时设置 publish_pose_array: true

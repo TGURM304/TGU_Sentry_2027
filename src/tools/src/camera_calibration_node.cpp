@@ -430,32 +430,37 @@ namespace tools {
             frequency_sample_at_ = sample_at;
             frequency_sample_count_ = received_frames;
             const auto &error = camera_error.empty() ? calibration_error_ : camera_error;
-            status.level = !error.empty()
-                               ? status.ERROR
-                               : !fresh || !preview_error_.empty() || !pnp_error_.empty()
-                                     ? status.WARN
-                                     : status.OK;
-            status.message = !error.empty()
-                                 ? error
-                                 : !fresh
-                                       ? "等待新鲜相机图像"
-                                       : !preview_error_.empty()
-                                             ? preview_error_
-                                             : !pnp_error_.empty()
-                                                   ? pnp_error_
-                                                   : "相机图像正常";
+            const bool no_data = received_frames == 0;
+            const bool stale = !no_data && !fresh;
+            if (!error.empty()) {
+                status.level = status.ERROR;
+                status.message = error;
+            } else if (no_data) {
+                status.level = status.WARN;
+                status.message = "等待首帧相机图像";
+            } else if (stale) {
+                status.level = status.STALE;
+                status.message = "相机图像过期";
+            } else if (!preview_error_.empty() || !pnp_error_.empty()) {
+                status.level = status.WARN;
+                status.message = !preview_error_.empty() ? preview_error_ : pnp_error_;
+            } else {
+                status.level = status.OK;
+                status.message = "相机图像正常";
+            }
             auto add = [&status](const std::string &key, const std::string &value) {
                 diagnostic_msgs::msg::KeyValue item;
                 item.key = key;
                 item.value = value;
                 status.values.push_back(std::move(item));
             };
-            add("connected", connected ? "1" : "0");
+            add("camera_connected", connected ? "1" : "0");
             add("received_frames", std::to_string(received_frames));
-            add("capture_hz", std::to_string(capture_hz));
+            add("camera_fps", std::to_string(capture_hz));
             add("saved_images", std::to_string(samples_.paths.size()));
             add("minimum_views", std::to_string(board_.minimum_views));
-            add("image_fresh", fresh ? "1" : "0");
+            add("data_missing", no_data ? "1" : "0");
+            add("data_stale", stale ? "1" : "0");
             add("pnp_valid", pnp_valid_ ? "1" : "0");
             add("pnp_error", pnp_error_);
             if (pnp_valid_) {

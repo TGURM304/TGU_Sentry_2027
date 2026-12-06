@@ -188,12 +188,12 @@ namespace host_comm {
             if (!connected) {
                 status.level = DiagnosticStatus::ERROR;
                 status.message = connection_error_;
-            } else if (time - last_imu_at_ >= imu_timeout_) {
-                status.level = DiagnosticStatus::STALE;
-                status.message = "IMU timeout";
             } else if (!last_mcu_timestamp_) {
                 status.level = DiagnosticStatus::WARN;
                 status.message = "Waiting for first valid IMU";
+            } else if (time - last_imu_at_ >= imu_timeout_) {
+                status.level = DiagnosticStatus::STALE;
+                status.message = "IMU timeout";
             } else {
                 status.level = DiagnosticStatus::OK;
                 status.message = "Receiving IMU";

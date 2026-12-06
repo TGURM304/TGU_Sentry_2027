@@ -121,6 +121,8 @@ class HostCommNodeTest(unittest.TestCase):
         master = self.attach_device()
         self.start_node()
         self.wait_connected()
+        self.assertEqual(self.report.level, DiagnosticStatus.WARN)
+        self.assertEqual(self.report.message, 'Waiting for first valid IMU')
 
         frame = imu_frame(42)
         master.write(frame[:15])

@@ -42,6 +42,14 @@ auto_aim:
     lightbar_length_m: 0.056
     max_reprojection_rms_px: 6.3
 
-    # 检测结果 JPEG 预览
-    preview_fps: 30.0
-    jpeg_quality: 50
+    # 调试图像与可选兼容话题
+    debug_enabled: true
+    debug_fps: 30.0
+    debug_width: 960
+    debug_panel_width: 320
+    debug_jpeg_quality: 70
+    debug_show_status: true
+    debug_show_performance: true
+    debug_show_frame_info: true
+    debug_show_diagnostics: true
+    publish_pose_array: false

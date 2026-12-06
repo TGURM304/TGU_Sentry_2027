@@ -91,10 +91,17 @@ target_link_libraries(auto_aim_tracker PUBLIC ${OpenCV_LIBS})
 install(TARGETS auto_aim_tracker EXPORT export_auto_aim_tracker
         ARCHIVE DESTINATION lib LIBRARY DESTINATION lib)
 ament_export_targets(export_auto_aim_tracker HAS_LIBRARY_TARGET)
+add_library(auto_aim_debug_renderer STATIC src/debug/debug_renderer.cpp)
+target_compile_features(auto_aim_debug_renderer PUBLIC cxx_std_20)
+target_compile_options(auto_aim_debug_renderer PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(auto_aim_debug_renderer PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(auto_aim_debug_renderer PUBLIC ${OpenCV_LIBS})
 add_executable(auto_aim_node src/auto_aim_node.cpp)
 target_compile_features(auto_aim_node PRIVATE cxx_std_20)
 target_compile_options(auto_aim_node PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(auto_aim_node auto_aim_camera auto_aim_detector auto_aim_pose_solver auto_aim_tracker Threads::Threads)
+target_link_libraries(auto_aim_node auto_aim_camera auto_aim_detector auto_aim_pose_solver auto_aim_tracker auto_aim_debug_renderer Threads::Threads)
 ament_target_dependencies(auto_aim_node rclcpp rcl_interfaces sensor_msgs geometry_msgs diagnostic_msgs std_msgs interfaces tf2 tf2_ros)
 install(TARGETS auto_aim_node DESTINATION lib/${PROJECT_NAME})
 
@@ -106,6 +113,8 @@ if(BUILD_TESTING)
     target_link_libraries(pose_solver_test auto_aim_pose_solver)
     ament_add_gtest(tracker_test test/tracker_test.cpp)
     target_link_libraries(tracker_test auto_aim_tracker)
+    ament_add_gtest(debug_renderer_test test/debug_renderer_test.cpp)
+    target_link_libraries(debug_renderer_test auto_aim_debug_renderer)
 endif()
 
 ament_package()

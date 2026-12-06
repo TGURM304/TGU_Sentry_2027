@@ -17,7 +17,7 @@ ros2 launch sentry_bringup camera_calibration.launch.py
 
 `grid_type` 选择 `symmetric` 规整网格或 `asymmetric` 交错网格，交错网格相邻行错开半个水平间距，`board_columns`、`board_rows` 设置点数，`column_spacing_mm`、`row_spacing_mm` 设置横纵圆心间距，`circle_color` 选择 `black` 白底黑点或 `white` 黑底白点
 
-Foxglove 的 Image 面板选择 `/camera_calibration/image/compressed`，Raw Messages 面板选择 `/camera_calibration/status`，其中 `connected`、`capture_hz` 和 `image_fresh` 表示相机连接、实际取流帧率和帧有效性
+Foxglove 的 Image 面板选择 `/camera_calibration/image/compressed`，Raw Messages 面板选择 `/camera_calibration/status`，其中 `camera_connected`、`camera_fps` 和 `data_stale` 表示相机连接、实际取流帧率和图像是否过期
 
 实时 PnP 画面选择 `/camera_calibration/pnp/image/compressed`，标定得到的 `calibration_width`、`calibration_height`、`camera_matrix` 和 `distortion_coefficients` 预先写入 `camera_calibration.yaml`，需与当前相机分辨率和镜头设置一致
 
