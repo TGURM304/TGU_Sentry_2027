@@ -269,7 +269,7 @@ class HostCommNodeTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout.decode())
                 self.assertIn(expected_error, result.stdout.decode())
 
-    def test_motion_requests_are_encoded_but_hardware_tx_stays_disabled(self):
+    def test_chassis_request_is_encoded_and_gimbal_protocol_remains_unavailable(self):
         self.attach_device()
         self.start_node()
         self.wait_connected()
@@ -285,15 +285,15 @@ class HostCommNodeTest(unittest.TestCase):
         request.chassis_valid = True
         request.chassis_expires_at = (current_time + Duration(seconds=0.2)).to_msg()
         request.chassis_velocity.linear.x = 1.0
-        request.gimbal_kind = MotionRequest.GIMBAL_JOINT_POSITION
+        request.gimbal_valid = True
         request.gimbal_reference_time = current_time.to_msg()
         request.gimbal_reference_frame_id = 'base_link'
-        request.gimbal_joint_valid_axes = 4
         request.gimbal_expires_at = request.chassis_expires_at
-        request.gimbal_joint_target_angle_rad[2] = 0.2
+        request.yaw_valid = True
+        request.yaw_delta_rad = 0.2
         publisher.publish(request)
         self.wait(lambda: self.values().get('prepared_chassis') == '1'
-                  and self.values().get('prepared_gimbal') == '1')
+                  and self.values().get('unsupported_gimbal_requests') == '1')
         self.assertEqual(self.values()['motion_tx_enabled'], '0')
         self.assertEqual(self.values()['tx_frames'], '0')
 
@@ -301,22 +301,19 @@ class HostCommNodeTest(unittest.TestCase):
         publisher.publish(request)
         self.wait(lambda: self.values().get('rejected_motion') == '2')
         self.assertEqual(self.values()['prepared_chassis'], '1')
-        self.assertEqual(self.values()['prepared_gimbal'], '1')
+        self.assertEqual(self.values()['unsupported_gimbal_requests'], '1')
         self.assertEqual(self.values()['tx_frames'], '0')
 
         current_time = self.node.get_clock().now()
         request.header.stamp = current_time.to_msg()
         request.session_id = self.connection.session_id
         request.chassis_valid = False
-        request.gimbal_kind = MotionRequest.GIMBAL_RELATIVE_ANGLE
+        request.gimbal_valid = True
         request.gimbal_reference_time = current_time.to_msg()
         request.gimbal_expires_at = (current_time + Duration(seconds=0.2)).to_msg()
-        request.gimbal_joint_valid_axes = 0
-        request.yaw_valid = True
         request.yaw_delta_rad = 0.3
         publisher.publish(request)
-        self.wait(lambda: self.values().get('pending_relative_gimbal') == '1')
-        self.assertEqual(self.values()['prepared_gimbal'], '1')
+        self.wait(lambda: self.values().get('unsupported_gimbal_requests') == '2')
         self.assertEqual(self.values()['tx_frames'], '0')
 
     def test_big_yaw_placeholder_is_suppressed_when_feedback_is_unavailable(self):

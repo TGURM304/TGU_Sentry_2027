@@ -11,9 +11,6 @@ find_package(rcl_interfaces REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(interfaces REQUIRED)
-find_package(sensor_msgs REQUIRED)
-find_package(trajectory_msgs REQUIRED)
-find_package(std_srvs REQUIRED)
 find_package(urdf REQUIRED)
 
 add_library(motion_control_core src/motion_control.cpp)
@@ -32,7 +29,7 @@ add_executable(motion_control_node src/motion_control_node.cpp)
 target_compile_options(motion_control_node PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(motion_control_node motion_control_core)
 ament_target_dependencies(motion_control_node
-  rclcpp rcl_interfaces builtin_interfaces geometry_msgs diagnostic_msgs interfaces sensor_msgs trajectory_msgs std_srvs)
+  rclcpp rcl_interfaces builtin_interfaces geometry_msgs diagnostic_msgs interfaces)
 install(TARGETS motion_control_node DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)

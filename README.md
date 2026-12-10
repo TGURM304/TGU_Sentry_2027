@@ -72,23 +72,12 @@ Foxglove 的图像面板订阅 /auto_aim/debug/image/compressed 可查看相机�
 
 `/motion_control/gimbal_delta` 接收 `interfaces/msg/GimbalAngleRequest`，`header.stamp` 是观察和计算相对角的参考时刻，`frame_id` 为该时刻大 Yaw 的 `base_link`，yaw 绕正 Z 轴向左为正，pitch 绕负 Y 轴向上为正，单位 rad，两个角表示从参考时刻瞄准方向起算的一次性角位移，底盘持续旋转时不能解释为大 Yaw 相对底盘的机械关节角
 
-`/motion_control/joint_targets` 保留 `trajectory_msgs/msg/JointTrajectory` 机械关节调试接口，`frame_id` 为 `base_link`，只接受一个 `time_from_start=0` 且仅含位置的点，关节名可选 `chassis_joint`、`small_yaw_joint`、`pitch_joint`，位置单位为 rad，`chassis_joint` 仅表示大 Yaw 相对底盘的关节角，不代表空间航向
+底盘与云台分别缓存最近有效请求，独立记录最近接受的时间戳，按 `request_timeout_ms` 清理过期数据，通信断开或会话变化时清除旧请求，相对角重复发布时保留原参考时刻和角度，处理频率由 `processing_hz` 设置，默认 100 Hz
 
-底盘与云台请求独立缓存，两个云台入口共用最新请求通道，按原始时间戳接受最新有效值并拒绝乱序，依据 `request_timeout_ms` 判定有效期，相对角重复调度时保持原参考时刻和原角度，不重复累加，通信断开、会话变化或超时清除旧请求，处理频率由 `processing_hz` 设置
+`/motion_control/request` 发布 `interfaces/msg/MotionRequest`，包含底盘速度、云台相对角、各自到期时间和连接会话号，`/motion_control/status` 报告请求与通信状态，连接信息来自 `/host_comm/connection`
 
-三个关节的类型与范围来自 `sentry_bringup/urdf/sentry.urdf`，仅机械关节目标按 URDF 限位校验，空间相对角不与机械限位直接比较，连续关节不施加固定角度限位，Pitch 的现有范围仍是机械草稿，需机械组确认，实时反馈来自 `/joint_states`，底盘和相对角请求不强制依赖大 Yaw 机械角反馈
+机械关节类型和范围从 `sentry_bringup/urdf/sentry.urdf` 读取，大 Yaw 相对底盘、小 Yaw 相对大 Yaw 和 Pitch 的机械角用于结构描述与 TF，小 Yaw 和 Pitch 的实际闭环目标使用 IMU/INS 姿态，空间相对角不直接与机械限位比较，URDF 草稿限位仍待机械组确认
 
-`host_comm` 通过 `/host_comm/connection` 发布连接状态和会话号供运动请求清理，`/motion_control/status` 分别报告底盘、云台和输入状态，IMU、关节、通信各自维护有效性，`/motion_control/authorize` 暂保留兼容且拒绝启用
+`robot_state` 负责 IMU、关节反馈和机械 TF，大 Yaw 机械角反馈可选，缺失时其余状态独立更新，`host_comm` 负责会话、协议编码和 USB CDC 通信，STM32 负责运动执行、闭环和整车安全
 
-`/motion_control/request` 使用 `interfaces/msg/MotionRequest` 发布 100 Hz 管理结果，包含独立有效的底盘与云台请求、云台请求种类、原始参考时刻与坐标系、到期时间及连接会话号，`host_comm` 检查会话、时间和数值，已有机械关节调试请求按待确认协议编码，空间相对角仅记录待协议支持，不转成机械角，`/host_comm/status` 给出准备及拒绝次数
-
-`host_packets.hpp` 中待确认的上位机发送协议如下，所有字段按小端紧凑排列，`sequence` 为每类报文独立递增的序号，`valid_for_ms` 为接收后的剩余有效时间，0 预留为清除请求，云台协议的控制语义和字段仍需最终确认
-
-| ID | 报文 | 载荷 | 字段 |
-| --- | --- | --- | --- |
-| `0x201` | `GimbalCommand` | 19 字节 | `uint32 sequence`、`uint16 valid_for_ms`、`uint8 valid_axes`、三个 `float` 关节目标角，单位 rad |
-| `0x202` | `ChassisCommand` | 18 字节 | `uint32 sequence`、`uint16 valid_for_ms`、三个 `float` 底盘速度，依次为前向 m/s、左向 m/s、绕 Z 轴 rad/s |
-
-`valid_axes` 的 bit0、bit1、bit2 依次对应 `chassis_joint`、`small_yaw_joint`、`pitch_joint`，未置位的角度字段不参与执行，底盘速度使用 `base_link` 坐标系
-
-实际 USB 运动发送保持编译期关闭，当前不定义空间相对角的下位机报文，待下位机确认报文字段、控制语义、RC/HOST 权限、通信超时后的独立停车和硬件急停后再开放，临时授权服务届时可移除
+`host_packets.hpp` 中 `GimbalCommand` 的机械关节目标角语义尚未与下位机的 IMU 闭环控制对齐，目前不从云台请求编码此报文，`ChassisCommand` 的字段和控制语义也待确认，实际 USB 运动发送保持禁用

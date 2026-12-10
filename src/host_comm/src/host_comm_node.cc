@@ -221,8 +221,7 @@ namespace host_comm {
                 message.session_id == 0 || message.session_id != session_id_ ||
                 header_stamp.nanoseconds() <= 0 || header_stamp > current_time ||
                 current_time - header_stamp > rclcpp::Duration::from_nanoseconds(200'000'000)) {
-                rejected_motion_ += message.chassis_valid +
-                    (message.gimbal_kind != MotionRequest::GIMBAL_NONE);
+                rejected_motion_ += message.chassis_valid + message.gimbal_valid;
                 return;
             }
 
@@ -257,51 +256,18 @@ namespace host_comm {
                 }
             }
 
-            if (message.gimbal_kind != MotionRequest::GIMBAL_NONE) {
+            if (message.gimbal_valid) {
                 const auto remaining = expires_in_ms(message.gimbal_expires_at);
                 const auto &reference = message.gimbal_reference_time;
                 const bool valid_reference = reference.sec > 0 && reference.nanosec < 1'000'000'000U &&
                     message.gimbal_reference_frame_id == "base_link" &&
                     rclcpp::Time(reference) <= header_stamp + rclcpp::Duration::from_nanoseconds(50'000'000);
-                if (message.gimbal_kind == MotionRequest::GIMBAL_RELATIVE_ANGLE) {
-                    const bool valid = valid_reference && remaining > 0 &&
-                        (message.yaw_valid || message.pitch_valid) && message.gimbal_joint_valid_axes == 0 &&
-                        (!message.yaw_valid || finite_float(message.yaw_delta_rad)) &&
-                        (!message.pitch_valid || finite_float(message.pitch_delta_rad));
-                    if (valid) ++pending_relative_gimbal_;
-                    else ++rejected_motion_;
-                    return;
-                }
-                if (message.gimbal_kind != MotionRequest::GIMBAL_JOINT_POSITION) {
-                    ++rejected_motion_;
-                    return;
-                }
-                bool valid = valid_reference && remaining > 0 &&
-                    message.gimbal_joint_valid_axes != 0 &&
-                    (message.gimbal_joint_valid_axes & ~std::uint8_t{7}) == 0 &&
-                    !message.yaw_valid && !message.pitch_valid;
-                for (std::size_t index = 0; index < 3; ++index)
-                    if (message.gimbal_joint_valid_axes & (std::uint8_t{1} << index))
-                        valid = valid && finite_float(message.gimbal_joint_target_angle_rad[index]);
-                if (!valid) {
-                    ++rejected_motion_;
-                } else {
-                    host_packets::GimbalCommand packet{};
-                    packet.sequence = ++gimbal_sequence_;
-                    packet.valid_for_ms = static_cast<std::uint16_t>(
-                        std::min<std::int64_t>(remaining, max_motion_validity_ms));
-                    packet.valid_axes = message.gimbal_joint_valid_axes;
-                    if (packet.valid_axes & 1)
-                        packet.big_yaw_target_angle = static_cast<float>(message.gimbal_joint_target_angle_rad[0]);
-                    if (packet.valid_axes & 2)
-                        packet.small_yaw_target_angle = static_cast<float>(message.gimbal_joint_target_angle_rad[1]);
-                    if (packet.valid_axes & 4)
-                        packet.pitch_target_angle = static_cast<float>(message.gimbal_joint_target_angle_rad[2]);
-                    ++prepared_gimbal_;
-                    if constexpr (motion_tx_enabled) {
-                        if (!host_serial::send(packet)) connection_failed("Gimbal command send failed");
-                    }
-                }
+                const bool valid = valid_reference && remaining > 0 &&
+                    (message.yaw_valid || message.pitch_valid) &&
+                    (!message.yaw_valid || finite_float(message.yaw_delta_rad)) &&
+                    (!message.pitch_valid || finite_float(message.pitch_delta_rad));
+                if (valid) ++unsupported_gimbal_requests_;
+                else ++rejected_motion_;
             }
         }
 
@@ -351,8 +317,7 @@ namespace host_comm {
             add("tx_failed", counters.tx_failed);
             add("motion_tx_enabled", motion_tx_enabled);
             add("prepared_chassis", prepared_chassis_);
-            add("prepared_gimbal", prepared_gimbal_);
-            add("pending_relative_gimbal", pending_relative_gimbal_);
+            add("unsupported_gimbal_requests", unsupported_gimbal_requests_);
             add("rejected_motion", rejected_motion_);
             add("published_imu", published_imu_);
             add("invalid_imu", invalid_imu_);
@@ -383,8 +348,8 @@ namespace host_comm {
         std::uint64_t sessions_{}, session_id_{}, published_imu_{}, invalid_imu_{};
         std::uint64_t published_joint_states_{}, invalid_joint_states_{}, invalid_joint_values_{};
         bool big_yaw_feedback_available_ = false;
-        std::uint32_t chassis_sequence_{}, gimbal_sequence_{};
-        std::uint64_t prepared_chassis_{}, prepared_gimbal_{}, pending_relative_gimbal_{}, rejected_motion_{};
+        std::uint32_t chassis_sequence_{};
+        std::uint64_t prepared_chassis_{}, unsupported_gimbal_requests_{}, rejected_motion_{};
 
         std::vector<std::function<void()> > receivers_;
         rclcpp::Publisher<ImuMessage>::SharedPtr imu_publisher_;
