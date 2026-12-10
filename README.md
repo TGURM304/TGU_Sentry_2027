@@ -53,14 +53,15 @@ flowchart TB
 
     subgraph vision["auto_aim · 单节点内的视觉流水线"]
         camera_sdk["Camera + 项目自带海康 SDK<br/>打开、取流、断线重连"]
-        capture["相机采集线程<br/>图像时间戳、连接代次、缓冲区"]
+        capture["相机采集线程<br/>主机收帧时刻映射 ROS 时间<br/>设备计数独立、连接代次、缓冲区"]
         latest["最新帧交换<br/>处理线程只取当前帧"]
         inference["Detector 神经网络通道<br/>OpenVINO 推理与后处理"]
         traditional["传统视觉通道预留"]
         pnp["PoseSolver<br/>灯条四角点 + 内参 + 装甲板尺寸<br/>平面 PnP、解选择与重投影检查"]
         armor_topic["/auto_aim/armors<br/>interfaces/ArmorPoseArray"]
         tracker["Tracker<br/>同类一对一关联、生命周期<br/>位置速度滤波、目标锁定与切换"]
-        tracked_topic["/auto_aim/tracked<br/>interfaces/TrackedTargetArray"]
+        perception_output["make_perception_output<br/>同帧 TrackerResult 转换<br/>失效时发布空结果"]
+        tracked_topic["/auto_aim/tracked<br/>interfaces/TrackedTargetArray<br/>相机系位置 m 与相对速度 m/s"]
         pose_topic["/auto_aim/poses<br/>geometry_msgs/PoseArray<br/>兼容接口，默认关闭"]
         debug_render["DebugRenderer<br/>同帧快照、装甲板与位姿绘制<br/>状态与性能面板、JPEG 编码"]
         debug_topic["/auto_aim/debug/image/compressed<br/>sensor_msgs/CompressedImage"]
@@ -140,7 +141,7 @@ flowchart TB
 
     camera_hw --> camera_sdk --> capture --> latest --> inference --> pnp
     pnp --> armor_topic
-    pnp --> tracker --> tracked_topic
+    pnp --> tracker --> perception_output --> tracked_topic
     pnp -. "按参数启用" .-> pose_topic
     robot_imu -. "可用时使用图像时刻姿态" .-> tracker
     tf_topics -. "可用时使用相机与 IMU 外参" .-> tracker

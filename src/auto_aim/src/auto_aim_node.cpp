@@ -1,6 +1,7 @@
 #include "camera/camera.hpp"
 #include "detector/detector.hpp"
 #include "debug/debug_renderer.hpp"
+#include "perception_output.hpp"
 #include "solver/pose_solver.hpp"
 #include "tracker/tracker.hpp"
 
@@ -302,6 +303,7 @@ namespace auto_aim {
 
         // 调用方持有状态锁，保证失效结果与连接及处理状态同步发布
         void publish_empty_results(std_msgs::msg::Header header) {
+            header.stamp = now();
             header.frame_id = camera_body_frame_id_;
             geometry_msgs::msg::PoseArray poses;
             poses.header = header;
@@ -309,9 +311,8 @@ namespace auto_aim {
             interfaces::msg::ArmorPoseArray armors;
             armors.header = header;
             armor_publisher_->publish(armors);
-            interfaces::msg::TrackedTargetArray tracked;
-            tracked.header = header;
-            tracked_publisher_->publish(tracked);
+            tracked_publisher_->publish(make_perception_output(
+                TrackerResult{}, header, TrackerClock::time_point{}, false));
         }
 
         void capture() {
@@ -493,35 +494,10 @@ namespace auto_aim {
                             }
                         }
                     }
-                    interfaces::msg::TrackedTargetArray tracked_message;
-                    tracked_message.header = pose_message.header;
-                    tracked_message.imu_compensated = tracking_available;
-                    tracked_message.has_selected_target = tracking.selected_track_id.has_value();
-                    tracked_message.selected_track_id = tracking.selected_track_id.value_or(0);
-                    tracked_message.targets.reserve(tracking.targets.size());
-                    bool selected_observed = false;
-                    for (const auto &target: tracking.targets) {
-                        auto &output = tracked_message.targets.emplace_back();
-                        output.track_id = target.track_id;
-                        output.state = static_cast<std::uint8_t>(target.state);
-                        output.observed = target.observed;
-                        output.observation_age_ms = static_cast<float>(std::chrono::duration<double, std::milli>(
-                            image->camera.received_at - target.last_observed_at).count());
-                        output.label = target.last_armor.detection.label;
-                        output.color = target.last_armor.detection.color;
-                        output.armor_type = target.last_armor.detection.type == ArmorType::small
-                                                ? interfaces::msg::ArmorPose::TYPE_SMALL
-                                                : interfaces::msg::ArmorPose::TYPE_BIG;
-                        output.position.x = target.filtered_position_camera_m[0];
-                        output.position.y = target.filtered_position_camera_m[1];
-                        output.position.z = target.filtered_position_camera_m[2];
-                        output.velocity.x = target.velocity_camera_mps[0];
-                        output.velocity.y = target.velocity_camera_mps[1];
-                        output.velocity.z = target.velocity_camera_mps[2];
-                        if (tracking.selected_track_id == target.track_id)
-                            selected_observed = target.observed;
-                    }
-                    tracked_message.selected_observed = selected_observed;
+                    auto tracked_message = make_perception_output(
+                        tracking, pose_message.header, image->camera.received_at,
+                        tracking_available);
+                    const bool selected_observed = tracked_message.selected_observed;
                     const auto finished = SteadyClock::now();
                     const double detect_ms = std::chrono::duration<double, std::milli>(detected - start).count();
                     const double pose_ms = std::chrono::duration<double, std::milli>(solved - detected).count();
@@ -731,6 +707,19 @@ namespace auto_aim {
                 const bool stale = !no_data &&
                                    (sample_at - last_processed_at_ >= frame_timeout_ ||
                                     sample_at - last_received_at_ >= frame_timeout_);
+                if (connected_ && error_.empty() && stale) {
+                    // 处理持续超时期间清除旧轨迹，定期发布空结果
+                    tracker_->reset();
+                    last_tracking_compensated_.reset();
+                    last_tracker_transform_.reset();
+                    detection_count_ = 0;
+                    pose_count_ = 0;
+                    tracked_count_ = 0;
+                    selected_track_id_ = 0;
+                    selected_observed_ = false;
+                    imu_compensated_ = false;
+                    publish_empty_results(std_msgs::msg::Header{});
+                }
                 if (!connected_) {
                     status.level = camera_error_.empty() ? status.WARN : status.ERROR;
                     status.message = camera_error_.empty() ? "Connecting camera" : camera_error_;
