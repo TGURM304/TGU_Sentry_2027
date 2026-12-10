@@ -66,14 +66,27 @@ Foxglove 的图像面板订阅 /auto_aim/debug/image/compressed 可查看相机�
 
 ## 运动管理
 
-使用 ros2 launch sentry_bringup motion_control.launch.py 启动 motion_control、robot_state、host_comm 和一个 Foxglove Bridge，已有状态节点运行时可使用 start_robot_state:=false，已有 Bridge 运行时可使用 start_foxglove:=false
+使用 `ros2 launch sentry_bringup motion_control.launch.py` 启动运动管理、状态管理、通信和 Foxglove Bridge，已有状态节点运行时可设置 `start_robot_state:=false`，已有 Bridge 运行时可设置 `start_foxglove:=false`
 
-/motion_control/cmd_vel 接收 geometry_msgs/msg/TwistStamped，坐标系为 base_link，X 向前、Y 向左，linear.x 与 linear.y 单位为 m/s，angular.z 单位为 rad/s，其余运动分量须为零，时间戳须在 request_timeout_ms 内
+`/motion_control/cmd_vel` 接收 `geometry_msgs/msg/TwistStamped`，`frame_id` 为 `base_link`，X 向前、Y 向左，`linear.x/y` 为 m/s，`angular.z` 为 rad/s，其余分量为零
 
-/motion_control/authorize 为 std_srvs/srv/SetBool，false 撤销授权，true 需要通信与机器人状态健康且底盘输出协议可用，目前固定拒绝 true，/motion_control/status 报告初始化、待机、运行或故障状态及原因
+`/motion_control/joint_targets` 接收 `trajectory_msgs/msg/JointTrajectory`，`frame_id` 为 `base_link`，只接受一个 `time_from_start=0` 且仅含位置的点，关节名可选 `chassis_joint`、`small_yaw_joint`、`pitch_joint`，位置单位为 rad，`chassis_joint` 表示大 Yaw 相对底盘的关节角
 
-host_comm 已具备按当前协议编码并发送主机到下位机报文的底层能力，保留现有接收与遥测发布，诊断增加 tx_frames、tx_bytes、tx_failed
+两类请求独立缓存，同一类请求按原始时间戳接受最新有效值并拒绝乱序，依据 `request_timeout_ms` 判定有效期，拒绝非法值和超出 URDF 限位的目标，通信断开、会话变化或超时清除旧请求，处理频率由 `processing_hz` 设置
 
-本地 STM32 参考协议仅定义了 0x201 云台指令，没有底盘运动报文，因此本阶段不发送底盘指令，也不接入视觉瞄准或击发，人工运动授权保持不可用
+三个关节的类型与范围来自 `sentry_bringup/urdf/sentry.urdf`，连续关节不施加固定角度限位，Pitch 的现有范围仍是机械草稿，需机械组确认，实时反馈来自 `/joint_states`
 
-实车底盘联调前需由下位机确认运动报文 ID、字段、单位、坐标系、时间戳及有效期、使能与解除方式、通信超时后的独立停车保护、硬件急停机制，再将已确认的协议和发送路径接入
+`host_comm` 通过 `/host_comm/connection` 发布连接状态和会话号供运动请求清理，`/motion_control/status` 分别报告底盘、云台和输入状态，IMU、关节、通信各自维护有效性，`/motion_control/authorize` 暂保留兼容且拒绝启用
+
+`/motion_control/request` 使用 `interfaces/msg/MotionRequest` 发布 100 Hz 管理结果，包含独立有效的底盘与云台请求、原请求到期时间及连接会话号，`host_comm` 检查会话、时间和数值后准备二进制报文，`/host_comm/status` 给出准备及拒绝次数
+
+`host_packets.hpp` 中待确认的上位机发送协议如下，所有字段按小端紧凑排列，`sequence` 为每类报文独立递增的序号，`valid_for_ms` 为接收后的剩余有效时间，0 预留为清除请求
+
+| ID | 报文 | 载荷 | 字段 |
+| --- | --- | --- | --- |
+| `0x201` | `GimbalCommand` | 19 字节 | `uint32 sequence`、`uint16 valid_for_ms`、`uint8 valid_axes`、三个 `float` 关节目标角，单位 rad |
+| `0x202` | `ChassisCommand` | 18 字节 | `uint32 sequence`、`uint16 valid_for_ms`、三个 `float` 底盘速度，依次为前向 m/s、左向 m/s、绕 Z 轴 rad/s |
+
+`valid_axes` 的 bit0、bit1、bit2 依次对应 `chassis_joint`、`small_yaw_joint`、`pitch_joint`，未置位的角度字段不参与执行，底盘速度使用 `base_link` 坐标系
+
+实际 USB 运动发送保持编译期关闭，待下位机确认报文字段、关节角语义、RC/HOST 权限、通信超时后的独立停车和硬件急停后再开放，临时授权服务届时可移除

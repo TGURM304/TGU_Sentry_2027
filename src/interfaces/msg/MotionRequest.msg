@@ -1,0 +1,8 @@
+std_msgs/Header header
+uint64 session_id
+bool chassis_valid
+builtin_interfaces/Time chassis_expires_at
+geometry_msgs/Twist chassis_velocity
+uint8 gimbal_valid_axes
+builtin_interfaces/Time gimbal_expires_at
+float64[3] gimbal_target_angle_rad

@@ -1,10 +1,13 @@
 #include "host_packets.hpp"
 #include "host_serial.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -12,7 +15,10 @@
 #include <utility>
 #include <vector>
 
+#include <builtin_interfaces/msg/time.hpp>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <interfaces/msg/connection_state.hpp>
+#include <interfaces/msg/motion_request.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
@@ -25,6 +31,12 @@ namespace host_comm {
     using JointMessage = sensor_msgs::msg::JointState;
     using DiagnosticArray = diagnostic_msgs::msg::DiagnosticArray;
     using DiagnosticStatus = diagnostic_msgs::msg::DiagnosticStatus;
+    using ConnectionState = interfaces::msg::ConnectionState;
+    using MotionRequest = interfaces::msg::MotionRequest;
+
+    // 下位机协议和保护机制确认后再开放实际发送
+    constexpr bool motion_tx_enabled = false;
+    constexpr std::uint16_t max_motion_validity_ms = 200;
 
     class HostCommNode final : public rclcpp::Node {
     public:
@@ -34,6 +46,10 @@ namespace host_comm {
             imu_publisher_ = create_publisher<ImuMessage>("~/imu", rclcpp::SensorDataQoS());
             joint_publisher_ = create_publisher<JointMessage>("~/joint_states", rclcpp::SensorDataQoS().keep_last(1));
             status_publisher_ = create_publisher<DiagnosticArray>("~/status", 5);
+            connection_publisher_ = create_publisher<ConnectionState>("~/connection", 5);
+            motion_subscription_ = create_subscription<MotionRequest>(
+                "/motion_control/request", rclcpp::SensorDataQoS().keep_last(1),
+                [this](const MotionRequest &message) { receive_motion(message); });
             add_receiver(&HostCommNode::publish_imu);
             add_receiver(&HostCommNode::publish_joints);
             poll_serial();
@@ -92,6 +108,15 @@ namespace host_comm {
             last_mcu_timestamp_.reset();
             last_gimbal_timestamp_.reset();
             next_open_ = SteadyClock::now() + reconnect_period_;
+            publish_connection(false);
+        }
+
+        void publish_connection(bool connected) {
+            ConnectionState message;
+            message.header.stamp = now();
+            message.connected = connected;
+            message.session_id = session_id_;
+            connection_publisher_->publish(message);
         }
 
         void poll_serial() {
@@ -107,6 +132,7 @@ namespace host_comm {
                     session_id_ = static_cast<std::uint64_t>(
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
                             SteadyClock::now().time_since_epoch()).count());
+                    publish_connection(true);
                     RCLCPP_INFO(get_logger(), "Serial input connected: %s", device_.c_str());
                 } catch (const std::system_error &error) {
                     connection_failed(error.what());
@@ -179,7 +205,79 @@ namespace host_comm {
             ++published_joint_states_;
         }
 
+        void receive_motion(const MotionRequest &message) {
+            const auto current_time = now();
+            const auto header_stamp = rclcpp::Time(message.header.stamp);
+            if (message.header.frame_id != "base_link" || !host_serial::is_open() ||
+                message.session_id == 0 || message.session_id != session_id_ ||
+                header_stamp.nanoseconds() <= 0 || header_stamp > current_time ||
+                current_time - header_stamp > rclcpp::Duration::from_nanoseconds(200'000'000)) {
+                rejected_motion_ += message.chassis_valid + (message.gimbal_valid_axes != 0);
+                return;
+            }
+
+            const auto expires_in_ms = [current_time](const builtin_interfaces::msg::Time &stamp) {
+                if (stamp.sec <= 0 || stamp.nanosec >= 1'000'000'000U) return std::int64_t{0};
+                return (rclcpp::Time(stamp) - current_time).nanoseconds() / 1'000'000;
+            };
+            const auto finite_float = [](double value) {
+                return std::isfinite(value) &&
+                    std::abs(value) <= static_cast<double>(std::numeric_limits<float>::max());
+            };
+
+            if (message.chassis_valid) {
+                const auto &linear = message.chassis_velocity.linear;
+                const auto &angular = message.chassis_velocity.angular;
+                const auto remaining = expires_in_ms(message.chassis_expires_at);
+                if (remaining <= 0 || !finite_float(linear.x) || !finite_float(linear.y) ||
+                    !finite_float(angular.z) || linear.z != 0.0 || angular.x != 0.0 || angular.y != 0.0) {
+                    ++rejected_motion_;
+                } else {
+                    host_packets::ChassisCommand packet{};
+                    packet.sequence = ++chassis_sequence_;
+                    packet.valid_for_ms = static_cast<std::uint16_t>(
+                        std::min<std::int64_t>(remaining, max_motion_validity_ms));
+                    packet.forward_mps = static_cast<float>(linear.x);
+                    packet.left_mps = static_cast<float>(linear.y);
+                    packet.yaw_rate_radps = static_cast<float>(angular.z);
+                    ++prepared_chassis_;
+                    if constexpr (motion_tx_enabled) {
+                        if (!host_serial::send(packet)) connection_failed("Chassis command send failed");
+                    }
+                }
+            }
+
+            if (message.gimbal_valid_axes != 0) {
+                const auto remaining = expires_in_ms(message.gimbal_expires_at);
+                bool valid = remaining > 0 && (message.gimbal_valid_axes & ~std::uint8_t{7}) == 0;
+                for (std::size_t index = 0; index < 3; ++index) {
+                    if ((message.gimbal_valid_axes & (std::uint8_t{1} << index)) != 0)
+                        valid = valid && finite_float(message.gimbal_target_angle_rad[index]);
+                }
+                if (!valid) {
+                    ++rejected_motion_;
+                } else {
+                    host_packets::GimbalCommand packet{};
+                    packet.sequence = ++gimbal_sequence_;
+                    packet.valid_for_ms = static_cast<std::uint16_t>(
+                        std::min<std::int64_t>(remaining, max_motion_validity_ms));
+                    packet.valid_axes = message.gimbal_valid_axes;
+                    if (packet.valid_axes & 1)
+                        packet.big_yaw_target_angle = static_cast<float>(message.gimbal_target_angle_rad[0]);
+                    if (packet.valid_axes & 2)
+                        packet.small_yaw_target_angle = static_cast<float>(message.gimbal_target_angle_rad[1]);
+                    if (packet.valid_axes & 4)
+                        packet.pitch_target_angle = static_cast<float>(message.gimbal_target_angle_rad[2]);
+                    ++prepared_gimbal_;
+                    if constexpr (motion_tx_enabled) {
+                        if (!host_serial::send(packet)) connection_failed("Gimbal command send failed");
+                    }
+                }
+            }
+        }
+
         void publish_status() {
+            publish_connection(host_serial::is_open());
             DiagnosticArray message;
             message.header.stamp = now();
             auto &status = message.status.emplace_back();
@@ -222,6 +320,10 @@ namespace host_comm {
             add("tx_frames", counters.tx_frames);
             add("tx_bytes", counters.tx_bytes);
             add("tx_failed", counters.tx_failed);
+            add("motion_tx_enabled", motion_tx_enabled);
+            add("prepared_chassis", prepared_chassis_);
+            add("prepared_gimbal", prepared_gimbal_);
+            add("rejected_motion", rejected_motion_);
             add("published_imu", published_imu_);
             add("invalid_imu", invalid_imu_);
             add("published_joint_states", published_joint_states_);
@@ -248,11 +350,15 @@ namespace host_comm {
         std::optional<std::uint32_t> last_mcu_timestamp_, last_gimbal_timestamp_;
         std::uint64_t sessions_{}, session_id_{}, published_imu_{}, invalid_imu_{};
         std::uint64_t published_joint_states_{}, invalid_joint_states_{};
+        std::uint32_t chassis_sequence_{}, gimbal_sequence_{};
+        std::uint64_t prepared_chassis_{}, prepared_gimbal_{}, rejected_motion_{};
 
         std::vector<std::function<void()> > receivers_;
         rclcpp::Publisher<ImuMessage>::SharedPtr imu_publisher_;
         rclcpp::Publisher<JointMessage>::SharedPtr joint_publisher_;
         rclcpp::Publisher<DiagnosticArray>::SharedPtr status_publisher_;
+        rclcpp::Publisher<ConnectionState>::SharedPtr connection_publisher_;
+        rclcpp::Subscription<MotionRequest>::SharedPtr motion_subscription_;
         rclcpp::TimerBase::SharedPtr io_timer_, status_timer_;
     };
 }

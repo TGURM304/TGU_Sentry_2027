@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -10,24 +11,42 @@ namespace motion_control {
     using TimePoint = Clock::time_point;
     using Milliseconds = std::chrono::milliseconds;
 
-    enum class Mode { initializing, standby, running, fault };
+    enum class RequestMode { idle, waiting_feedback, request_active };
+
+    struct JointLimit {
+        std::string name;
+        bool continuous = false;
+        double lower_rad = 0.0;
+        double upper_rad = 0.0;
+    };
 
     struct VelocityRequest {
-        double forward_mps = 0;
-        double left_mps = 0;
-        double yaw_rate_radps = 0;
-        TimePoint received_at{};
+        double forward_mps = 0.0;
+        double left_mps = 0.0;
+        double yaw_rate_radps = 0.0;
+        TimePoint generated_at{};
+        std::int64_t stamp_ns = 0;
+    };
+
+    struct GimbalRequest {
+        // 顺序对应 chassis_joint、small_yaw_joint、pitch_joint
+        std::array<std::optional<double>, 3> positions_rad{};
+        TimePoint generated_at{};
+        std::int64_t stamp_ns = 0;
     };
 
     struct MotionStatus {
-        Mode mode = Mode::initializing;
-        bool authorized = false;
-        bool host_healthy = false;
-        bool robot_healthy = false;
-        bool request_fresh = false;
-        bool output_available = false;
+        bool host_connected = false;
+        bool imu_available = false;
+        std::array<bool, 3> joint_feedback_fresh{};
+        std::array<std::optional<double>, 3> joint_positions_rad{};
         std::optional<std::uint64_t> session;
-        std::optional<VelocityRequest> active_request;
-        std::string reason;
+        std::optional<VelocityRequest> chassis_request;
+        std::optional<GimbalRequest> gimbal_request;
+        RequestMode chassis_mode = RequestMode::idle;
+        RequestMode gimbal_mode = RequestMode::idle;
+        bool gimbal_calculable = false;
+        std::string chassis_reason;
+        std::string gimbal_reason;
     };
 }

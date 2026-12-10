@@ -14,6 +14,8 @@ import unittest
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+from interfaces.msg import ConnectionState, MotionRequest
+from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
 
@@ -48,15 +50,21 @@ class HostCommNodeTest(unittest.TestCase):
         self.samples = []
         self.joints = []
         self.report = None
+        self.connection = None
         self.node.create_subscription(
             Imu, '/host_comm/imu', self.samples.append, qos_profile_sensor_data)
         self.node.create_subscription(
             JointState, '/host_comm/joint_states', self.joints.append, qos_profile_sensor_data)
         self.node.create_subscription(
             DiagnosticArray, '/host_comm/status', self.on_status, 5)
+        self.node.create_subscription(
+            ConnectionState, '/host_comm/connection', self.on_connection, 5)
 
     def on_status(self, message):
         self.report = message.status[0]
+
+    def on_connection(self, message):
+        self.connection = message
 
     def values(self):
         return {item.key: item.value for item in self.report.values}
@@ -115,6 +123,9 @@ class HostCommNodeTest(unittest.TestCase):
         self.wait(lambda: self.report is not None
                   and self.values()['connected'] == '1'
                   and self.values()['sessions'] == sessions
+                  and self.connection is not None
+                  and self.connection.connected
+                  and self.connection.session_id != 0
                   and self.node.count_publishers('/host_comm/imu') == 1)
 
     def test_fragmented_imu_crc_invalid_data_and_timeout(self):
@@ -188,20 +199,25 @@ class HostCommNodeTest(unittest.TestCase):
     def test_missing_device_and_reconnect_clear_partial_frame(self):
         self.start_node()
         self.wait(lambda: self.report is not None
-                  and self.report.level == DiagnosticStatus.ERROR)
+                  and self.report.level == DiagnosticStatus.ERROR
+                  and self.connection is not None
+                  and not self.connection.connected)
 
         master = self.attach_device()
         self.wait_connected()
         first_session = self.values()['session_id']
+        self.assertEqual(self.connection.session_id, int(first_session))
         frame = imu_frame(90)
         master.write(frame[:20])
         self.spin_for(0.03)
         master.close()
-        self.wait(lambda: self.report.level == DiagnosticStatus.ERROR)
+        self.wait(lambda: self.report.level == DiagnosticStatus.ERROR
+                  and not self.connection.connected)
 
         master = self.attach_device()
         self.wait_connected('2')
         self.assertNotEqual(self.values()['session_id'], first_session)
+        self.assertEqual(self.connection.session_id, int(self.values()['session_id']))
         self.assertNotIn('last_mcu_timestamp_ms', self.values())
         master.write(frame[20:] + imu_frame(91))
         self.wait(lambda: len(self.samples) == 1
@@ -250,3 +266,35 @@ class HostCommNodeTest(unittest.TestCase):
                     timeout=4, env=dict(os.environ, ROS_LOG_DIR=self.directory.name))
                 self.assertEqual(result.returncode, 1, result.stdout.decode())
                 self.assertIn(expected_error, result.stdout.decode())
+
+    def test_motion_requests_are_encoded_but_hardware_tx_stays_disabled(self):
+        self.attach_device()
+        self.start_node()
+        self.wait_connected()
+        publisher = self.node.create_publisher(
+            MotionRequest, '/motion_control/request', qos_profile_sensor_data)
+        self.wait(lambda: publisher.get_subscription_count() == 1)
+
+        request = MotionRequest()
+        current_time = self.node.get_clock().now()
+        request.header.stamp = current_time.to_msg()
+        request.header.frame_id = 'base_link'
+        request.session_id = self.connection.session_id
+        request.chassis_valid = True
+        request.chassis_expires_at = (current_time + Duration(seconds=0.2)).to_msg()
+        request.chassis_velocity.linear.x = 1.0
+        request.gimbal_valid_axes = 4
+        request.gimbal_expires_at = request.chassis_expires_at
+        request.gimbal_target_angle_rad[2] = 0.2
+        publisher.publish(request)
+        self.wait(lambda: self.values().get('prepared_chassis') == '1'
+                  and self.values().get('prepared_gimbal') == '1')
+        self.assertEqual(self.values()['motion_tx_enabled'], '0')
+        self.assertEqual(self.values()['tx_frames'], '0')
+
+        request.session_id += 1
+        publisher.publish(request)
+        self.wait(lambda: self.values().get('rejected_motion') == '2')
+        self.assertEqual(self.values()['prepared_chassis'], '1')
+        self.assertEqual(self.values()['prepared_gimbal'], '1')
+        self.assertEqual(self.values()['tx_frames'], '0')

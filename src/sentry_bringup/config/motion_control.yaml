@@ -2,7 +2,11 @@ motion_control:
   ros__parameters:
     # 运动请求时间有效期
     request_timeout_ms: 200
-    # 通信与机器人状态有效期
-    status_timeout_ms: 1000
+    # 通信与反馈数据有效期
+    host_timeout_ms: 1000
+    joint_timeout_ms: 500
+    imu_timeout_ms: 500
+    # 运动处理频率
+    processing_hz: 100.0
     # 诊断发布周期
     status_period_ms: 200

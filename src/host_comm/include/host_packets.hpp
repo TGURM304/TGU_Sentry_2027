@@ -30,13 +30,26 @@ namespace host_packets {
         static constexpr std::uint16_t ID = 0x201;
 
         std::uint32_t sequence{};
-        std::uint32_t reference_timestamp{}; // 对应 GimbalState.timestamp
+        std::uint16_t valid_for_ms{}; // 接收后剩余有效时间，0 预留为清除请求
         std::uint8_t valid_axes{}; // bit0 大 yaw，bit1 小 yaw，bit2 pitch
 
-        float big_yaw_angle_delta{}; // 大 yaw 惯性航向运动增量，rad
-        float small_yaw_target_angle{}; // 相对参考大 yaw 正前方的目标方位，rad
-        float pitch_target_angle{}; // 相对参考大 yaw 水平面的目标仰角，rad
+        float big_yaw_target_angle{}; // chassis_joint 关节角，rad
+        float small_yaw_target_angle{}; // small_yaw_joint 关节角，rad
+        float pitch_target_angle{}; // pitch_joint 关节角，rad
+    };
+
+    struct ChassisCommand {
+        static constexpr std::uint16_t ID = 0x202;
+
+        std::uint32_t sequence{};
+        std::uint16_t valid_for_ms{}; // 接收后剩余有效时间，0 预留为清除请求
+        float forward_mps{}; // base_link 的 X 向前，m/s
+        float left_mps{}; // base_link 的 Y 向左，m/s
+        float yaw_rate_radps{}; // 绕 base_link 的 Z 轴，rad/s
     };
 
 #pragma pack(pop)
+
+    static_assert(sizeof(GimbalCommand) == 19);
+    static_assert(sizeof(ChassisCommand) == 18);
 }

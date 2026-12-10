@@ -103,8 +103,9 @@ namespace {
         ::close(master);
     }
 
-    TEST(Receiver, SendsFirmwareCommandFrameAndCountsFailures) {
-        static_assert(sizeof(host_packets::GimbalCommand) == 21);
+    TEST(Receiver, SendsMotionCommandFramesAndCountsFailures) {
+        static_assert(sizeof(host_packets::GimbalCommand) == 19);
+        static_assert(sizeof(host_packets::ChassisCommand) == 18);
         int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
         ASSERT_GE(master, 0);
         ASSERT_EQ(grantpt(master), 0);
@@ -113,18 +114,18 @@ namespace {
         host_serial::init(ptsname(master), 115200);
         host_packets::GimbalCommand packet{};
         packet.sequence = 1;
-        packet.reference_timestamp = 42;
+        packet.valid_for_ms = 200;
         packet.valid_axes = 3;
-        packet.big_yaw_angle_delta = 1.0f;
+        packet.big_yaw_target_angle = 1.0f;
         packet.small_yaw_target_angle = 2.0f;
         packet.pitch_target_angle = 3.0f;
         const auto before = host_serial::stats();
         ASSERT_TRUE(host_serial::send(packet));
         constexpr std::uint8_t expected[] = {
-            0xa5, 0x5a, 0x01, 0x02, 0x15, 0x00, 0x01, 0x00,
-            0x00, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x03, 0x00,
-            0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x40, 0x00,
-            0x00, 0x40, 0x40, 0x84, 0x20
+            0xa5, 0x5a, 0x01, 0x02, 0x13, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0xc8, 0x00, 0x03, 0x00, 0x00, 0x80,
+            0x3f, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x40,
+            0x40, 0xfd, 0x0c
         };
         std::array<std::uint8_t, sizeof(expected)> actual{};
         ASSERT_EQ(::read(master, actual.data(), actual.size()),
@@ -132,6 +133,23 @@ namespace {
         EXPECT_TRUE(std::equal(actual.begin(), actual.end(), std::begin(expected)));
         EXPECT_EQ(host_serial::stats().tx_frames, before.tx_frames + 1);
         EXPECT_EQ(host_serial::stats().tx_bytes, before.tx_bytes + sizeof(expected));
+        host_packets::ChassisCommand chassis{};
+        chassis.sequence = 2;
+        chassis.valid_for_ms = 150;
+        chassis.forward_mps = 1.0f;
+        chassis.left_mps = -2.0f;
+        chassis.yaw_rate_radps = 3.0f;
+        ASSERT_TRUE(host_serial::send(chassis));
+        constexpr std::uint8_t chassis_expected[] = {
+            0xa5, 0x5a, 0x02, 0x02, 0x12, 0x00, 0x02, 0x00,
+            0x00, 0x00, 0x96, 0x00, 0x00, 0x00, 0x80, 0x3f,
+            0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x40, 0x40,
+            0x83, 0x6b
+        };
+        std::array<std::uint8_t, sizeof(chassis_expected)> chassis_actual{};
+        ASSERT_EQ(::read(master, chassis_actual.data(), chassis_actual.size()),
+                  static_cast<ssize_t>(chassis_actual.size()));
+        EXPECT_TRUE(std::equal(chassis_actual.begin(), chassis_actual.end(), std::begin(chassis_expected)));
         EXPECT_FALSE(host_serial::send_raw(0x101, {}));
         EXPECT_TRUE(host_serial::is_open());
         host_serial::close();
