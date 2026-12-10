@@ -145,7 +145,7 @@ namespace host_comm {
                 connection_failed("Serial input disconnected");
                 return;
             }
-            for (auto &receive : receivers_) {
+            for (auto &receive: receivers_) {
                 receive();
             }
         }
@@ -193,8 +193,10 @@ namespace host_comm {
             JointMessage message;
             message.header.stamp = now();
             constexpr std::array names{"chassis_joint", "small_yaw_joint", "pitch_joint"};
-            const std::array angles{packet.big_yaw_relative_angle, packet.small_yaw_relative_angle,
-                                    packet.pitch_relative_angle};
+            const std::array angles{
+                packet.big_yaw_relative_angle, packet.small_yaw_relative_angle,
+                packet.pitch_relative_angle
+            };
             for (std::size_t index = 0; index < names.size(); ++index) {
                 if (index == 0 && !big_yaw_feedback_available_) continue;
                 if (!std::isfinite(angles[index])) {
@@ -231,7 +233,7 @@ namespace host_comm {
             };
             const auto finite_float = [](double value) {
                 return std::isfinite(value) &&
-                    std::abs(value) <= static_cast<double>(std::numeric_limits<float>::max());
+                       std::abs(value) <= static_cast<double>(std::numeric_limits<float>::max());
             };
 
             if (message.chassis_valid) {
@@ -260,12 +262,13 @@ namespace host_comm {
                 const auto remaining = expires_in_ms(message.gimbal_expires_at);
                 const auto &reference = message.gimbal_reference_time;
                 const bool valid_reference = reference.sec > 0 && reference.nanosec < 1'000'000'000U &&
-                    message.gimbal_reference_frame_id == "base_link" &&
-                    rclcpp::Time(reference) <= header_stamp + rclcpp::Duration::from_nanoseconds(50'000'000);
+                                             message.gimbal_reference_frame_id == "base_link" &&
+                                             rclcpp::Time(reference) <= header_stamp +
+                                             rclcpp::Duration::from_nanoseconds(50'000'000);
                 const bool valid = valid_reference && remaining > 0 &&
-                    (message.yaw_valid || message.pitch_valid) &&
-                    (!message.yaw_valid || finite_float(message.yaw_delta_rad)) &&
-                    (!message.pitch_valid || finite_float(message.pitch_delta_rad));
+                                   (message.yaw_valid || message.pitch_valid) &&
+                                   (!message.yaw_valid || finite_float(message.yaw_delta_rad)) &&
+                                   (!message.pitch_valid || finite_float(message.pitch_delta_rad));
                 if (valid) ++unsupported_gimbal_requests_;
                 else ++rejected_motion_;
             }

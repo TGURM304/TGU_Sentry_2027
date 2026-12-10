@@ -3,5 +3,5 @@
 # small_yaw_joint 暂定逆时针为正，pitch_joint 暂定抬头为正
 # 此文件只用于预览，实际关节零点、方向和限位需要按硬件修正
 header: auto
-name: [chassis_joint, small_yaw_joint, pitch_joint]
-position: [0.0, 0.0, 0.0]
+name: [ chassis_joint, small_yaw_joint, pitch_joint ]
+position: [ 0.0, 0.0, 0.0 ]

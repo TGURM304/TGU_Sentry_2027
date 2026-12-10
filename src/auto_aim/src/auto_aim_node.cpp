@@ -104,7 +104,7 @@ namespace auto_aim {
                 declare_parameter("tracker_switch_hold_ms", 80, descriptor)
             };
             tracker_config.max_angular_rate_radps =
-                declare_parameter("tracker_max_angular_rate_radps", 12.0, descriptor);
+                    declare_parameter("tracker_max_angular_rate_radps", 12.0, descriptor);
             tracker_ = std::make_unique<Tracker>(tracker_config);
             imu_topic_ = declare_parameter("imu_topic", std::string("/robot_state/imu"), descriptor);
             imu_frame_id_ = declare_parameter("imu_frame_id", std::string("imu_link"), descriptor);
@@ -170,8 +170,8 @@ namespace auto_aim {
                 [this](sensor_msgs::msg::Imu::ConstSharedPtr message) { receive_imu(*message); });
             if (debug_enabled_)
                 preview_timer_ = create_wall_timer(std::chrono::nanoseconds{
-                    static_cast<std::chrono::nanoseconds::rep>(debug_ns)
-                }, [this] { publish_preview(); });
+                                                       static_cast<std::chrono::nanoseconds::rep>(debug_ns)
+                                                   }, [this] { publish_preview(); });
             status_timer_ = create_wall_timer(Milliseconds{status_ms}, [this] { publish_status(); });
             worker_ = std::thread([this] { process_images(); });
             try {
@@ -528,7 +528,7 @@ namespace auto_aim {
                     const double track_ms =
                             std::chrono::duration<double, std::milli>(finished - tracking_started).count();
                     const double latency_ms = std::chrono::duration<double, std::milli>(
-                            finished - image->camera.received_at).count();
+                        finished - image->camera.received_at).count();
                     ++processed_frames_;
                     detection_count_ = detections.size();
                     pose_count_ = poses.size();
@@ -566,9 +566,10 @@ namespace auto_aim {
                         snapshot.image_height = image->camera.image.rows;
                         snapshot.sequence = image->camera.sequence;
                         snapshot.image_timestamp = cv::format("%.6f",
-                            rclcpp::Time(image->header.stamp).seconds());
+                                                              rclcpp::Time(image->header.stamp).seconds());
                         snapshot.timestamp_source = get_clock()->ros_time_is_active()
-                            ? "ROS CLOCK" : "HOST RECEIVE";
+                                                        ? "ROS CLOCK"
+                                                        : "HOST RECEIVE";
                         snapshot.connection_id = image->connection_id;
                         snapshot.read_timeouts = read_timeouts_;
                         snapshot.reconnects = reconnects_;
@@ -627,11 +628,11 @@ namespace auto_aim {
                 std::lock_guard lock(mutex_);
                 const auto current = SteadyClock::now();
                 unavailable = !connected_ || !error_.empty() ||
-                    current - last_processed_at_ >= frame_timeout_ ||
-                    current - last_received_at_ >= frame_timeout_;
+                              current - last_processed_at_ >= frame_timeout_ ||
+                              current - last_received_at_ >= frame_timeout_;
                 if (preview_image_ && (unavailable ||
-                    preview_image_->connection_id != connection_id_ ||
-                    current - preview_image_->camera.received_at >= frame_timeout_))
+                                       preview_image_->connection_id != connection_id_ ||
+                                       current - preview_image_->camera.received_at >= frame_timeout_))
                     preview_image_.reset();
                 if (preview_image_) {
                     image = std::move(preview_image_);
@@ -642,12 +643,18 @@ namespace auto_aim {
                         current - image->camera.received_at).count();
                 } else {
                     if (!unavailable || (preview_unavailable_published_ &&
-                        current - last_debug_published_at_ < std::chrono::seconds{1})) return;
+                                         current - last_debug_published_at_ < std::chrono::seconds{1}))
+                        return;
                     snapshot.camera_connected = connected_;
                     const bool no_data = last_processed_at_ == SteadyClock::time_point{} ||
                                          last_received_at_ == SteadyClock::time_point{};
-                    snapshot.processing_state = !connected_ ? "DISCONNECTED" :
-                        !error_.empty() ? "ERROR" : no_data ? "NO DATA" : "STALE";
+                    snapshot.processing_state = !connected_
+                                                    ? "DISCONNECTED"
+                                                    : !error_.empty()
+                                                          ? "ERROR"
+                                                          : no_data
+                                                                ? "NO DATA"
+                                                                : "STALE";
                     snapshot.stale = !no_data;
                     snapshot.current_error = !connected_ ? camera_error_ : error_;
                     snapshot.camera_fps = sampled_camera_fps_;
@@ -678,7 +685,7 @@ namespace auto_aim {
                 std::lock_guard lock(mutex_);
                 // 编码期间再次检查连接批次与图像时效
                 if (image && (!connected_ || image->connection_id != connection_id_ ||
-                    SteadyClock::now() - image->camera.received_at >= frame_timeout_))
+                              SteadyClock::now() - image->camera.received_at >= frame_timeout_))
                     return;
                 preview_publisher_->publish(preview_message_);
                 preview_unavailable_published_ = !image;
@@ -739,8 +746,8 @@ namespace auto_aim {
                 } else if (!preview_error_.empty() || !tracker_error_.empty()) {
                     status.level = status.WARN;
                     status.message = !preview_error_.empty()
-                        ? "Debug image failed: " + preview_error_
-                        : "Tracking in camera frame: " + tracker_error_;
+                                         ? "Debug image failed: " + preview_error_
+                                         : "Tracking in camera frame: " + tracker_error_;
                 } else {
                     status.level = status.OK;
                     status.message = "Detecting";
@@ -770,7 +777,8 @@ namespace auto_aim {
                 diagnostic_msgs::msg::KeyValue debug_fps_value;
                 debug_fps_value.key = "debug_fps";
                 debug_fps_value.value = sampled_debug_fps_
-                    ? std::to_string(*sampled_debug_fps_) : "N/A";
+                                            ? std::to_string(*sampled_debug_fps_)
+                                            : "N/A";
                 status.values.push_back(std::move(debug_fps_value));
                 add("data_missing", no_data);
                 add("data_stale", stale);

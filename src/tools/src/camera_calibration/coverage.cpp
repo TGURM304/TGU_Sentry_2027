@@ -49,7 +49,8 @@ namespace tools {
         }
     }
 
-    SampleView describe_view(const std::vector<cv::Point2f> &image_points, const BoardConfig &board, cv::Size image_size) {
+    SampleView describe_view(const std::vector<cv::Point2f> &image_points, const BoardConfig &board,
+                             cv::Size image_size) {
         const auto physical_points = object_points(board);
         std::vector<cv::Point2f> plane;
         for (const auto &point: physical_points) plane.emplace_back(point.x, point.y);

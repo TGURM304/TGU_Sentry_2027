@@ -120,8 +120,8 @@ namespace tools {
                         save_sample();
                         response->success = true;
                         response->message = "已保存 " + std::to_string(samples_.image_size.width) + " x " +
-                            std::to_string(samples_.image_size.height) + " 无损 PNG，共 " +
-                            std::to_string(samples_.paths.size()) + " 张";
+                                            std::to_string(samples_.image_size.height) + " 无损 PNG，共 " +
+                                            std::to_string(samples_.paths.size()) + " 张";
                     } catch (const std::exception &error) {
                         response->message = error.what();
                     }
@@ -147,7 +147,7 @@ namespace tools {
                         calibration_error_.clear();
                         response->success = true;
                         response->message = "已开始后台标定，共 " + std::to_string(samples_.paths.size()) +
-                            " 张图片，完成后通过状态话题和终端输出结果";
+                                            " 张图片，完成后通过状态话题和终端输出结果";
                     } catch (const std::exception &error) {
                         response->message = error.what();
                     }
@@ -197,7 +197,7 @@ namespace tools {
                     RCLCPP_INFO(get_logger(), "USB camera connected");
                     while (!stopping_ && rclcpp::ok(get_node_base_interface()->get_context())) {
                         const auto free = std::find_if(buffers.begin(), buffers.end(),
-                            [](const auto &frame) { return frame.use_count() == 1; });
+                                                       [](const auto &frame) { return frame.use_count() == 1; });
                         if (free == buffers.end()) {
                             std::this_thread::sleep_for(std::chrono::milliseconds{1});
                             continue;
@@ -215,8 +215,8 @@ namespace tools {
                         // 与自瞄一致，将 SDK 收帧时刻映射到 ROS 时间
                         if (!get_clock()->ros_time_is_active())
                             stamp = stamp - rclcpp::Duration::from_nanoseconds(
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                    Clock::now() - captured->received_at).count());
+                                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                            Clock::now() - captured->received_at).count());
                         frame->header.stamp = stamp;
                         frame->header.frame_id = camera_frame_id_;
                         {
@@ -508,7 +508,7 @@ namespace tools {
         std::string pnp_error_;
         CalibrationSamples samples_;
         CalibrationCoverage coverage_;
-        std::future<std::pair<double, std::string>> calibration_future_;
+        std::future<std::pair<double, std::string> > calibration_future_;
         std::optional<double> calibration_rms_;
         std::string calibration_error_;
         int coverage_target_ = 2;

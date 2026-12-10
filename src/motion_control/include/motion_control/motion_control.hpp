@@ -19,7 +19,9 @@ namespace motion_control {
         void update_host(bool connected, std::uint64_t session, TimePoint sampled_at);
 
         bool request_chassis(VelocityRequest request, TimePoint now);
+
         bool request_gimbal(GimbalRequest request, TimePoint now);
+
         MotionStatus update(TimePoint now);
 
         const std::array<JointLimit, 3> &joint_limits() const { return limits_; }
@@ -27,6 +29,7 @@ namespace motion_control {
     private:
         bool valid_request_time(std::int64_t stamp_ns, TimePoint generated_at,
                                 TimePoint now, std::int64_t last_stamp_ns) const;
+
         void clear_requests();
 
         MotionConfig config_;

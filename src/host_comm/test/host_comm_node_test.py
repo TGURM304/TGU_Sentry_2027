@@ -19,7 +19,6 @@ from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
 
-
 EXECUTABLE = os.environ['HOST_COMM_TEST_EXECUTABLE']
 
 
@@ -122,12 +121,12 @@ class HostCommNodeTest(unittest.TestCase):
 
     def wait_connected(self, sessions='1'):
         self.wait(lambda: self.report is not None
-                  and self.values()['connected'] == '1'
-                  and self.values()['sessions'] == sessions
-                  and self.connection is not None
-                  and self.connection.connected
-                  and self.connection.session_id != 0
-                  and self.node.count_publishers('/host_comm/imu') == 1)
+                          and self.values()['connected'] == '1'
+                          and self.values()['sessions'] == sessions
+                          and self.connection is not None
+                          and self.connection.connected
+                          and self.connection.session_id != 0
+                          and self.node.count_publishers('/host_comm/imu') == 1)
 
     def test_fragmented_imu_crc_invalid_data_and_timeout(self):
         master = self.attach_device()
@@ -158,7 +157,7 @@ class HostCommNodeTest(unittest.TestCase):
         damaged[-1] ^= 1
         master.write(damaged + imu_frame(44))
         self.wait(lambda: len(self.samples) == 2
-                  and self.values()['bad_crc'] == '1')
+                          and self.values()['bad_crc'] == '1')
 
         master.write(imu_frame(45, invalid=True))
         self.wait(lambda: self.values()['invalid_imu'] == '1')
@@ -200,9 +199,9 @@ class HostCommNodeTest(unittest.TestCase):
     def test_missing_device_and_reconnect_clear_partial_frame(self):
         self.start_node()
         self.wait(lambda: self.report is not None
-                  and self.report.level == DiagnosticStatus.ERROR
-                  and self.connection is not None
-                  and not self.connection.connected)
+                          and self.report.level == DiagnosticStatus.ERROR
+                          and self.connection is not None
+                          and not self.connection.connected)
 
         master = self.attach_device()
         self.wait_connected()
@@ -213,7 +212,7 @@ class HostCommNodeTest(unittest.TestCase):
         self.spin_for(0.03)
         master.close()
         self.wait(lambda: self.report.level == DiagnosticStatus.ERROR
-                  and not self.connection.connected)
+                          and not self.connection.connected)
 
         master = self.attach_device()
         self.wait_connected('2')
@@ -222,7 +221,7 @@ class HostCommNodeTest(unittest.TestCase):
         self.assertNotIn('last_mcu_timestamp_ms', self.values())
         master.write(frame[20:] + imu_frame(91))
         self.wait(lambda: len(self.samples) == 1
-                  and self.values().get('last_mcu_timestamp_ms') == '91')
+                          and self.values().get('last_mcu_timestamp_ms') == '91')
 
     def test_gimbal_feedback_maps_angles_and_rejects_invalid_data(self):
         master = self.attach_device()
@@ -293,7 +292,7 @@ class HostCommNodeTest(unittest.TestCase):
         request.yaw_delta_rad = 0.2
         publisher.publish(request)
         self.wait(lambda: self.values().get('prepared_chassis') == '1'
-                  and self.values().get('unsupported_gimbal_requests') == '1')
+                          and self.values().get('unsupported_gimbal_requests') == '1')
         self.assertEqual(self.values()['motion_tx_enabled'], '0')
         self.assertEqual(self.values()['tx_frames'], '0')
 

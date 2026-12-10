@@ -90,18 +90,21 @@ namespace motion_control {
             const auto &linear = message.twist.linear;
             const auto &angular = message.twist.angular;
             const bool valid = sampled_at && message.header.frame_id == "base_link" &&
-                std::isfinite(linear.x) && std::isfinite(linear.y) && std::isfinite(linear.z) &&
-                std::isfinite(angular.x) && std::isfinite(angular.y) && std::isfinite(angular.z) &&
-                linear.z == 0.0 && angular.x == 0.0 && angular.y == 0.0;
+                               std::isfinite(linear.x) && std::isfinite(linear.y) && std::isfinite(linear.z) &&
+                               std::isfinite(angular.x) && std::isfinite(angular.y) && std::isfinite(angular.z) &&
+                               linear.z == 0.0 && angular.x == 0.0 && angular.y == 0.0;
             if (valid && control_->request_chassis(
-                VelocityRequest{linear.x, linear.y, angular.z, *sampled_at,
-                    rclcpp::Time(message.header.stamp).nanoseconds()}, Clock::now())) {
+                    VelocityRequest{
+                        linear.x, linear.y, angular.z, *sampled_at,
+                        rclcpp::Time(message.header.stamp).nanoseconds()
+                    }, Clock::now())) {
                 ++accepted_chassis_;
                 chassis_rejection_.clear();
             } else {
                 ++rejected_chassis_;
-                chassis_rejection_ = valid ? "Expired or out-of-order chassis request"
-                                           : "Invalid, stale or unsupported base_link velocity request";
+                chassis_rejection_ = valid
+                                         ? "Expired or out-of-order chassis request"
+                                         : "Invalid, stale or unsupported base_link velocity request";
             }
         }
 
@@ -190,8 +193,11 @@ namespace motion_control {
             chassis.name = std::string(get_fully_qualified_name()) + "/chassis";
             chassis.hardware_id = "base_link";
             chassis.level = DiagnosticStatus::WARN;
-            chassis.message = !state_.session ? "Communication unavailable" :
-                state_.chassis_request ? "Chassis request active; output disabled" : "Waiting for chassis request";
+            chassis.message = !state_.session
+                                  ? "Communication unavailable"
+                                  : state_.chassis_request
+                                        ? "Chassis request active; output disabled"
+                                        : "Waiting for chassis request";
             add(chassis, "request_active", state_.chassis_request ? "1" : "0");
             add(chassis, "accepted_requests", std::to_string(accepted_chassis_));
             add(chassis, "rejected_requests", std::to_string(rejected_chassis_));
@@ -201,9 +207,11 @@ namespace motion_control {
             gimbal.name = std::string(get_fully_qualified_name()) + "/gimbal";
             gimbal.hardware_id = "base_link";
             gimbal.level = DiagnosticStatus::WARN;
-            gimbal.message = !state_.session ? "Communication unavailable" :
-                state_.gimbal_request ? "Relative angle request active; protocol pending" :
-                "Waiting for gimbal request";
+            gimbal.message = !state_.session
+                                 ? "Communication unavailable"
+                                 : state_.gimbal_request
+                                       ? "Relative angle request active; protocol pending"
+                                       : "Waiting for gimbal request";
             add(gimbal, "request_active", state_.gimbal_request ? "1" : "0");
             add(gimbal, "accepted_requests", std::to_string(accepted_gimbal_));
             add(gimbal, "rejected_requests", std::to_string(rejected_gimbal_));
@@ -212,10 +220,8 @@ namespace motion_control {
             for (std::size_t index = 0; index < limits.size(); ++index) {
                 const auto &joint = limits[index];
                 add(gimbal, joint.name + ".type", joint.continuous ? "continuous" : "revolute");
-                add(gimbal, joint.name + ".lower_rad", joint.continuous ? "N/A" :
-                    std::to_string(joint.lower_rad));
-                add(gimbal, joint.name + ".upper_rad", joint.continuous ? "N/A" :
-                    std::to_string(joint.upper_rad));
+                add(gimbal, joint.name + ".lower_rad", joint.continuous ? "N/A" : std::to_string(joint.lower_rad));
+                add(gimbal, joint.name + ".upper_rad", joint.continuous ? "N/A" : std::to_string(joint.upper_rad));
             }
 
             auto &inputs = message.status.emplace_back();

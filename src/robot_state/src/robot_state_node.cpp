@@ -69,7 +69,7 @@ namespace robot_state {
             localization_timeout_ = Milliseconds{localization_timeout_ms};
             comm_timeout_ = Milliseconds{comm_timeout_ms};
             history_ = std::make_unique<StateBuffer<LocalState> >(history_capacity_, Milliseconds{retention_ms});
-            joint_history_ = std::make_unique<StateBuffer<JointState>>(history_capacity_, Milliseconds{retention_ms});
+            joint_history_ = std::make_unique<StateBuffer<JointState> >(history_capacity_, Milliseconds{retention_ms});
             localization_history_ = std::make_unique<StateBuffer<LocalizationState> >(
                 static_cast<std::size_t>(localization_capacity), Milliseconds{localization_retention_ms});
 
@@ -85,7 +85,9 @@ namespace robot_state {
                                                                              });
             imu_publisher_ = create_publisher<ImuMessage>("~/imu", qos);
             joint_subscription_ = create_subscription<JointMessage>(joint_topic, qos,
-                [this](JointMessage::ConstSharedPtr message) { receive_joints(*message); });
+                                                                    [this](JointMessage::ConstSharedPtr message) {
+                                                                        receive_joints(*message);
+                                                                    });
             joint_publisher_ = create_publisher<JointMessage>("/joint_states", qos);
             status_publisher_ = create_publisher<DiagnosticArray>("~/status", 5);
             status_timer_ = create_wall_timer(Milliseconds{status_ms}, [this] { publish_status(); });
@@ -192,7 +194,7 @@ namespace robot_state {
             ++received_joints_;
             const auto received_at = SteadyClock::now();
             const auto stamp_ns = static_cast<std::int64_t>(message.header.stamp.sec) * 1000000000LL +
-                message.header.stamp.nanosec;
+                                  message.header.stamp.nanosec;
             const auto age_ns = now().nanoseconds() - stamp_ns;
             const std::set<std::string> names(message.name.begin(), message.name.end());
             const auto finite = [](const auto &values) {
@@ -303,7 +305,7 @@ namespace robot_state {
             auto &joints = message.status.emplace_back();
             joints.name = std::string(get_fully_qualified_name()) + "/joints";
             const bool recent_invalid_joint = last_invalid_joint_at_ > last_joint_at_ &&
-                sample_at - last_invalid_joint_at_ < joint_timeout_;
+                                              sample_at - last_invalid_joint_at_ < joint_timeout_;
             const auto known = std::count_if(joint_at_.begin(), joint_at_.end(), [](auto sample) {
                 return sample != SteadyClock::time_point{};
             });
@@ -332,21 +334,24 @@ namespace robot_state {
             add_number(joints, "history_size", joint_history_->size(sample_at));
             add_number(joints, "history_capacity", history_capacity_);
             add_number(joints, "last_joint_stamp_ns", last_joint_stamp_ns_);
-            add_number(joints, "age_ms", last_joint_at_ == SteadyClock::time_point{} ? -1 :
-                std::chrono::duration_cast<Milliseconds>(sample_at - last_joint_at_).count());
+            add_number(joints, "age_ms", last_joint_at_ == SteadyClock::time_point{}
+                                             ? -1
+                                             : std::chrono::duration_cast<Milliseconds>(sample_at - last_joint_at_).
+                                             count());
             add(joints, "stamp_source", "host_receive_time");
             add(joints, "timed_out", known > 0 && fresh == 0 ? "1" : "0");
             constexpr std::array joint_names{"chassis_joint", "small_yaw_joint", "pitch_joint"};
             for (std::size_t index = 0; index < joint_names.size(); ++index) {
                 const auto available = joint_at_[index] != SteadyClock::time_point{} &&
-                    sample_at - joint_at_[index] < joint_timeout_;
+                                       sample_at - joint_at_[index] < joint_timeout_;
                 const std::string prefix = std::string(joint_names[index]) + ".";
                 add(joints, prefix + "available", available ? "1" : "0");
-                add(joints, prefix + "position_rad", available ?
-                    std::to_string(joint_position_rad_[index]) : "N/A");
+                add(joints, prefix + "position_rad", available ? std::to_string(joint_position_rad_[index]) : "N/A");
                 add_number(joints, prefix + "last_stamp_ns", joint_stamp_ns_[index]);
-                add_number(joints, prefix + "age_ms", joint_at_[index] == SteadyClock::time_point{} ? -1 :
-                    std::chrono::duration_cast<Milliseconds>(sample_at - joint_at_[index]).count());
+                add_number(joints, prefix + "age_ms",
+                           joint_at_[index] == SteadyClock::time_point{}
+                               ? -1
+                               : std::chrono::duration_cast<Milliseconds>(sample_at - joint_at_[index]).count());
             }
 
             auto &localization = message.status.emplace_back();
@@ -402,7 +407,7 @@ namespace robot_state {
         std::string imu_frame_id_, imu_target_frame_id_, last_invalid_reason_;
         std::unique_ptr<ImuTransform> imu_transform_;
         std::unique_ptr<StateBuffer<LocalState> > history_;
-        std::unique_ptr<StateBuffer<JointState>> joint_history_;
+        std::unique_ptr<StateBuffer<JointState> > joint_history_;
         std::unique_ptr<StateBuffer<LocalizationState> > localization_history_;
         std::size_t history_capacity_{};
         Milliseconds imu_timeout_{500}, joint_timeout_{500}, localization_timeout_{1000}, comm_timeout_{1500};

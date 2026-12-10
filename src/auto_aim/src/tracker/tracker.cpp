@@ -158,7 +158,7 @@ namespace auto_aim {
             ArmorPose observed = armors[candidate.armor_index];
             if (observed.alternative &&
                 observed.alternative->reprojection_rms_px <=
-                    observed.reprojection_rms_px + 1.0 &&
+                observed.reprojection_rms_px + 1.0 &&
                 rotation_difference(track.target.last_armor.rotation_vector,
                                     observed.alternative->rotation_vector) <
                 rotation_difference(track.target.last_armor.rotation_vector,
@@ -174,7 +174,7 @@ namespace auto_aim {
             const auto residual = to_reference(observed.position_camera_m) -
                                   track.position_reference_m;
             const double since_observation = std::chrono::duration<double>(
-                    captured_at - track.target.last_observed_at).count();
+                captured_at - track.target.last_observed_at).count();
             track.position_reference_m += config_.position_gain * residual;
             if (since_observation > 0)
                 track.velocity_reference_mps += config_.velocity_gain / since_observation * residual;
@@ -240,17 +240,17 @@ namespace auto_aim {
         });
         if (selected == tracks_.end()) selected_track_id_.reset();
         const auto best = std::min_element(tracks_.begin(), tracks_.end(),
-                                          [](const Track &left, const Track &right) {
-                                              const bool left_available =
-                                                      left.target.observed &&
-                                                      left.target.state == TrackState::tracking;
-                                              const bool right_available =
-                                                      right.target.observed &&
-                                                      right.target.state == TrackState::tracking;
-                                              if (left_available != right_available) return left_available;
-                                              return left.target.filtered_position_camera_m[0] <
-                                                     right.target.filtered_position_camera_m[0];
-                                          });
+                                           [](const Track &left, const Track &right) {
+                                               const bool left_available =
+                                                       left.target.observed &&
+                                                       left.target.state == TrackState::tracking;
+                                               const bool right_available =
+                                                       right.target.observed &&
+                                                       right.target.state == TrackState::tracking;
+                                               if (left_available != right_available) return left_available;
+                                               return left.target.filtered_position_camera_m[0] <
+                                                      right.target.filtered_position_camera_m[0];
+                                           });
         if (best != tracks_.end() && best->target.observed &&
             best->target.state == TrackState::tracking) {
             if (!selected_track_id_) {

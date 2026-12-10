@@ -39,9 +39,10 @@ namespace motion_control {
     }
 
     void MotionControl::update_host(bool connected, std::uint64_t session, TimePoint sampled_at) {
-        if (host_at_ && sampled_at < *host_at_) return;
+        if (host_at_ &&sampled_at<*host_at_) return;
         const auto next_session = !connected || session == 0
-            ? std::nullopt : std::optional<std::uint64_t>{session};
+                                      ? std::nullopt
+                                      : std::optional<std::uint64_t>{session};
         if (session_ != next_session) {
             last_chassis_stamp_ns_ = 0;
             last_gimbal_stamp_ns_ = 0;
@@ -62,14 +63,15 @@ namespace motion_control {
     bool MotionControl::valid_request_time(std::int64_t stamp_ns, TimePoint generated_at,
                                            TimePoint now, std::int64_t last_stamp_ns) const {
         return stamp_ns > last_stamp_ns && generated_at <= now &&
-            now - generated_at < config_.request_timeout &&
-            (!session_started_at_ || generated_at >= *session_started_at_);
+               now - generated_at < config_.request_timeout &&
+               (!session_started_at_ || generated_at >= *session_started_at_);
     }
 
     bool MotionControl::request_chassis(VelocityRequest request, TimePoint now) {
         if (!valid_request_time(request.stamp_ns, request.generated_at, now, last_chassis_stamp_ns_) ||
             !std::isfinite(request.forward_mps) || !std::isfinite(request.left_mps) ||
-            !std::isfinite(request.yaw_rate_radps)) return false;
+            !std::isfinite(request.yaw_rate_radps))
+            return false;
         last_chassis_stamp_ns_ = request.stamp_ns;
         chassis_request_ = request;
         return true;
@@ -80,7 +82,8 @@ namespace motion_control {
             request.reference_frame_id != "base_link" ||
             (!request.yaw_delta_rad && !request.pitch_delta_rad) ||
             (request.yaw_delta_rad && !std::isfinite(*request.yaw_delta_rad)) ||
-            (request.pitch_delta_rad && !std::isfinite(*request.pitch_delta_rad))) return false;
+            (request.pitch_delta_rad && !std::isfinite(*request.pitch_delta_rad)))
+            return false;
         last_gimbal_stamp_ns_ = request.stamp_ns;
         gimbal_request_ = std::move(request);
         return true;

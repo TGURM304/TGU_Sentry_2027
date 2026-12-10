@@ -12,7 +12,6 @@ from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
 
-
 EXECUTABLE = os.environ['ROBOT_STATE_TEST_EXECUTABLE']
 
 
@@ -50,9 +49,9 @@ class RobotStateNodeTest(unittest.TestCase):
             env=dict(os.environ, ROS_LOG_DIR=self.directory.name))
         self.addCleanup(self.stop_process)
         self.wait(lambda: len(self.report) == 4 and
-                  self.imu_pub.get_subscription_count() == 1 and
-                  self.joint_pub.get_subscription_count() == 1 and
-                  self.host_pub.get_subscription_count() == 1)
+                          self.imu_pub.get_subscription_count() == 1 and
+                          self.joint_pub.get_subscription_count() == 1 and
+                          self.host_pub.get_subscription_count() == 1)
 
     def stop_process(self):
         if self.process.poll() is None:
@@ -125,7 +124,7 @@ class RobotStateNodeTest(unittest.TestCase):
         self.assertEqual(self.values('imu')['stamp_source'], 'host_receive_time')
         self.send_imu(invalid=True)
         self.wait(lambda: self.report['imu'].level == DiagnosticStatus.ERROR and
-                  self.values('imu')['invalid'] == '1')
+                          self.values('imu')['invalid'] == '1')
         self.assertEqual(len(self.output), 1)
         self.send_imu()
         self.wait(lambda: len(self.output) == 2 and self.report['imu'].level == DiagnosticStatus.OK)
@@ -135,7 +134,7 @@ class RobotStateNodeTest(unittest.TestCase):
         self.assertEqual(self.node.count_publishers('/tf'), 0)
         self.assertEqual(self.node.count_publishers('/tf_static'), 0)
         self.wait(lambda: self.report['imu'].level == DiagnosticStatus.STALE and
-                  self.report['communication'].level == DiagnosticStatus.STALE)
+                          self.report['communication'].level == DiagnosticStatus.STALE)
         self.assertEqual(self.values('imu')['timed_out'], '1')
 
     def test_joint_feedback_validation_timeout_and_imu_independence(self):
@@ -176,7 +175,7 @@ class RobotStateNodeTest(unittest.TestCase):
         message.position = [-0.3, 0.2]
         self.joint_pub.publish(message)
         self.wait(lambda: len(self.joints) == 1 and
-                  self.values('joints').get('small_yaw_joint.available') == '1')
+                          self.values('joints').get('small_yaw_joint.available') == '1')
         self.assertEqual(self.joints[0].name, message.name)
         self.assertEqual(self.report['joints'].level, DiagnosticStatus.WARN)
         self.assertEqual(self.values('joints')['chassis_joint.available'], '0')
@@ -190,7 +189,7 @@ class RobotStateNodeTest(unittest.TestCase):
         message.position = [0.4]
         self.joint_pub.publish(message)
         self.wait(lambda: len(self.joints) == 2 and
-                  self.values('joints').get('chassis_joint.available') == '1')
+                          self.values('joints').get('chassis_joint.available') == '1')
         self.assertEqual(self.joints[1].name, ['chassis_joint'])
         self.assertEqual(self.values('joints')['small_yaw_joint.available'], '1')
 

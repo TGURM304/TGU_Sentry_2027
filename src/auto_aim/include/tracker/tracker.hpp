@@ -59,6 +59,7 @@ namespace auto_aim {
                              const TrackerFrameTransform &transform = {});
 
         void reset();
+
         void rebase(const TrackerFrameTransform &previous,
                     const TrackerFrameTransform &current);
 

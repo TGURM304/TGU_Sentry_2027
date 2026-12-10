@@ -168,9 +168,11 @@ namespace {
         EXPECT_EQ(confirmed.targets.front().track_id, first.targets.front().track_id);
         EXPECT_EQ(confirmed.targets.front().state, TrackState::tracking);
 
-        const auto unmatched = tracker.update({armor(0, 2, "three", "blue"),
-                                               armor(0.05, 2, "four"),
-                                               armor(1, 2)}, start + 20ms, 1);
+        const auto unmatched = tracker.update({
+                                                  armor(0, 2, "three", "blue"),
+                                                  armor(0.05, 2, "four"),
+                                                  armor(1, 2)
+                                              }, start + 20ms, 1);
         ASSERT_EQ(unmatched.targets.size(), 4U);
         EXPECT_EQ(unmatched.targets.front().state, TrackState::temporarily_lost);
         EXPECT_EQ(unmatched.targets.front().last_observed_at, start + 10ms);
@@ -188,9 +190,11 @@ namespace {
         const auto id = first.targets.front().track_id;
 
         auto_aim::TrackerFrameTransform rotated;
-        rotated.rotation_reference_imu = {0, -1, 0,
-                                          1,  0, 0,
-                                          0,  0, 1};
+        rotated.rotation_reference_imu = {
+            0, -1, 0,
+            1, 0, 0,
+            0, 0, 1
+        };
         rotated.position_imu_camera_m = {-0.2, -0.2, 0};
         const auto second = tracker.update({armor(-2, 0.2)}, start + 10ms, 1, rotated);
         ASSERT_EQ(second.targets.size(), 1U);
@@ -205,9 +209,11 @@ namespace {
         Tracker tracker(TrackerConfig{0.4, 10ms, 100ms});
         const auto start = TrackerClock::time_point{} + 1s;
         auto_aim::TrackerFrameTransform compensated;
-        compensated.rotation_reference_imu = {0, -1, 0,
-                                              1,  0, 0,
-                                              0,  0, 1};
+        compensated.rotation_reference_imu = {
+            0, -1, 0,
+            1, 0, 0,
+            0, 0, 1
+        };
         const auto first = tracker.update({armor(0, 2)}, start, 1, compensated);
         ASSERT_EQ(first.targets.size(), 1U);
         const auto id = first.targets.front().track_id;
@@ -308,6 +314,7 @@ namespace {
         const auto confirmed = tracker.update({armor(0, 2)}, start + 50ms, 1);
         EXPECT_EQ(confirmed.targets.front().state, TrackState::tracking);
     }
+
     TEST(TrackerTest, LimitsFullOrientationChangePerElapsedTime) {
         Tracker tracker;
         const auto start = TrackerClock::time_point{} + 1s;
@@ -390,5 +397,4 @@ namespace {
         ASSERT_TRUE(wrapped.observed_armors[0].yaw_camera_rad);
         EXPECT_NEAR(*wrapped.observed_armors[0].yaw_camera_rad, -CV_PI + 0.01, 1e-6);
     }
-
 }

@@ -44,8 +44,9 @@ namespace host_comm {
             if constexpr (Low == High) return Low;
             else {
                 constexpr auto mid = (Low + High + 1) / 2;
-                if constexpr (fits<T>(std::make_index_sequence<mid>{}))
-                    return scalar_count<T, mid, High>();
+                if constexpr (fits<T>(std::make_index_sequence < mid > {
+                }))
+                return scalar_count<T, mid, High>();
                 else return scalar_count<T, Low, mid - 1>();
             }
         }
@@ -68,13 +69,17 @@ namespace host_comm {
             static_assert(std::is_aggregate_v<T> && std::is_standard_layout_v<T> &&
                           std::is_trivially_copyable_v<T> && std::is_trivially_copy_assignable_v<T>);
             static_assert(alignof(T) == 1 && sizeof(T) <= max_payload);
-            static_assert(wire_layout<T>(std::make_index_sequence<scalar_count<T, 0, sizeof(T)>()>{}),
-                          "use packed fixed-width numeric fields or arrays");
+            static_assert(wire_layout<T>(std::make_index_sequence < scalar_count<T, 0, sizeof(T)>() >
+            {
+            }),
+            "use packed fixed-width numeric fields or arrays");
         }
 
         bool read(std::uint16_t id, const std::type_info &type, void *out, std::size_t size);
+
         std::size_t encode(std::uint16_t id, bytes payload,
                            std::array<std::uint8_t, max_payload + 8> &frame);
+
         void record_tx(std::size_t frame_size, bool sent);
     }
 

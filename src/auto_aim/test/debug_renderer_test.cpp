@@ -36,6 +36,7 @@ namespace auto_aim {
         EXPECT_EQ(output.rows, 240);
         EXPECT_EQ(output.at<cv::Vec3b>(0, 0), cv::Vec3b(19, 22, 27));
     }
+
     TEST(DebugRenderer, MarksOutwardDepthAndProjectsRightUpAxes) {
         DebugRendererConfig config{640, 160};
         config.camera_matrix = {600, 0, 320, 0, 600, 240, 0, 0, 1};
@@ -113,7 +114,7 @@ namespace auto_aim {
         snapshot.stale = false;
         cv::Mat output;
 
-        for (double yaw_degrees : {179.0, -179.0}) {
+        for (double yaw_degrees: {179.0, -179.0}) {
             const double yaw = yaw_degrees * CV_PI / 180;
             const double c = std::cos(yaw);
             const double s = std::sin(yaw);
@@ -126,5 +127,4 @@ namespace auto_aim {
             EXPECT_EQ(output.at<cv::Vec3b>(240, 310), cv::Vec3b(0, 0, 0));
         }
     }
-
 }

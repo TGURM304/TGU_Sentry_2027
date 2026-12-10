@@ -9,16 +9,16 @@
 namespace robot_state {
     namespace {
         std::array<double, 9> rotate_covariance(const std::array<double, 9> &input,
-                                               const tf2::Matrix3x3 &rotation) {
+                                                const tf2::Matrix3x3 &rotation) {
             // -1 表示该物理量不可用，全零表示协方差未知
             if (input[0] == -1.0) return input;
             if (!std::all_of(input.begin(), input.end(), [](double value) { return std::isfinite(value); }))
                 throw std::invalid_argument("IMU covariance contains nonfinite values");
             const tf2::Matrix3x3 covariance(input[0], input[1], input[2],
-                                           input[3], input[4], input[5],
-                                           input[6], input[7], input[8]);
+                                            input[3], input[4], input[5],
+                                            input[6], input[7], input[8]);
             const auto transformed = rotation * covariance * rotation.transpose();
-            std::array<double, 9> output{};
+            std::array < double, 9 > output{};
             for (int row = 0; row < 3; ++row)
                 for (int column = 0; column < 3; ++column)
                     output[row * 3 + column] = transformed[row][column];

@@ -88,7 +88,8 @@ namespace host_serial {
                 if (remaining > 0) {
                     pollfd wait{port, POLLOUT, 0};
                     if (::poll(&wait, 1, static_cast<int>(remaining)) > 0 &&
-                        (wait.revents & POLLOUT)) continue;
+                        (wait.revents & POLLOUT))
+                        continue;
                 }
             }
             host_comm::detail::record_tx(0, false);

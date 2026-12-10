@@ -10,9 +10,9 @@ robot_state:
     # 安装旋转 R，按行排列，v_target = R * v_input
     # 姿态遵循输入坐标系到参考系的约定，R_reference_target = R_reference_input * R 的转置
     # 同步变换姿态、角速度、加速度及协方差，单位矩阵表示不做轴旋转
-    imu_rotation_matrix: [1.0, 0.0, 0.0,
-                          0.0, 1.0, 0.0,
-                          0.0, 0.0, 1.0]
+    imu_rotation_matrix: [ 1.0, 0.0, 0.0,
+                           0.0, 1.0, 0.0,
+                           0.0, 0.0, 1.0 ]
 
     # 状态缓存及运行周期
     history_capacity: 256

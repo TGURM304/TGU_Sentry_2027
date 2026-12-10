@@ -1,83 +1,181 @@
 # TGU_Sentry_2027
 
-天津工业大学 304 战队 RoboMaster 2027 赛季哨兵机器人上位机 ROS 2 工作区，面向下位机通信、自瞄、建图、导航与决策开发，使用 Ubuntu 24.04、ROS 2 Jazzy 和 C++20。
+```mermaid
+flowchart TB
+    subgraph bringup["sentry_bringup · 启动与配置"]
+        launch_aim["auto_aim.launch.py"]
+        launch_motion["motion_control.launch.py"]
+        launch_state["robot_state.launch.py"]
+        launch_host["host_comm.launch.py"]
+        launch_cal["camera_calibration.launch.py"]
+        config_aim["auto_aim.yaml + detector.yaml<br/>相机参数、模型选择、内参、PnP、跟踪、调试"]
+        config_motion["motion_control.yaml<br/>请求有效期、通信超时、处理周期"]
+        config_state["robot_state.yaml + robot_model.yaml<br/>IMU 坐标变换、状态时效、TF"]
+        config_host["host_comm.yaml<br/>USB CDC、轮询、重连"]
+        config_cal["camera_calibration.yaml<br/>圆点板、采样、标定验证"]
+        model_files["OpenVINO 模型与适配配置<br/>YOLOv5 / YOLO11"]
+        urdf["sentry.urdf<br/>base_link 位于大 Yaw<br/>机械关节、传感器外参、关节类型与范围"]
+    end
 
-目前包含 USB CDC 遥测接收与 IMU 发布、海康相机及装甲板检测、圆点板相机标定、局部 IMU 状态缓存与健康诊断
+    subgraph hardware["设备与外部输入"]
+        camera_hw["USB 工业相机"]
+        stm32["STM32<br/>IMU、关节遥测<br/>执行机构闭环与硬件保护"]
+        operator["人工或其他上层模块<br/>提出运动请求"]
+    end
 
-```bash
-source /opt/ros/jazzy/setup.bash
-colcon build
-source install/setup.bash
-ros2 launch sentry_bringup robot_state.launch.py
+    subgraph shared["interfaces · 跨包业务消息"]
+        shared_msgs["ArmorPose / ArmorPoseArray<br/>TrackedTarget / TrackedTargetArray<br/>ConnectionState / GimbalAngleRequest / MotionRequest"]
+    end
+
+    subgraph host["host_comm · 通信节点"]
+        serial_rx["USB CDC 连接、轮询、断线重连<br/>协议帧校验与会话管理"]
+        packet_rx["报文解析<br/>IMU 与 GimbalState"]
+        host_imu["/host_comm/imu<br/>sensor_msgs/Imu"]
+        host_joints["/host_comm/joint_states<br/>sensor_msgs/JointState"]
+        host_connection["/host_comm/connection<br/>interfaces/ConnectionState"]
+        host_status["/host_comm/status<br/>diagnostic_msgs/DiagnosticArray"]
+        motion_rx["接收 /motion_control/request<br/>检查会话、时效和数据"]
+        chassis_packet["构造 ChassisCommand<br/>云台请求记录为协议未支持"]
+        usb_tx_off["实际 USB 运动发送禁用"]
+    end
+
+    subgraph state["robot_state · 状态与机械坐标系"]
+        imu_state["校验、缓存 IMU<br/>安装轴旋转与时效管理"]
+        joint_state["逐关节校验与缓存<br/>缺失关节不填零"]
+        robot_imu["/robot_state/imu<br/>sensor_msgs/Imu"]
+        joint_topic["/joint_states<br/>sensor_msgs/JointState"]
+        state_status["/robot_state/status<br/>diagnostic_msgs/DiagnosticArray"]
+        rsp["robot_state_publisher<br/>URDF 与有效关节反馈"]
+        description["/robot_description"]
+        preview_joints["/robot_model_preview/joint_states<br/>可选的草稿关节角"]
+        tf_topics["/tf + /tf_static<br/>相机、IMU 与机械结构"]
+    end
+
+    subgraph vision["auto_aim · 单节点内的视觉流水线"]
+        camera_sdk["Camera + 项目自带海康 SDK<br/>打开、取流、断线重连"]
+        capture["相机采集线程<br/>图像时间戳、连接代次、缓冲区"]
+        latest["最新帧交换<br/>处理线程只取当前帧"]
+        inference["Detector 神经网络通道<br/>OpenVINO 推理与后处理"]
+        traditional["传统视觉通道预留"]
+        pnp["PoseSolver<br/>灯条四角点 + 内参 + 装甲板尺寸<br/>平面 PnP、解选择与重投影检查"]
+        armor_topic["/auto_aim/armors<br/>interfaces/ArmorPoseArray"]
+        tracker["Tracker<br/>同类一对一关联、生命周期<br/>位置速度滤波、目标锁定与切换"]
+        tracked_topic["/auto_aim/tracked<br/>interfaces/TrackedTargetArray"]
+        pose_topic["/auto_aim/poses<br/>geometry_msgs/PoseArray<br/>兼容接口，默认关闭"]
+        debug_render["DebugRenderer<br/>同帧快照、装甲板与位姿绘制<br/>状态与性能面板、JPEG 编码"]
+        debug_topic["/auto_aim/debug/image/compressed<br/>sensor_msgs/CompressedImage"]
+        aim_status["/auto_aim/status<br/>diagnostic_msgs/DiagnosticArray"]
+    end
+
+    subgraph motion["motion_control · 单节点运动请求管理"]
+        chassis_input["/motion_control/cmd_vel<br/>geometry_msgs/TwistStamped<br/>base_link 底盘速度"]
+        gimbal_input["/motion_control/gimbal_delta<br/>interfaces/GimbalAngleRequest<br/>参考时刻的空间相对角"]
+        validate["校验坐标系、数值和时间戳<br/>分别缓存最新底盘与云台请求"]
+        lifecycle["100 Hz 周期处理<br/>过期清理、乱序拒绝、会话变化清理"]
+        limits["读取 URDF 关节类型与范围<br/>用于机械结构描述和诊断"]
+        motion_request["/motion_control/request<br/>interfaces/MotionRequest<br/>有效位、到期时间、会话号"]
+        motion_status["/motion_control/status<br/>diagnostic_msgs/DiagnosticArray"]
+    end
+
+    subgraph calibration["tools · 独立相机标定入口"]
+        cal_camera["复用 Camera 驱动直接取流"]
+        circles["圆点板识别与覆盖进度"]
+        capture_service["/camera_calibration/capture<br/>保存采样 PNG"]
+        calibrate_service["/camera_calibration/calibrate<br/>计算内参、畸变与重投影 RMS"]
+        cal_result["标定结果输出到终端"]
+        cal_preview["/camera_calibration/image/compressed<br/>/camera_calibration/pnp/image/compressed"]
+        cal_status["/camera_calibration/status"]
+    end
+
+    foxglove["Foxglove Bridge<br/>查看话题、图像、诊断与 TF<br/>调用标定服务"]
+
+    launch_aim -. "默认包含" .-> launch_state
+    launch_motion -. "默认包含" .-> launch_state
+    launch_state -. "默认启动" .-> launch_host
+    launch_aim -. "启动" .-> camera_sdk
+    launch_motion -. "启动" .-> validate
+    launch_state -. "启动" .-> imu_state
+    launch_state -. "publish_tf 开启时启动" .-> rsp
+    launch_state -. "预览模式" .-> preview_joints
+    launch_aim -. "启动 Bridge" .-> foxglove
+    launch_motion -. "可选启动 Bridge" .-> foxglove
+    launch_state -. "可选启动 Bridge" .-> foxglove
+    launch_host -. "启动 Bridge" .-> foxglove
+    launch_cal -. "启动 Bridge" .-> foxglove
+    launch_host -. "可独立启动" .-> serial_rx
+    launch_cal -. "独立启动" .-> cal_camera
+    shared_msgs -. "定义消息类型" .-> armor_topic
+    shared_msgs -. "定义消息类型" .-> tracked_topic
+    shared_msgs -. "定义消息类型" .-> host_connection
+    shared_msgs -. "定义消息类型" .-> gimbal_input
+    shared_msgs -. "定义消息类型" .-> motion_request
+    config_aim -. "传统通道预留" .-> traditional
+    config_aim -.-> inference
+    config_aim -.-> camera_sdk
+    config_aim -.-> pnp
+    config_aim -.-> tracker
+    config_aim -.-> debug_render
+    config_motion -.-> lifecycle
+    config_state -.-> imu_state
+    config_host -.-> serial_rx
+    config_cal -.-> circles
+    model_files -.-> inference
+    urdf -.-> rsp
+    urdf -.-> limits
+
+    stm32 -->|"USB CDC 遥测"| serial_rx
+    serial_rx --> packet_rx
+    serial_rx --> host_connection
+    serial_rx --> host_status
+    packet_rx --> host_imu
+    packet_rx --> host_joints
+    host_imu --> imu_state --> robot_imu
+    host_joints --> joint_state --> joint_topic
+    host_status --> state_status
+    imu_state --> state_status
+    joint_state --> state_status
+    urdf --> description
+    joint_topic --> rsp --> tf_topics
+    preview_joints -. "预览模式替代真实关节反馈" .-> rsp
+
+    camera_hw --> camera_sdk --> capture --> latest --> inference --> pnp
+    pnp --> armor_topic
+    pnp --> tracker --> tracked_topic
+    pnp -. "按参数启用" .-> pose_topic
+    robot_imu -. "可用时使用图像时刻姿态" .-> tracker
+    tf_topics -. "可用时使用相机与 IMU 外参" .-> tracker
+    latest --> debug_render
+    pnp --> debug_render
+    tracker --> debug_render
+    debug_render --> debug_topic
+    capture --> aim_status
+    inference --> aim_status
+    tracker --> aim_status
+
+    operator --> chassis_input --> validate
+    operator --> gimbal_input --> validate
+    host_connection --> lifecycle
+    validate --> lifecycle --> motion_request --> motion_rx --> chassis_packet --> usb_tx_off
+    limits --> motion_status
+    lifecycle --> motion_status
+
+    camera_hw -->|"独立标定运行"| cal_camera --> circles
+    circles --> capture_service
+    circles --> calibrate_service --> cal_result
+    circles --> cal_preview
+    circles --> cal_status
+    cal_result -. "人工录入标定参数" .-> config_aim
+
+    debug_topic --> foxglove
+    armor_topic --> foxglove
+    tracked_topic --> foxglove
+    aim_status --> foxglove
+    state_status --> foxglove
+    host_status --> foxglove
+    motion_status --> foxglove
+    cal_preview --> foxglove
+    cal_status --> foxglove
+    tf_topics --> foxglove
+    foxglove -. "触发采样与标定" .-> capture_service
+    foxglove -. "触发标定" .-> calibrate_service
 ```
-
-`robot_state.launch.py` 统一启动状态管理、通信与可视化，`robot_state.yaml` 中的 `publish_tf` 控制 `robot_state_publisher` 是否启动，单独调试时可设置 `start_host_comm:=false`，已有 Bridge 占用端口时可设置 `start_foxglove:=false`
-
-`host_comm` 将现有 `0x102` 云台状态报文的有效关节角转换为 `/host_comm/joint_states`，消息类型为 `sensor_msgs/msg/JointState`，对应 `chassis_joint`、`small_yaw_joint` 和 `pitch_joint`，单位为 rad，大 Yaw 反馈尚未确认时 `host_comm.yaml` 默认设置 `big_yaw_feedback_available: false`，仅发布小 Yaw 和 Pitch，确认获得真实反馈后改为 `true`
-
-`robot_state` 独立校验并缓存 IMU 与关节反馈，发布 `/robot_state/imu`、`/joint_states` 和 `/robot_state/status`，逐关节报告反馈是否可用，缺失关节不填零，其余机械 TF 分支可根据已有反馈更新，关节超时阈值由 `joint_timeout_ms` 设置，当前时间戳来源为 HOST 接收时间
-
-下位机关节反馈需按精简后的 `host_packets.hpp` 定义发送 16 字节 `GimbalState` 载荷，依次为 uint32 timestamp 和三个 float 相对关节角，实际固件需同步更新，关节零点和符号需与 URDF 核对
-
-姿态继续使用独立的 `0x101` IMU 报文，四元数按 w、x、y、z 排列，IMU 与关节反馈分别维护采样时间，不合并成同步快照
-
-`publish_tf: true` 时由同一 launch 中的 `robot_state_publisher` 根据 URDF 和实际 `/joint_states` 发布机械 TF，关节反馈缺失时诊断会标明对应关节，IMU 接收独立运行
-
-IMU 安装轴旋转配置位于 `sentry_bringup/config/robot_state.yaml`，`imu_frame_id` 为输入坐标系，`imu_target_frame_id` 为输出坐标系
-
-`imu_rotation_matrix` 为按行排列的 3×3 旋转矩阵 R，方向为 `v_target = R * v_input`，四元数按 `R_reference_target = R_reference_input * transpose(R)` 转换，角速度、加速度和协方差同步旋转，时间戳沿用输入
-
-例如目标 X 对应输入负 Y、目标 Y 对应输入 X、Z 方向相同，矩阵填写 `[0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]`，并设置实际目标坐标系名称
-
-默认使用单位矩阵保留原始轴方向，实际安装旋转需按硬件确认，修改参数后重新启动节点
-
-整车 URDF 草稿位于 `sentry_bringup/urdf/sentry.urdf`，以大 Yaw 的 `base_link` 为根，包含整体底盘、小 Yaw、Pitch、相机、IMU 和雷达，底盘仅保留整体旋转
-
-尺寸、关节零位、轴方向、Pitch 限位和传感器安装位置均为待修正的草稿值，IMU 暂挂在 Pitch 上，雷达暂挂在大 Yaw 上，模型只提供运动学和外形
-
-将 `robot_state.yaml` 的 `publish_tf` 设为 `true` 后，可使用以下命令预览草稿关节角
-
-```bash
-ros2 launch sentry_bringup robot_state.launch.py preview_joint_states:=true
-```
-
-模型话题为 `/robot_description`，固定参考系选择 `base_link`，`imu_link` 与 IMU 消息的 frame_id 一致
-
-开启 TF 后默认订阅 `/joint_states`，固定关节发布到 `/tf_static`，活动关节收到对应关节角后发布到 `/tf`
-
-设置 `preview_joint_states:=true` 时，通过独立的 `/robot_model_preview/joint_states` 发布配置中的草稿角度，模型改为订阅该预览话题
-
-`publish_tf: false` 时关闭本入口的模型 TF 和草稿关节角发布，状态订阅、缓存和诊断继续运行
-
-预览关节角在 `sentry_bringup/config/robot_model_joint_states.yaml` 中修改，模型发布参数在 `robot_model.yaml` 中修改
-
-修改源文件后重新构建 `sentry_bringup` 并重启，整车安装参数、编码器方向及 TF 发布职责仍需按实际硬件确认
-
-自瞄通过 ros2 launch sentry_bringup auto_aim.launch.py 启动，检测、跟踪和诊断分别发布到 /auto_aim/armors、/auto_aim/tracked、/auto_aim/status
-
-Foxglove 的图像面板订阅 /auto_aim/debug/image/compressed 可查看相机画面、检测与位姿标注，以及采集、处理和设备诊断，参数在 sentry_bringup/config/auto_aim.yaml 中设置，无订阅者时不绘制调试图像
-
-兼容可视化用的 /auto_aim/poses 默认关闭，需要时设置 publish_pose_array: true
-
-位姿解算以四个灯条角点、相机内参和装甲板尺寸求出相机系六自由度位姿，平面 PnP 双解在同一轨迹内依据重投影误差和朝向连续性选择
-/auto_aim/armors 的 yaw_valid 表示外法向在相机水平面的投影可用于计算 yaw，yaw_camera_rad 单位为 rad
-位置和四元数来自所选 PnP 解，重投影 RMS 对应所选解的角点拟合，装甲板坐标系 X 朝受击面外侧、Y 朝观察者右侧、Z 朝上
-同一轨迹的三维朝向按采集时间限制变化率
-
-## 运动管理
-
-使用 `ros2 launch sentry_bringup motion_control.launch.py` 启动运动管理、状态管理、通信和 Foxglove Bridge，已有状态节点运行时可设置 `start_robot_state:=false`，已有 Bridge 运行时可设置 `start_foxglove:=false`
-
-`/motion_control/cmd_vel` 接收 `geometry_msgs/msg/TwistStamped`，`frame_id` 为 `base_link`，X 向前、Y 向左，`linear.x/y` 为 m/s，`angular.z` 为 rad/s，其余分量为零
-
-`/motion_control/gimbal_delta` 接收 `interfaces/msg/GimbalAngleRequest`，`header.stamp` 是观察和计算相对角的参考时刻，`frame_id` 为该时刻大 Yaw 的 `base_link`，yaw 绕正 Z 轴向左为正，pitch 绕负 Y 轴向上为正，单位 rad，两个角表示从参考时刻瞄准方向起算的一次性角位移，底盘持续旋转时不能解释为大 Yaw 相对底盘的机械关节角
-
-底盘与云台分别缓存最近有效请求，独立记录最近接受的时间戳，按 `request_timeout_ms` 清理过期数据，通信断开或会话变化时清除旧请求，相对角重复发布时保留原参考时刻和角度，处理频率由 `processing_hz` 设置，默认 100 Hz
-
-`/motion_control/request` 发布 `interfaces/msg/MotionRequest`，包含底盘速度、云台相对角、各自到期时间和连接会话号，`/motion_control/status` 报告请求与通信状态，连接信息来自 `/host_comm/connection`
-
-机械关节类型和范围从 `sentry_bringup/urdf/sentry.urdf` 读取，大 Yaw 相对底盘、小 Yaw 相对大 Yaw 和 Pitch 的机械角用于结构描述与 TF，小 Yaw 和 Pitch 的实际闭环目标使用 IMU/INS 姿态，空间相对角不直接与机械限位比较，URDF 草稿限位仍待机械组确认
-
-`robot_state` 负责 IMU、关节反馈和机械 TF，大 Yaw 机械角反馈可选，缺失时其余状态独立更新，`host_comm` 负责会话、协议编码和 USB CDC 通信，STM32 负责运动执行、闭环和整车安全
-
-`host_packets.hpp` 中 `GimbalCommand` 的机械关节目标角语义尚未与下位机的 IMU 闭环控制对齐，目前不从云台请求编码此报文，`ChassisCommand` 的字段和控制语义也待确认，实际 USB 运动发送保持禁用

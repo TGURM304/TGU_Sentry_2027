@@ -52,7 +52,7 @@ namespace tools {
         for (const int flags: {grid_flag | cv::CALIB_CB_CLUSTERING, grid_flag}) {
             if (!cv::findCirclesGrid(gray, {board.columns, board.rows}, image_points, flags, detector)) continue;
             // 检测成功仍可能返回重复圆心，不能将其作为完整网格用于标定
-            std::set<std::pair<float, float>> centers;
+            std::set<std::pair<float, float> > centers;
             for (const auto &point: image_points) centers.emplace(point.x, point.y);
             if (centers.size() == image_points.size() &&
                 centers.size() == static_cast<std::size_t>(board.columns * board.rows))
@@ -63,8 +63,8 @@ namespace tools {
     }
 
     std::optional<PoseEstimate> estimate_pose(const std::vector<cv::Point2f> &image_points,
-                                               const BoardConfig &board, const cv::Matx33d &camera_matrix,
-                                               const cv::Vec<double, 5> &distortion) {
+                                              const BoardConfig &board, const cv::Matx33d &camera_matrix,
+                                              const cv::Vec<double, 5> &distortion) {
         const auto points = object_points(board);
         if (image_points.size() != points.size()) return std::nullopt;
 
@@ -144,7 +144,8 @@ namespace tools {
         std::vector<cv::Mat> rotations, translations;
         // 使用五参数 plumb_bob 模型，QR 分解减少多图片标定的求解耗时
         result.rms = cv::calibrateCamera(views, samples.image_points, samples.image_size,
-                                         result.camera_matrix, result.distortion, rotations, translations, cv::CALIB_USE_QR);
+                                         result.camera_matrix, result.distortion, rotations, translations,
+                                         cv::CALIB_USE_QR);
         if (!std::isfinite(result.rms) || !cv::checkRange(result.camera_matrix) ||
             !cv::checkRange(result.distortion) || result.camera_matrix.at<double>(0, 0) <= 0 ||
             result.camera_matrix.at<double>(1, 1) <= 0)

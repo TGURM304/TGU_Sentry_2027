@@ -45,8 +45,8 @@ namespace tools {
     bool detect_points(const cv::Mat &image, const BoardConfig &board, std::vector<cv::Point2f> &image_points);
 
     std::optional<PoseEstimate> estimate_pose(const std::vector<cv::Point2f> &image_points,
-                                               const BoardConfig &board, const cv::Matx33d &camera_matrix,
-                                               const cv::Vec<double, 5> &distortion);
+                                              const BoardConfig &board, const cv::Matx33d &camera_matrix,
+                                              const cv::Vec<double, 5> &distortion);
 
     CalibrationSamples load_samples(const std::filesystem::path &directory, const BoardConfig &board);
 

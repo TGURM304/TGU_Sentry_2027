@@ -2,7 +2,8 @@
 
 维护与标定工具包，目前提供圆点板相机标定，通过 Foxglove 采图和计算结果
 
-标定节点复用自瞄的相机 SDK 驱动，独立线程直接取流并复用图像缓冲区，预览和采图使用最新帧，算法位于 `include/camera_calibration/` 与 `src/camera_calibration/`，参数统一配置在
+标定节点复用自瞄的相机 SDK 驱动，独立线程直接取流并复用图像缓冲区，预览和采图使用最新帧，算法位于
+`include/camera_calibration/` 与 `src/camera_calibration/`，参数统一配置在
 `sentry_bringup/config/camera_calibration.yaml` 中，包含相机曝光、增益、帧率与标定板参数
 
 ```bash
@@ -13,15 +14,21 @@ source install/setup.bash
 ros2 launch sentry_bringup camera_calibration.launch.py
 ```
 
-启动前停止正在运行的自瞄或其他占用相机和 Foxglove Bridge 端口的程序，当前配置为白底黑点、7 列 7 行的规整圆点板，横纵圆心间距均为 20 mm
+启动前停止正在运行的自瞄或其他占用相机和 Foxglove Bridge 端口的程序，当前配置为白底黑点、7 列 7 行的规整圆点板，横纵圆心间距均为
+20 mm
 
-`grid_type` 选择 `symmetric` 规整网格或 `asymmetric` 交错网格，交错网格相邻行错开半个水平间距，`board_columns`、`board_rows` 设置点数，`column_spacing_mm`、`row_spacing_mm` 设置横纵圆心间距，`circle_color` 选择 `black` 白底黑点或 `white` 黑底白点
+`grid_type` 选择 `symmetric` 规整网格或 `asymmetric` 交错网格，交错网格相邻行错开半个水平间距，`board_columns`、
+`board_rows` 设置点数，`column_spacing_mm`、`row_spacing_mm` 设置横纵圆心间距，`circle_color` 选择 `black` 白底黑点或
+`white` 黑底白点
 
-Foxglove 的 Image 面板选择 `/camera_calibration/image/compressed`，Raw Messages 面板选择 `/camera_calibration/status`，其中 `camera_connected`、`camera_fps` 和 `data_stale` 表示相机连接、实际取流帧率和图像是否过期
+Foxglove 的 Image 面板选择 `/camera_calibration/image/compressed`，Raw Messages 面板选择 `/camera_calibration/status`，其中
+`camera_connected`、`camera_fps` 和 `data_stale` 表示相机连接、实际取流帧率和图像是否过期
 
-实时 PnP 画面选择 `/camera_calibration/pnp/image/compressed`，标定得到的 `calibration_width`、`calibration_height`、`camera_matrix` 和 `distortion_coefficients` 预先写入 `camera_calibration.yaml`，需与当前相机分辨率和镜头设置一致
+实时 PnP 画面选择 `/camera_calibration/pnp/image/compressed`，标定得到的 `calibration_width`、`calibration_height`、
+`camera_matrix` 和 `distortion_coefficients` 预先写入 `camera_calibration.yaml`，需与当前相机分辨率和镜头设置一致
 
-PnP 画面显示圆点板中心在相机坐标系中的 X、Y、Z、直线距离和当前帧重投影 RMS，红、绿、蓝线分别表示圆点板局部 X、Y、Z 正方向，状态话题提供 `pnp_valid` 和对应数值，未检测到完整圆点板时清除当帧位姿
+PnP 画面显示圆点板中心在相机坐标系中的 X、Y、Z、直线距离和当前帧重投影 RMS，红、绿、蓝线分别表示圆点板局部 X、Y、Z 正方向，状态话题提供
+`pnp_valid` 和对应数值，未检测到完整圆点板时清除当帧位姿
 
 规整且无方向标记的方形圆点板在旋转后可能得到不同的行列起点，坐标轴显示会随检测顺序转动，板中心位置和距离仍可用于验证
 
@@ -38,7 +45,8 @@ PnP 画面显示圆点板中心在相机坐标系中的 X、Y、Z、直线距离
 在 Service Call 面板使用 `{}` 请求调用以下 `std_srvs/srv/Trigger` 服务
 
 - `/camera_calibration/capture` 保存当前有效圆点板原图
-- `/camera_calibration/calibrate` 启动后台标定并立即返回受理结果，`calibration_running` 表示计算是否仍在进行，完成后 `calibration_rms` 提供总体重投影 RMS，`last_action` 和 `calibration_error` 反馈结果，详细参数输出到启动节点的终端
+- `/camera_calibration/calibrate` 启动后台标定并立即返回受理结果，`calibration_running` 表示计算是否仍在进行，完成后
+  `calibration_rms` 提供总体重投影 RMS，`last_action` 和 `calibration_error` 反馈结果，详细参数输出到启动节点的终端
 
 也可通过 SSH 调用
 
@@ -49,8 +57,8 @@ ros2 service call /camera_calibration/calibrate std_srvs/srv/Trigger '{}'
 
 采图从 SDK 完整分辨率的 BGR8 帧直接保存为无损 PNG，预览缩放和 JPEG 编码只用于显示
 
-原始图片保存到工作区 `data/camera_calibration/circles/`，启动时加载已有图片，同一批次的有效图片需要相同分辨率，配置默认至少采集 12
-张
+原始图片保存到工作区 `data/camera_calibration/circles/`，启动时加载已有图片，同一批次的有效图片需要相同分辨率，配置默认至少采集
+12 张
 
 采集时保持实际使用的分辨率、焦距和对焦位置，改变标定板位置、距离和倾角，覆盖画面中心与边缘，避免模糊、反光和重复姿态
 

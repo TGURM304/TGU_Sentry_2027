@@ -37,7 +37,8 @@ namespace tools {
         double tilt_progress(int target_per_bin) const;
     };
 
-    SampleView describe_view(const std::vector<cv::Point2f> &image_points, const BoardConfig &board, cv::Size image_size);
+    SampleView describe_view(const std::vector<cv::Point2f> &image_points, const BoardConfig &board,
+                             cv::Size image_size);
 
     void draw_coverage(cv::Mat &preview, const CalibrationCoverage &coverage, int target_per_bin,
                        std::size_t saved_images, int minimum_views, const std::optional<SampleView> &current);

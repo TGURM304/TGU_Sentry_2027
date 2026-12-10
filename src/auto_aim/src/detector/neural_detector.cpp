@@ -24,7 +24,7 @@ namespace auto_aim {
         if (layout.keypoint_offset < 0 || layout.class_offset < 0 ||
             layout.color_offset < -1 || layout.score_offset < -1)
             throw std::invalid_argument("Invalid output field offsets");
-        std::array<bool, 4> seen{};
+        std::array < bool, 4 > seen{};
         for (const int index: layout.keypoint_order) {
             if (index < 0 || index >= 4 || seen[index])
                 throw std::invalid_argument("keypoint_order must be a permutation of 0,1,2,3");

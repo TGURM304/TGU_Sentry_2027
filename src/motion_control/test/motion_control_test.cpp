@@ -14,8 +14,12 @@ using motion_control::VelocityRequest;
 
 namespace {
     std::array<JointLimit, 3> limits() {
-        return {{{"chassis_joint", true}, {"small_yaw_joint", true},
-                 {"pitch_joint", false, -0.35, 0.65}}};
+        return {
+            {
+                {"chassis_joint", true}, {"small_yaw_joint", true},
+                {"pitch_joint", false, -0.35, 0.65}
+            }
+        };
     }
 
     MotionConfig config() {

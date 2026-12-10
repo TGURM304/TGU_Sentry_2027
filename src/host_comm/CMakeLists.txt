@@ -36,8 +36,8 @@ if (BUILD_TESTING)
     ament_add_gtest(receiver_test test/receiver_test.cc)
     target_link_libraries(receiver_test host_comm)
     ament_add_pytest_test(host_comm_node_test test/host_comm_node_test.py
-        ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=172
+            ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=172
             HOST_COMM_TEST_EXECUTABLE=$<TARGET_FILE:host_comm_node>
-        TIMEOUT 60)
+            TIMEOUT 60)
 endif ()
 ament_package()
