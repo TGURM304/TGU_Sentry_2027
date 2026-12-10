@@ -1,5 +1,6 @@
 #include "motion_control/motion_control.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -64,11 +65,16 @@ namespace motion_control {
         }
 
     private:
-        bool fresh_status(const DiagnosticArray &message) const {
+        std::optional<Clock::time_point> status_sample_time(const DiagnosticArray &message) const {
+            if (message.header.stamp.sec < 0 || message.header.stamp.nanosec >= 1000000000U)
+                return std::nullopt;
             const rclcpp::Time stamp(message.header.stamp);
             const auto age_ns = (now() - stamp).nanoseconds();
-            return stamp.nanoseconds() > 0 && age_ns >= 0 &&
-                   age_ns < std::chrono::duration_cast<std::chrono::nanoseconds>(status_timeout_).count();
+            if (stamp.nanoseconds() <= 0 || age_ns < 0 ||
+                age_ns >= std::chrono::duration_cast<std::chrono::nanoseconds>(status_timeout_).count())
+                return std::nullopt;
+            // 保留消息已消耗的有效期，将源时间映射到单调时钟
+            return Clock::now() - std::chrono::nanoseconds(age_ns);
         }
 
         void receive_host(const DiagnosticArray &message) {
@@ -79,8 +85,10 @@ namespace motion_control {
                 if (!session) return;
                 try {
                     const auto number = std::stoull(*session);
-                    control_->update_host(fresh_status(message) && status.level == DiagnosticStatus::OK &&
-                                          connected && *connected == "1", number, Clock::now());
+                    const auto sample_at = status_sample_time(message);
+                    control_->update_host(sample_at && status.level == DiagnosticStatus::OK &&
+                                          connected && *connected == "1", number,
+                                          sample_at.value_or(Clock::now()));
                 } catch (const std::exception &) {
                     control_->update_host(false, 0, Clock::now());
                 }
@@ -103,11 +111,18 @@ namespace motion_control {
                     have_communication = true;
                 }
             }
-            control_->update_robot(fresh_status(message) && have_imu && have_joints &&
-                                   have_communication && imu && joints && communication, Clock::now());
+            const auto sample_at = status_sample_time(message);
+            control_->update_robot(sample_at && have_imu && have_joints &&
+                                   have_communication && imu && joints && communication,
+                                   sample_at.value_or(Clock::now()));
         }
 
         void receive_request(const geometry_msgs::msg::TwistStamped &message) {
+            if (message.header.stamp.sec < 0 || message.header.stamp.nanosec >= 1000000000U) {
+                ++rejected_requests_;
+                last_rejection_ = "Invalid motion request timestamp";
+                return;
+            }
             const auto clock_now = now();
             const rclcpp::Time stamp(message.header.stamp);
             const auto age_ns = (clock_now - stamp).nanoseconds();
@@ -123,7 +138,9 @@ namespace motion_control {
                                linear.z == 0.0 && angular.x == 0.0 && angular.y == 0.0;
             const auto received_at = Clock::now();
             if (valid && control_->request(
-                    VelocityRequest{linear.x, linear.y, angular.z, received_at}, received_at)) {
+                    VelocityRequest{linear.x, linear.y, angular.z,
+                        received_at - std::chrono::nanoseconds(std::max<std::int64_t>(0, age_ns))},
+                    received_at)) {
                 ++accepted_requests_;
                 last_rejection_.clear();
             } else {

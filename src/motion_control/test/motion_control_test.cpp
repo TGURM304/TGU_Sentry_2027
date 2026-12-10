@@ -58,3 +58,18 @@ TEST(MotionControlTest, DisconnectionAndStaleStatusRevokeMotion) {
     EXPECT_FALSE(control.update(start + 2ms).authorized);
     EXPECT_EQ(control.update(start + 1001ms).mode, Mode::fault);
 }
+
+TEST(MotionControlTest, DelayedSamplesKeepTheirOriginalExpiry) {
+    MotionControl control(MotionConfig{200ms, 1000ms, true});
+    const TimePoint generated{};
+    const auto received = generated + 190ms;
+    control.update_host(true, 1, generated);
+    control.update_robot(true, generated);
+    ASSERT_TRUE(control.authorize(true, received));
+    ASSERT_TRUE(control.request(VelocityRequest{1.0, 0.0, 0.0, generated}, received));
+    EXPECT_EQ(control.update(generated + 199ms).mode, Mode::running);
+    EXPECT_FALSE(control.update(generated + 200ms).authorized);
+
+    EXPECT_EQ(control.update(generated + 999ms).mode, Mode::standby);
+    EXPECT_EQ(control.update(generated + 1000ms).mode, Mode::fault);
+}
