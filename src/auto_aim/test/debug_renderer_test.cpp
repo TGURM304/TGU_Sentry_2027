@@ -5,6 +5,21 @@
 #include <cmath>
 
 namespace auto_aim {
+    TEST(DebugRenderer, ObservationAnglesUseCameraBodyAxes) {
+        const auto left_up = observation_angles_camera({1.0, 1.0, 1.0});
+        ASSERT_TRUE(left_up);
+        EXPECT_NEAR((*left_up)[0], CV_PI / 4, 1e-12);
+        EXPECT_NEAR((*left_up)[1], std::atan2(1.0, std::sqrt(2.0)), 1e-12);
+
+        const auto right_down = observation_angles_camera({1.0, -1.0, -1.0});
+        ASSERT_TRUE(right_down);
+        EXPECT_NEAR((*right_down)[0], -CV_PI / 4, 1e-12);
+        EXPECT_NEAR((*right_down)[1], -std::atan2(1.0, std::sqrt(2.0)), 1e-12);
+
+        EXPECT_FALSE(observation_angles_camera({0.0, 0.0, 0.0}));
+        EXPECT_FALSE(observation_angles_camera({1.0, std::nan(""), 0.0}));
+    }
+
     TEST(DebugRenderer, PreservesCameraImageAndDrawsPanel) {
         DebugRenderer renderer({320, 160});
         cv::Mat image(480, 640, CV_8UC3, cv::Scalar(23, 42, 91));

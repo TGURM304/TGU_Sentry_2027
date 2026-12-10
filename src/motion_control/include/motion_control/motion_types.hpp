@@ -27,7 +27,8 @@ namespace motion_control {
     };
 
     struct GimbalRequest {
-        // 以参考时刻的 base_link 轴表达瞄准方向的相对变化量
+        // 以参考时刻的 base_link 轴表达一次性空间方向变化
+        // 与相机系观测偏差、机械关节位置和 IMU 惯性姿态目标分别使用不同语义
         // yaw 正值绕 +Z 向左，pitch 正值绕 -Y 向上，单位 rad
         std::string reference_frame_id = "base_link";
         std::optional<double> yaw_delta_rad;

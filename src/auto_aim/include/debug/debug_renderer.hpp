@@ -19,7 +19,14 @@ namespace auto_aim {
         std::optional<std::uint32_t> sequence;
         std::string image_timestamp = "N/A", timestamp_source = "N/A";
         std::optional<std::uint64_t> connection_id;
+        std::optional<std::uint64_t> selected_track_id;
+        std::optional<bool> selected_observed;
+        std::optional<cv::Vec2d> observed_yaw_pitch_rad;
     };
+
+    // 输入为图像时刻的相机机体系位置 X 前 Y 左 Z 上
+    // 返回相对相机正前方的 yaw 和 pitch，正值分别向左和向上，单位 rad
+    std::optional<cv::Vec2d> observation_angles_camera(const cv::Vec3d &position_camera_m);
 
     struct DebugRendererConfig {
         int image_width = 960, panel_width = 320;

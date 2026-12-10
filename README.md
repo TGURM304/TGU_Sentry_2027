@@ -35,7 +35,7 @@ flowchart TB
         host_connection["/host_comm/connection<br/>interfaces/ConnectionState"]
         host_status["/host_comm/status<br/>diagnostic_msgs/DiagnosticArray"]
         motion_rx["接收 /motion_control/request<br/>检查会话、时效和数据"]
-        chassis_packet["构造 ChassisCommand<br/>云台请求记录为协议未支持"]
+        chassis_packet["构造 ChassisCommand<br/>GimbalCommand 机械目标角草案语义待确认<br/>云台请求记录为协议未支持"]
         usb_tx_off["实际 USB 运动发送禁用"]
     end
 
@@ -63,14 +63,14 @@ flowchart TB
         perception_output["make_perception_output<br/>同帧 TrackerResult 转换<br/>失效时发布空结果"]
         tracked_topic["/auto_aim/tracked<br/>interfaces/TrackedTargetArray<br/>相机系位置 m 与相对速度 m/s"]
         pose_topic["/auto_aim/poses<br/>geometry_msgs/PoseArray<br/>兼容接口，默认关闭"]
-        debug_render["DebugRenderer<br/>同帧快照、装甲板与位姿绘制<br/>状态与性能面板、JPEG 编码"]
+        debug_render["DebugRenderer<br/>同帧装甲板与选中目标观测方位<br/>相机系 yaw 左正、pitch 上正、图像时间<br/>状态面板与 JPEG 编码"]
         debug_topic["/auto_aim/debug/image/compressed<br/>sensor_msgs/CompressedImage"]
         aim_status["/auto_aim/status<br/>diagnostic_msgs/DiagnosticArray"]
     end
 
     subgraph motion["motion_control · 单节点运动请求管理"]
         chassis_input["/motion_control/cmd_vel<br/>geometry_msgs/TwistStamped<br/>base_link 底盘速度"]
-        gimbal_input["/motion_control/gimbal_delta<br/>interfaces/GimbalAngleRequest<br/>参考时刻的空间相对角"]
+        gimbal_input["/motion_control/gimbal_delta<br/>interfaces/GimbalAngleRequest<br/>独立人工请求，base_link 参考时刻空间相对角"]
         validate["校验坐标系、数值和时间戳<br/>分别缓存最新底盘与云台请求"]
         lifecycle["100 Hz 周期处理<br/>过期清理、乱序拒绝、会话变化清理"]
         limits["读取 URDF 关节类型与范围<br/>用于机械结构描述和诊断"]

@@ -13,8 +13,10 @@ import time
 import unittest
 
 import rclpy
+from ament_index_python.packages import get_package_prefix
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
-from interfaces.msg import ConnectionState, MotionRequest
+from geometry_msgs.msg import TwistStamped
+from interfaces.msg import ConnectionState, GimbalAngleRequest, MotionRequest
 from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
@@ -313,6 +315,104 @@ class HostCommNodeTest(unittest.TestCase):
         request.yaw_delta_rad = 0.3
         publisher.publish(request)
         self.wait(lambda: self.values().get('unsupported_gimbal_requests') == '2')
+        self.assertEqual(self.values()['tx_frames'], '0')
+
+    def test_manual_requests_pass_motion_control_and_expire_without_hardware_output(self):
+        master = self.attach_device()
+        self.start_node()
+        self.wait_connected()
+        first_session = self.connection.session_id
+
+        description = (
+            '<robot name="test">'
+            '<link name="base_link"/><link name="chassis"/>'
+            '<link name="small_yaw"/><link name="pitch"/>'
+            '<joint name="chassis_joint" type="continuous">'
+            '<parent link="base_link"/><child link="chassis"/></joint>'
+            '<joint name="small_yaw_joint" type="continuous">'
+            '<parent link="base_link"/><child link="small_yaw"/></joint>'
+            '<joint name="pitch_joint" type="revolute">'
+            '<parent link="small_yaw"/><child link="pitch"/>'
+            '<limit lower="-0.35" upper="0.65" effort="1" velocity="1"/>'
+            '</joint></robot>'
+        )
+        parameters = Path(self.directory.name) / 'motion_control.yaml'
+        parameters.write_text(
+            'motion_control:\n  ros__parameters:\n    robot_description: >-\n'
+            f'      {description}\n', encoding='utf-8')
+        executable = Path(get_package_prefix('motion_control')) / (
+            'lib/motion_control/motion_control_node')
+        log = tempfile.TemporaryFile(mode='w+')
+        self.addCleanup(log.close)
+        motion = subprocess.Popen(
+            [str(executable), '--ros-args', '--params-file', str(parameters),
+             '-p', 'status_period_ms:=50'],
+            stdout=log, stderr=subprocess.STDOUT,
+            env=dict(os.environ, ROS_LOG_DIR=self.directory.name))
+        self.addCleanup(self.stop_node, motion)
+
+        outputs = []
+        self.node.create_subscription(
+            MotionRequest, '/motion_control/request', outputs.append,
+            qos_profile_sensor_data)
+        chassis_publisher = self.node.create_publisher(
+            TwistStamped, '/motion_control/cmd_vel', qos_profile_sensor_data)
+        gimbal_publisher = self.node.create_publisher(
+            GimbalAngleRequest, '/motion_control/gimbal_delta',
+            qos_profile_sensor_data)
+        self.wait(lambda: chassis_publisher.get_subscription_count() == 1
+                          and gimbal_publisher.get_subscription_count() == 1
+                          and any(output.session_id == first_session for output in outputs))
+
+        chassis = TwistStamped()
+        chassis.header.stamp = self.node.get_clock().now().to_msg()
+        chassis.header.frame_id = 'base_link'
+        chassis.twist.linear.x = 0.4
+        chassis.twist.angular.z = 0.2
+        chassis_publisher.publish(chassis)
+        self.wait(lambda: any(output.session_id == first_session
+                              and output.chassis_valid and not output.gimbal_valid
+                              and abs(output.chassis_velocity.linear.x - 0.4) < 1e-6
+                              for output in outputs)
+                          and self.report is not None
+                          and int(self.values()['prepared_chassis']) > 0)
+
+        gimbal = GimbalAngleRequest()
+        gimbal.header.stamp = self.node.get_clock().now().to_msg()
+        gimbal.header.frame_id = 'base_link'
+        gimbal.yaw_valid = True
+        gimbal.pitch_valid = True
+        gimbal.yaw_delta_rad = 0.1
+        gimbal.pitch_delta_rad = -0.05
+        gimbal_publisher.publish(gimbal)
+        self.wait(lambda: any(output.session_id == first_session
+                              and output.gimbal_valid
+                              and output.gimbal_reference_time == gimbal.header.stamp
+                              and output.yaw_valid and output.pitch_valid
+                              and abs(output.yaw_delta_rad - 0.1) < 1e-6
+                              and abs(output.pitch_delta_rad + 0.05) < 1e-6
+                              for output in outputs)
+                          and int(self.values()['unsupported_gimbal_requests']) > 0)
+        self.assertEqual(self.values()['motion_tx_enabled'], '0')
+        self.assertEqual(self.values()['tx_frames'], '0')
+
+        self.wait(lambda: outputs
+                          and outputs[-1].session_id == first_session
+                          and not outputs[-1].chassis_valid
+                          and not outputs[-1].gimbal_valid)
+        master.close()
+        self.wait(lambda: self.connection is not None
+                          and not self.connection.connected
+                          and outputs and outputs[-1].session_id == 0
+                          and not outputs[-1].chassis_valid
+                          and not outputs[-1].gimbal_valid)
+        self.attach_device()
+        self.wait_connected('2')
+        self.assertNotEqual(self.connection.session_id, first_session)
+        self.wait(lambda: outputs
+                          and outputs[-1].session_id == self.connection.session_id
+                          and not outputs[-1].chassis_valid
+                          and not outputs[-1].gimbal_valid)
         self.assertEqual(self.values()['tx_frames'], '0')
 
     def test_big_yaw_placeholder_is_suppressed_when_feedback_is_unavailable(self):

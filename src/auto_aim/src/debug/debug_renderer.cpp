@@ -21,6 +21,15 @@ namespace auto_aim {
         }
     }
 
+    std::optional<cv::Vec2d> observation_angles_camera(const cv::Vec3d &position_camera_m) {
+        const double x = position_camera_m[0];
+        const double y = position_camera_m[1];
+        const double z = position_camera_m[2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || x <= 0)
+            return std::nullopt;
+        return cv::Vec2d{std::atan2(y, x), std::atan2(z, std::hypot(x, y))};
+    }
+
     DebugRenderer::DebugRenderer(DebugRendererConfig config) : config_(config) {
         if (config_.image_width <= 0 || config_.panel_width <= 0 ||
             !std::isfinite(config_.small_armor_width_m) || config_.small_armor_width_m <= 0 ||
@@ -169,7 +178,7 @@ namespace auto_aim {
                                                     armor.position_camera_m[0], armor.position_camera_m[1],
                                                     armor.position_camera_m[2], armor.reprojection_rms_px);
                 if (armor.yaw_camera_rad)
-                    pose_label += cv::format(" Yaw %.1f deg", *armor.yaw_camera_rad * 180 / CV_PI);
+                    pose_label += cv::format(" Face yaw %.1f deg", *armor.yaw_camera_rad * 180 / CV_PI);
                 cv::putText(canvas, pose_label,
                             {static_cast<int>(anchor.x * sx), static_cast<int>((anchor.y + 24) * sy)},
                             cv::FONT_HERSHEY_SIMPLEX, 0.45, {255, 255, 255}, 1, cv::LINE_AA);
@@ -184,7 +193,7 @@ namespace auto_aim {
         }
         const int left = config_.image_width + 14;
         int y = 24;
-        const int row_height = std::max(16, std::min(23, height / 31));
+        const int row_height = std::max(16, std::min(23, height / 38));
         const double font = std::max(0.30, std::min(0.42, config_.panel_width / 760.0));
         auto title = [&](const char *name) {
             y += 8;
@@ -210,6 +219,18 @@ namespace auto_aim {
             row("Processing", snapshot.processing_state);
             row("Error", snapshot.current_error);
         }
+        title("OBSERVATION @ FRAME TIME");
+        row("Track", snapshot.selected_track_id
+                         ? std::to_string(*snapshot.selected_track_id) : "N/A");
+        row("Observed", !snapshot.selected_observed
+                            ? "N/A" : *snapshot.selected_observed ? "YES" : "NO");
+        const auto &angles = snapshot.observed_yaw_pitch_rad;
+        row("Yaw +left", angles
+                             ? cv::format("%+.1f deg", (*angles)[0] * 180 / CV_PI) : "N/A");
+        row("Pitch +up", angles
+                              ? cv::format("%+.1f deg", (*angles)[1] * 180 / CV_PI) : "N/A");
+        row("Frame", "camera X forward");
+        row("Stamp", snapshot.image_timestamp);
         if (config_.show_performance) {
             title("PERFORMANCE");
             row("Camera FPS", show(snapshot.camera_fps, 1, "fps"));

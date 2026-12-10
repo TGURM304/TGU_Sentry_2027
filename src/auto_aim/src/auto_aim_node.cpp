@@ -547,6 +547,20 @@ namespace auto_aim {
                                                         ? "ROS CLOCK"
                                                         : "HOST RECEIVE";
                         snapshot.connection_id = image->connection_id;
+                        snapshot.selected_track_id = tracking.selected_track_id;
+                        if (tracking.selected_track_id) {
+                            const auto selected = std::find_if(
+                                tracking.targets.begin(), tracking.targets.end(),
+                                [&tracking](const TrackedTarget &target) {
+                                    return target.track_id == *tracking.selected_track_id;
+                                });
+                            if (selected != tracking.targets.end()) {
+                                snapshot.selected_observed = selected->observed;
+                                if (selected->observed)
+                                    snapshot.observed_yaw_pitch_rad = observation_angles_camera(
+                                        selected->last_armor.position_camera_m);
+                            }
+                        }
                         snapshot.read_timeouts = read_timeouts_;
                         snapshot.reconnects = reconnects_;
                         snapshot.encode_failures = encode_failures_;

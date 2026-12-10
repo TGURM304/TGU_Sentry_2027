@@ -29,8 +29,8 @@ namespace host_packets {
     struct GimbalCommand {
         static constexpr std::uint16_t ID = 0x201;
 
-        // 待确认协议草案，小 Yaw 和 Pitch 的实际闭环使用 IMU 姿态，机械目标角语义不可直接用于控制
-        // 当前不由运动请求编码此报文，实际发送保持禁用
+        // 待确认协议草案，字段为机械目标角，与空间相对角请求及下位机 IMU 姿态闭环语义尚未统一
+        // 当前不由 MotionRequest 编码此报文，实际发送保持禁用
         std::uint32_t sequence{};
         std::uint16_t valid_for_ms{}; // 接收后剩余有效时间，0 预留为清除请求
         std::uint8_t valid_axes{}; // bit0 大 yaw，bit1 小 yaw，bit2 pitch
