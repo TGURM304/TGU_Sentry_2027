@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -16,6 +17,15 @@ namespace auto_aim {
         double big_armor_width_m = 0;
         double lightbar_length_m = 0;
         double max_reprojection_rms_px = 0;
+        double max_reprojection_rms_ratio = 0.02;
+    };
+
+    struct AlternativePose {
+        cv::Vec3d position_camera_m;
+        cv::Vec3d rotation_vector;
+        std::array<cv::Point2f, 4> projected_corners;
+        double reprojection_rms_px = 0;
+        std::optional<double> yaw_camera_rad;
     };
 
     struct ArmorPose {
@@ -24,13 +34,17 @@ namespace auto_aim {
         cv::Vec3d rotation_vector;
         std::array<cv::Point2f, 4> projected_corners;
         double reprojection_rms_px = 0;
+        std::optional<double> yaw_camera_rad;
+        std::optional<AlternativePose> alternative;
     };
 
-    // 输入角点位于图像坐标系，输出位姿位于相机机体坐标系 X 前 Y 左 Z 上，距离使用米
+    // 输入角点位于图像坐标系，输出位置位于相机机体系 X 前 Y 左 Z 上
+    // 输出旋转表示装甲板坐标系 X 朝受击面外侧 Y 朝观察者右侧 Z 朝上，距离使用米
     class PoseSolver {
     public:
         explicit PoseSolver(PoseSolverConfig config);
 
+        // 仅使用图像角点和相机标定，在相机机体系求解装甲板位置与朝向
         std::vector<ArmorPose> solve(
             const std::vector<ArmorDetection> &detections, cv::Size image_size) const;
 

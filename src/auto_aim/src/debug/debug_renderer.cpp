@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/calib3d.hpp>
 namespace auto_aim {
 namespace {
 std::string show(const std::optional<double> &n, int digits, const char *unit) {
@@ -17,8 +18,13 @@ std::string clip(const std::string &s) {
 }
 }
 DebugRenderer::DebugRenderer(DebugRendererConfig config) : config_(config) {
-    if (config_.image_width <= 0 || config_.panel_width <= 0)
-        throw std::invalid_argument("Debug dimensions must be positive");
+    if (config_.image_width <= 0 || config_.panel_width <= 0 ||
+        !std::isfinite(config_.small_armor_width_m) || config_.small_armor_width_m <= 0 ||
+        !std::isfinite(config_.small_armor_height_m) || config_.small_armor_height_m <= 0 ||
+        !std::isfinite(config_.big_armor_width_m) || config_.big_armor_width_m <= 0 ||
+        !std::isfinite(config_.big_armor_height_m) || config_.big_armor_height_m <= 0 ||
+        !std::isfinite(config_.armor_depth_m) || config_.armor_depth_m <= 0)
+        throw std::invalid_argument("Invalid debug dimensions or armor geometry");
 }
 void DebugRenderer::render(const cv::Mat &image, const std::vector<ArmorDetection> &detections,
                            const std::vector<ArmorPose> &poses, const DebugSnapshot &snapshot,
@@ -49,14 +55,106 @@ void DebugRenderer::render(const cv::Mat &image, const std::vector<ArmorDetectio
                 cv::format("%.2f", armor.confidence)), points[0],
                 cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv::LINE_AA);
         }
+        cv::Mat image_canvas = canvas(cv::Rect(0, 0, config_.image_width, height));
+        // 前表面 X 为零，背表面沿装甲板局部负 X 延伸
+        std::vector<cv::Point3d> geometry(11);
+        const cv::Matx33d camera_to_optical(0, -1, 0, 0, 0, -1, 1, 0, 0);
+        const std::array<cv::Scalar, 2> axis_colors = {
+            cv::Scalar(0, 255, 0), cv::Scalar(255, 0, 0)
+        };
+        const std::array<const char *, 2> axis_names = {"Y", "Z"};
+        const cv::Scalar front_color(0, 190, 255);
+        const cv::Scalar back_color(190, 135, 75);
+        const cv::Scalar depth_color(150, 170, 190);
+        std::vector<cv::Point2d> projected_geometry;
         for (const auto &armor : poses) {
+            const double width = armor.detection.type == ArmorType::big
+                ? config_.big_armor_width_m : config_.small_armor_width_m;
+            const double armor_height = armor.detection.type == ArmorType::big
+                ? config_.big_armor_height_m : config_.small_armor_height_m;
+            const double half_width = width / 2;
+            const double half_height = armor_height / 2;
+            const double back = -config_.armor_depth_m;
+            geometry[0] = {0, -half_width, half_height};
+            geometry[1] = {0, half_width, half_height};
+            geometry[2] = {0, half_width, -half_height};
+            geometry[3] = {0, -half_width, -half_height};
+            geometry[4] = {back, -half_width, half_height};
+            geometry[5] = {back, half_width, half_height};
+            geometry[6] = {back, half_width, -half_height};
+            geometry[7] = {back, -half_width, -half_height};
+            geometry[8] = {0, 0, 0};
+            geometry[9] = {0, 0.05, 0};
+            geometry[10] = {0, 0, 0.05};
+
+            // 位姿保存于前左上相机系，投影前转换回 OpenCV 光学坐标系
+            cv::Matx33d rotation_camera;
+            cv::Rodrigues(armor.rotation_vector, rotation_camera);
+            const cv::Matx33d rotation_optical = camera_to_optical * rotation_camera;
+            const cv::Vec3d translation_optical = camera_to_optical * armor.position_camera_m;
+            const bool geometry_in_front = std::all_of(
+                geometry.begin(), geometry.end(), [&](const cv::Point3d &point) {
+                    const cv::Vec3d optical = rotation_optical *
+                        cv::Vec3d(point.x, point.y, point.z) + translation_optical;
+                    return std::isfinite(optical[2]) && optical[2] > 0;
+                });
+            if (geometry_in_front) {
+                cv::Vec3d rotation_vector;
+                cv::Rodrigues(rotation_optical, rotation_vector);
+                cv::projectPoints(geometry, rotation_vector, translation_optical,
+                    config_.camera_matrix, config_.distortion, projected_geometry);
+                std::array<cv::Point, 11> pixels;
+                bool drawable = true;
+                for (std::size_t i = 0; i < pixels.size(); ++i) {
+                    const double x = projected_geometry[i].x * sx;
+                    const double y = projected_geometry[i].y * sy;
+                    // 跳过极端投影，避免浮点转整数溢出
+                    if (!std::isfinite(x) || !std::isfinite(y) ||
+                        std::abs(x) > 1e6 || std::abs(y) > 1e6) {
+                        drawable = false;
+                        break;
+                    }
+                    pixels[i] = {cvRound(x), cvRound(y)};
+                }
+                if (drawable) {
+                    for (int i = 0; i < 4; ++i) {
+                        const int next = (i + 1) % 4;
+                        cv::line(image_canvas, pixels[i + 4], pixels[next + 4],
+                                 back_color, 1, cv::LINE_AA);
+                        cv::line(image_canvas, pixels[i], pixels[i + 4],
+                                 depth_color, 1, cv::LINE_AA);
+                    }
+                    for (int i = 0; i < 4; ++i)
+                        cv::line(image_canvas, pixels[i], pixels[(i + 1) % 4],
+                                 front_color, 2, cv::LINE_AA);
+                    for (std::size_t i = 0; i < axis_colors.size(); ++i) {
+                        cv::arrowedLine(image_canvas, pixels[8], pixels[i + 9],
+                            axis_colors[i], 2, cv::LINE_AA, 0, 0.2);
+                        cv::putText(image_canvas, axis_names[i],
+                            pixels[i + 9] + cv::Point(4, -4),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.5, axis_colors[i], 1, cv::LINE_AA);
+                    }
+                    const cv::Scalar outward_color(0, 0, 255);
+                    const int marker_radius = std::max(3, cvRound(6 * sx));
+                    cv::circle(image_canvas, pixels[8], marker_radius, outward_color,
+                               1, cv::LINE_AA);
+                    cv::circle(image_canvas, pixels[8], std::max(1, marker_radius / 3),
+                               outward_color, -1, cv::LINE_AA);
+                    cv::putText(image_canvas, "X OUT",
+                        pixels[8] + cv::Point(marker_radius + 3, -marker_radius - 3),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.45, outward_color, 1, cv::LINE_AA);
+                }
+            }
             for (const auto &point : armor.projected_corners)
                 cv::circle(canvas, {static_cast<int>(point.x * sx),
                     static_cast<int>(point.y * sy)}, 3, {255, 255, 255}, -1, cv::LINE_AA);
             const auto anchor = armor.detection.corners[3];
-            cv::putText(canvas, cv::format("X %.2f Y %.2f Z %.2f m RMS %.1f px",
+            std::string pose_label = cv::format("X %.2f Y %.2f Z %.2f m RMS %.1f px",
                 armor.position_camera_m[0], armor.position_camera_m[1],
-                armor.position_camera_m[2], armor.reprojection_rms_px),
+                armor.position_camera_m[2], armor.reprojection_rms_px);
+            if (armor.yaw_camera_rad)
+                pose_label += cv::format(" Yaw %.1f deg", *armor.yaw_camera_rad * 180 / CV_PI);
+            cv::putText(canvas, pose_label,
                 {static_cast<int>(anchor.x * sx), static_cast<int>((anchor.y + 24) * sy)},
                 cv::FONT_HERSHEY_SIMPLEX, 0.45, {255, 255, 255}, 1, cv::LINE_AA);
         }

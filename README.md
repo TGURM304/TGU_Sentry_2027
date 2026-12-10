@@ -59,6 +59,11 @@ Foxglove 的图像面板订阅 /auto_aim/debug/image/compressed 可查看相机�
 
 兼容可视化用的 /auto_aim/poses 默认关闭，需要时设置 publish_pose_array: true
 
+位姿解算以四个灯条角点、相机内参和装甲板尺寸求出相机系六自由度位姿，平面 PnP 双解在同一轨迹内依据重投影误差和朝向连续性选择
+/auto_aim/armors 的 yaw_valid 表示外法向在相机水平面的投影可用于计算 yaw，yaw_camera_rad 单位为 rad
+位置和四元数来自所选 PnP 解，重投影 RMS 对应所选解的角点拟合，装甲板坐标系 X 朝受击面外侧、Y 朝观察者右侧、Z 朝上
+同一轨迹的三维朝向按采集时间限制变化率
+
 ## 运动管理
 
 使用 ros2 launch sentry_bringup motion_control.launch.py 启动 motion_control、robot_state、host_comm 和一个 Foxglove Bridge，已有状态节点运行时可使用 start_robot_state:=false，已有 Bridge 运行时可使用 start_foxglove:=false

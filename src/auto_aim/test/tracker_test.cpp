@@ -1,10 +1,12 @@
 #include "tracker/tracker.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <opencv2/calib3d.hpp>
 
 namespace {
     using namespace std::chrono_literals;
@@ -306,4 +308,87 @@ namespace {
         const auto confirmed = tracker.update({armor(0, 2)}, start + 50ms, 1);
         EXPECT_EQ(confirmed.targets.front().state, TrackState::tracking);
     }
+    TEST(TrackerTest, LimitsFullOrientationChangePerElapsedTime) {
+        Tracker tracker;
+        const auto start = TrackerClock::time_point{} + 1s;
+        tracker.update({armor(0, 2)}, start, 1);
+        auto tilted = armor(0, 2);
+        tilted.rotation_vector = {0, 0.5, 0};
+        const auto result = tracker.update({tilted}, start + 10ms, 1);
+        ASSERT_EQ(result.observed_armors.size(), 1U);
+        EXPECT_NEAR(cv::norm(result.observed_armors[0].rotation_vector), 0.12, 1e-6);
+    }
+
+    TEST(TrackerTest, ChoosesTemporallyConsistentPlanarPose) {
+        Tracker tracker;
+        const auto start = TrackerClock::time_point{} + 1s;
+        auto first_armor = armor(0, 2);
+        first_armor.yaw_camera_rad = 0;
+        first_armor.rotation_vector = {0, 0, 0};
+        tracker.update({first_armor}, start, 1);
+
+        auto next_armor = armor(0, 2);
+        next_armor.yaw_camera_rad = 1.0;
+        next_armor.rotation_vector = {0, 0, 1.0};
+        next_armor.reprojection_rms_px = 1.0;
+        auto_aim::AlternativePose alternative;
+        alternative.position_camera_m = {2, 0, 0};
+        alternative.rotation_vector = {0, 0, 0.05};
+        alternative.reprojection_rms_px = 1.2;
+        alternative.yaw_camera_rad = 0.05;
+        next_armor.alternative = alternative;
+        const auto result = tracker.update({next_armor}, start + 10ms, 1);
+        ASSERT_EQ(result.observed_armors.size(), 1U);
+        EXPECT_NEAR(*result.observed_armors[0].yaw_camera_rad, 0.05, 1e-6);
+        EXPECT_NEAR(result.observed_armors[0].reprojection_rms_px, 1.2, 1e-6);
+        EXPECT_FALSE(result.observed_armors[0].alternative.has_value());
+
+        next_armor.alternative->reprojection_rms_px = 2.1;
+        const auto rejected = tracker.update({next_armor}, start + 20ms, 1);
+        ASSERT_EQ(rejected.observed_armors.size(), 1U);
+        EXPECT_NEAR(rejected.observed_armors[0].reprojection_rms_px, 1.0, 1e-6);
+    }
+
+    TEST(TrackerTest, LimitsYawChangePerElapsedTimeAndPreservesObservationOrder) {
+        Tracker tracker;
+        const auto start = TrackerClock::time_point{} + 1s;
+        auto with_yaw = [](double lateral, double yaw) {
+            auto result = armor(lateral, 2);
+            result.yaw_camera_rad = yaw;
+            result.rotation_vector = {0, 0, yaw};
+            return result;
+        };
+        const auto first = tracker.update(
+            {with_yaw(-0.2, 0), with_yaw(0.2, 0)}, start, 1);
+        ASSERT_EQ(first.observed_armors.size(), 2U);
+        const auto second = tracker.update(
+            {with_yaw(0.2, -1), with_yaw(-0.2, 1)}, start + 6ms, 1);
+        ASSERT_EQ(second.observed_armors.size(), 2U);
+        ASSERT_TRUE(second.observed_armors[0].yaw_camera_rad);
+        ASSERT_TRUE(second.observed_armors[1].yaw_camera_rad);
+        EXPECT_NEAR(*second.observed_armors[0].yaw_camera_rad, -0.072, 1e-6);
+        EXPECT_NEAR(*second.observed_armors[1].yaw_camera_rad, 0.072, 1e-6);
+        cv::Matx33d orientation;
+        cv::Rodrigues(second.observed_armors[1].rotation_vector, orientation);
+        EXPECT_NEAR(std::atan2(orientation(1, 0), orientation(0, 0)), 0.072, 1e-6);
+
+        const auto reversed = tracker.update(
+            {with_yaw(-0.2, -1)}, start + 12ms, 1);
+        ASSERT_EQ(reversed.observed_armors.size(), 1U);
+        ASSERT_TRUE(reversed.observed_armors[0].yaw_camera_rad);
+        EXPECT_NEAR(*reversed.observed_armors[0].yaw_camera_rad, 0, 1e-6);
+
+        const auto reconnected = tracker.update(
+            {with_yaw(-0.2, 1)}, start + 18ms, 2);
+        ASSERT_TRUE(reconnected.observed_armors[0].yaw_camera_rad);
+        EXPECT_NEAR(*reconnected.observed_armors[0].yaw_camera_rad, 1, 1e-6);
+
+        Tracker wrap_tracker;
+        wrap_tracker.update({with_yaw(0, CV_PI - 0.01)}, start, 1);
+        const auto wrapped = wrap_tracker.update(
+            {with_yaw(0, -CV_PI + 0.01)}, start + 6ms, 1);
+        ASSERT_TRUE(wrapped.observed_armors[0].yaw_camera_rad);
+        EXPECT_NEAR(*wrapped.observed_armors[0].yaw_camera_rad, -CV_PI + 0.01, 1e-6);
+    }
+
 }

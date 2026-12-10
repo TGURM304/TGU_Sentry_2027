@@ -86,6 +86,8 @@ namespace auto_aim {
             pose_config.lightbar_length_m = declare_parameter("lightbar_length_m", 0.0, descriptor);
             pose_config.max_reprojection_rms_px =
                     declare_parameter("max_reprojection_rms_px", 0.0, descriptor);
+            pose_config.max_reprojection_rms_ratio =
+                    declare_parameter("max_reprojection_rms_ratio", 0.02, descriptor);
             pose_solver_ = std::make_unique<PoseSolver>(pose_config);
             TrackerConfig tracker_config;
             tracker_config.max_match_distance_m = declare_parameter("tracker_max_match_distance_m", 0.4, descriptor);
@@ -101,6 +103,8 @@ namespace auto_aim {
             tracker_config.switch_hold = Milliseconds{
                 declare_parameter("tracker_switch_hold_ms", 80, descriptor)
             };
+            tracker_config.max_angular_rate_radps =
+                declare_parameter("tracker_max_angular_rate_radps", 12.0, descriptor);
             tracker_ = std::make_unique<Tracker>(tracker_config);
             imu_topic_ = declare_parameter("imu_topic", std::string("/robot_state/imu"), descriptor);
             imu_frame_id_ = declare_parameter("imu_frame_id", std::string("imu_link"), descriptor);
@@ -120,6 +124,18 @@ namespace auto_aim {
             const double debug_fps = declare_parameter("debug_fps", 30.0, descriptor);
             const int debug_jpeg_quality = declare_parameter("debug_jpeg_quality", 70, descriptor);
             DebugRendererConfig debug_config;
+            debug_config.camera_matrix = pose_config.camera_matrix;
+            debug_config.distortion = pose_config.distortion;
+            debug_config.small_armor_width_m =
+                    declare_parameter("debug_small_armor_width_m", 0.140, descriptor);
+            debug_config.small_armor_height_m =
+                    declare_parameter("debug_small_armor_height_m", 0.125, descriptor);
+            debug_config.big_armor_width_m =
+                    declare_parameter("debug_big_armor_width_m", 0.235, descriptor);
+            debug_config.big_armor_height_m =
+                    declare_parameter("debug_big_armor_height_m", 0.127, descriptor);
+            debug_config.armor_depth_m =
+                    declare_parameter("debug_armor_depth_m", 0.020, descriptor);
             debug_config.image_width = declare_parameter("debug_width", 960, descriptor);
             debug_config.panel_width = declare_parameter("debug_panel_width", 320, descriptor);
             debug_config.show_status = declare_parameter("debug_show_status", true, descriptor);
@@ -198,6 +214,8 @@ namespace auto_aim {
         void receive_imu(const sensor_msgs::msg::Imu &message) {
             if (message.header.frame_id != imu_frame_id_ ||
                 message.orientation_covariance[0] == -1.0)
+                return;
+            if (message.header.stamp.sec < 0 || message.header.stamp.nanosec >= 1000000000U)
                 return;
             const auto stamp_ns = rclcpp::Time(message.header.stamp).nanoseconds();
             const auto &q = message.orientation;
@@ -280,6 +298,20 @@ namespace auto_aim {
                 reason = error.what();
                 return false;
             }
+        }
+
+        // 调用方持有状态锁，保证失效结果与连接及处理状态同步发布
+        void publish_empty_results(std_msgs::msg::Header header) {
+            header.frame_id = camera_body_frame_id_;
+            geometry_msgs::msg::PoseArray poses;
+            poses.header = header;
+            if (pose_publisher_) pose_publisher_->publish(poses);
+            interfaces::msg::ArmorPoseArray armors;
+            armors.header = header;
+            armor_publisher_->publish(armors);
+            interfaces::msg::TrackedTargetArray tracked;
+            tracked.header = header;
+            tracked_publisher_->publish(tracked);
         }
 
         void capture() {
@@ -365,16 +397,9 @@ namespace auto_aim {
                 selected_observed_ = false;
                 imu_compensated_ = false;
                 if (disconnected && rclcpp::ok(get_node_base_interface()->get_context())) {
-                    geometry_msgs::msg::PoseArray empty_poses;
-                    empty_poses.header.stamp = now();
-                    empty_poses.header.frame_id = camera_body_frame_id_;
-                    if (pose_publisher_) pose_publisher_->publish(empty_poses);
-                    interfaces::msg::ArmorPoseArray empty_armors;
-                    empty_armors.header = empty_poses.header;
-                    armor_publisher_->publish(empty_armors);
-                    interfaces::msg::TrackedTargetArray empty_tracked;
-                    empty_tracked.header = empty_poses.header;
-                    tracked_publisher_->publish(empty_tracked);
+                    std_msgs::msg::Header header;
+                    header.stamp = now();
+                    publish_empty_results(header);
                 }
                 wake_.wait_for(lock, reconnect_period_, [this] { return stopping_.load(); });
             }
@@ -397,8 +422,6 @@ namespace auto_aim {
                     const auto start = SteadyClock::now();
                     auto detections = detector_->detect(image->camera.image);
                     const auto detected = SteadyClock::now();
-                    auto poses = pose_solver_->solve(detections, image->camera.image.size());
-                    const auto solved = SteadyClock::now();
                     TrackerFrameTransform tracker_transform;
                     std::string tracker_error;
                     bool imu_available = false, tf_available = false;
@@ -406,11 +429,28 @@ namespace auto_aim {
                             tracker_transform_at(*image, tracker_transform, tracker_error,
                                                  imu_available, tf_available);
                     if (!tracking_available) tracker_transform = {};
+                    auto poses = pose_solver_->solve(detections, image->camera.image.size());
+                    const auto solved = SteadyClock::now();
                     geometry_msgs::msg::PoseArray pose_message;
                     pose_message.header = image->header;
                     pose_message.header.frame_id = camera_body_frame_id_;
                     interfaces::msg::ArmorPoseArray armor_message;
                     armor_message.header = pose_message.header;
+                    std::lock_guard lock(mutex_);
+                    // 只让仍属当前连接且未超时的图像更新轨迹
+                    if (!connected_ || image->connection_id != connection_id_ ||
+                        SteadyClock::now() - image->camera.received_at >= frame_timeout_)
+                        continue;
+                    const auto tracking_started = SteadyClock::now();
+                    TrackerResult tracking;
+                    if (last_tracking_compensated_ &&
+                        *last_tracking_compensated_ != tracking_available)
+                        tracker_->rebase(*last_tracker_transform_, tracker_transform);
+                    tracking = tracker_->update(poses, image->camera.received_at,
+                                                image->connection_id, tracker_transform);
+                    last_tracking_compensated_ = tracking_available;
+                    last_tracker_transform_ = tracker_transform;
+                    poses = std::move(tracking.observed_armors);
                     const bool publish_poses = pose_publisher_ && pose_publisher_->get_subscription_count() > 0;
                     const bool publish_armors = armor_publisher_->get_subscription_count() > 0;
                     if (publish_poses || publish_armors) {
@@ -436,6 +476,8 @@ namespace auto_aim {
                                 armor_pose.color = armor.detection.color;
                                 armor_pose.confidence = armor.detection.confidence;
                                 armor_pose.reprojection_rms_px = armor.reprojection_rms_px;
+                                armor_pose.yaw_valid = armor.yaw_camera_rad.has_value();
+                                armor_pose.yaw_camera_rad = armor.yaw_camera_rad.value_or(0);
                                 switch (armor.detection.type) {
                                     case ArmorType::small:
                                         armor_pose.armor_type = interfaces::msg::ArmorPose::TYPE_SMALL;
@@ -451,20 +493,6 @@ namespace auto_aim {
                             }
                         }
                     }
-                    std::lock_guard lock(mutex_);
-                    // 只让仍属当前连接且未超时的图像更新轨迹
-                    if (!connected_ || image->connection_id != connection_id_ ||
-                        SteadyClock::now() - image->camera.received_at >= frame_timeout_)
-                        continue;
-                    const auto tracking_started = SteadyClock::now();
-                    TrackerResult tracking;
-                    if (last_tracking_compensated_ &&
-                        *last_tracking_compensated_ != tracking_available)
-                        tracker_->rebase(*last_tracker_transform_, tracker_transform);
-                    tracking = tracker_->update(poses, image->camera.received_at,
-                                                image->connection_id, tracker_transform);
-                    last_tracking_compensated_ = tracking_available;
-                    last_tracker_transform_ = tracker_transform;
                     interfaces::msg::TrackedTargetArray tracked_message;
                     tracked_message.header = pose_message.header;
                     tracked_message.imu_compensated = tracking_available;
@@ -556,6 +584,7 @@ namespace auto_aim {
                     {
                         std::lock_guard lock(mutex_);
                         if (!connected_ || image->connection_id != connection_id_) continue;
+                        const bool entering_error = error_.empty();
                         ++failed_frames_;
                         error_ = error.what();
                         last_error_ = error.what();
@@ -565,6 +594,12 @@ namespace auto_aim {
                         tracked_count_ = 0;
                         selected_track_id_ = 0;
                         selected_observed_ = false;
+                        detection_count_ = 0;
+                        imu_compensated_ = false;
+                        tracker_->reset();
+                        last_tracking_compensated_.reset();
+                        last_tracker_transform_.reset();
+                        if (entering_error) publish_empty_results(image->header);
                     }
                     RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
                                           "Image processing failed: %s", error.what());

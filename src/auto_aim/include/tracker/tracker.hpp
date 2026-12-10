@@ -20,6 +20,7 @@ namespace auto_aim {
         double velocity_gain = 0.05;
         double switch_margin_m = 0.4;
         std::chrono::milliseconds switch_hold{80};
+        double max_angular_rate_radps = 12.0;
     };
 
     // 以 IMU 为原点做姿态稳定，原点仍随机器人平移
@@ -42,6 +43,7 @@ namespace auto_aim {
 
     struct TrackerResult {
         std::vector<TrackedTarget> targets;
+        std::vector<ArmorPose> observed_armors;
         std::optional<std::uint64_t> selected_track_id;
     };
 
@@ -68,6 +70,7 @@ namespace auto_aim {
             cv::Vec3d position_reference_m{0, 0, 0};
             cv::Vec3d velocity_reference_mps{0, 0, 0};
             bool matched = false;
+            std::optional<std::size_t> matched_armor_index;
         };
 
         TrackerConfig config_;

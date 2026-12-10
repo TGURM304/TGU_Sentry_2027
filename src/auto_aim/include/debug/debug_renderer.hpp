@@ -23,6 +23,13 @@ struct DebugRendererConfig {
     int image_width = 960, panel_width = 320;
     bool show_status = true, show_performance = true;
     bool show_frame_info = true, show_diagnostics = true;
+    cv::Matx33d camera_matrix = cv::Matx33d::eye();
+    cv::Vec<double, 5> distortion = {};
+    double small_armor_width_m = 0.140;
+    double small_armor_height_m = 0.125;
+    double big_armor_width_m = 0.235;
+    double big_armor_height_m = 0.127;
+    double armor_depth_m = 0.020;
 };
 class DebugRenderer {
 public:

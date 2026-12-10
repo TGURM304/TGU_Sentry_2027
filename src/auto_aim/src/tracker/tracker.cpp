@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include <opencv2/calib3d.hpp>
+
 namespace auto_aim {
     namespace {
         struct MatchCandidate {
@@ -22,6 +24,16 @@ namespace auto_aim {
         double squared_distance(const cv::Vec3d &left, const cv::Vec3d &right) {
             const auto difference = left - right;
             return difference.dot(difference);
+        }
+
+        double rotation_difference(const cv::Vec3d &left, const cv::Vec3d &right) {
+            cv::Matx33d first, second;
+            cv::Rodrigues(left, first);
+            cv::Rodrigues(right, second);
+            const cv::Matx33d difference = first.t() * second;
+            const double cosine = (difference(0, 0) + difference(1, 1) +
+                                   difference(2, 2) - 1) / 2;
+            return std::acos(std::clamp(cosine, -1.0, 1.0));
         }
 
         bool finite_transform(const TrackerFrameTransform &transform) {
@@ -42,7 +54,8 @@ namespace auto_aim {
             config_.position_gain > 1 || !std::isfinite(config_.velocity_gain) ||
             config_.velocity_gain < 0 || config_.velocity_gain > 1 ||
             !std::isfinite(config_.switch_margin_m) || config_.switch_margin_m < 0 ||
-            config_.switch_hold.count() <= 0)
+            config_.switch_hold.count() <= 0 ||
+            !std::isfinite(config_.max_angular_rate_radps) || config_.max_angular_rate_radps <= 0)
             throw std::invalid_argument("Invalid tracker thresholds or filter gains");
     }
 
@@ -106,6 +119,7 @@ namespace auto_aim {
             track.position_reference_m += track.velocity_reference_mps * elapsed;
             track.last_updated_at = captured_at;
             track.matched = false;
+            track.matched_armor_index.reset();
             track.target.observed = false;
         }
 
@@ -139,14 +153,53 @@ namespace auto_aim {
             auto &track = tracks_[candidate.track_index];
             if (track.matched || armor_matched[candidate.armor_index]) continue;
             track.matched = true;
+            track.matched_armor_index = candidate.armor_index;
             armor_matched[candidate.armor_index] = true;
-            const auto residual = observations_reference[candidate.armor_index] - track.position_reference_m;
+            ArmorPose observed = armors[candidate.armor_index];
+            if (observed.alternative &&
+                observed.alternative->reprojection_rms_px <=
+                    observed.reprojection_rms_px + 1.0 &&
+                rotation_difference(track.target.last_armor.rotation_vector,
+                                    observed.alternative->rotation_vector) <
+                rotation_difference(track.target.last_armor.rotation_vector,
+                                    observed.rotation_vector)) {
+                const auto alternative = *observed.alternative;
+                observed.position_camera_m = alternative.position_camera_m;
+                observed.rotation_vector = alternative.rotation_vector;
+                observed.projected_corners = alternative.projected_corners;
+                observed.reprojection_rms_px = alternative.reprojection_rms_px;
+                observed.yaw_camera_rad = alternative.yaw_camera_rad;
+            }
+            observed.alternative.reset();
+            const auto residual = to_reference(observed.position_camera_m) -
+                                  track.position_reference_m;
             const double since_observation = std::chrono::duration<double>(
                     captured_at - track.target.last_observed_at).count();
             track.position_reference_m += config_.position_gain * residual;
             if (since_observation > 0)
                 track.velocity_reference_mps += config_.velocity_gain / since_observation * residual;
-            track.target.last_armor = armors[candidate.armor_index];
+            cv::Matx33d previous_rotation, observed_rotation;
+            cv::Rodrigues(track.target.last_armor.rotation_vector, previous_rotation);
+            cv::Rodrigues(observed.rotation_vector, observed_rotation);
+            cv::Vec3d relative_rotation;
+            cv::Rodrigues(previous_rotation.t() * observed_rotation, relative_rotation);
+            const double angle = cv::norm(relative_rotation);
+            const double limit = config_.max_angular_rate_radps *
+                                 std::max(0.0, since_observation);
+            if (angle > limit) {
+                cv::Matx33d step;
+                cv::Rodrigues(relative_rotation * (limit / angle), step);
+                observed_rotation = previous_rotation * step;
+                cv::Rodrigues(observed_rotation, observed.rotation_vector);
+            }
+            if (observed.yaw_camera_rad || track.target.last_armor.yaw_camera_rad) {
+                const cv::Vec3d outward = observed_rotation * cv::Vec3d(1, 0, 0);
+                if (std::hypot(outward[0], outward[1]) > 0.1)
+                    observed.yaw_camera_rad = std::atan2(outward[1], outward[0]);
+                else
+                    observed.yaw_camera_rad.reset();
+            }
+            track.target.last_armor = std::move(observed);
             track.target.last_observed_at = captured_at;
             track.target.observed = true;
             if (track.target.state == TrackState::temporarily_lost ||
@@ -165,12 +218,14 @@ namespace auto_aim {
             Track track;
             track.target.track_id = next_track_id_++;
             track.target.last_armor = armors[index];
+            track.target.last_armor.alternative.reset();
             track.target.last_observed_at = captured_at;
             track.target.observed = true;
             track.first_observed_at = captured_at;
             track.last_updated_at = captured_at;
             track.position_reference_m = observations_reference[index];
             track.matched = true;
+            track.matched_armor_index = index;
             tracks_.push_back(std::move(track));
         }
 
@@ -221,7 +276,12 @@ namespace auto_aim {
 
         TrackerResult result;
         result.targets.reserve(tracks_.size());
-        for (const auto &track: tracks_) result.targets.push_back(track.target);
+        result.observed_armors = armors;
+        for (const auto &track: tracks_) {
+            result.targets.push_back(track.target);
+            if (track.matched_armor_index)
+                result.observed_armors[*track.matched_armor_index] = track.target.last_armor;
+        }
         result.selected_track_id = selected_track_id_;
         return result;
     }
