@@ -191,6 +191,7 @@ namespace tools {
                     {
                         std::lock_guard lock(mutex_);
                         connected_ = true;
+                        connected_at_ = Clock::now();
                         camera_error_.clear();
                     }
                     RCLCPP_INFO(get_logger(), "USB camera connected");
@@ -311,6 +312,10 @@ namespace tools {
         void publish_preview() {
             const bool show_coverage = preview_publisher_->get_subscription_count() > 0;
             const bool show_pnp = pnp_publisher_->get_subscription_count() > 0;
+            if (!show_pnp) {
+                pnp_valid_ = false;
+                pnp_error_.clear();
+            }
             if (!show_coverage && !show_pnp) return;
             try {
                 sensor_msgs::msg::CompressedImage message;
@@ -338,6 +343,7 @@ namespace tools {
                     cv::Mat pnp_image(preview.rows + 110, preview.cols, CV_8UC3, cv::Scalar(25, 29, 34));
                     preview.copyTo(pnp_image(cv::Rect(0, 0, preview.cols, preview.rows)));
                     draw_pose(pnp_image, image_points, frame ? frame->camera.image.size() : cv::Size{}, preview.rows);
+                    if (pnp_valid_) pnp_frame_at_ = frame->camera.received_at;
                     if (!cv::imencode(".jpg", pnp_image, message.data,
                                       {cv::IMWRITE_JPEG_QUALITY, jpeg_quality_}))
                         throw std::runtime_error("PnP JPEG preview encoding failed");
@@ -359,6 +365,7 @@ namespace tools {
                 }
                 preview_error_.clear();
             } catch (const std::exception &error) {
+                pnp_valid_ = false;
                 preview_error_ = error.what();
                 RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "%s", error.what());
             }
@@ -415,6 +422,14 @@ namespace tools {
             diagnostic_msgs::msg::DiagnosticStatus status;
             status.name = get_fully_qualified_name() + std::string("/calibration");
             const bool fresh = static_cast<bool>(fresh_frame());
+            bool same_camera_session;
+            {
+                std::lock_guard lock(mutex_);
+                same_camera_session = pnp_frame_at_ >= connected_at_;
+            }
+            if (!fresh || !same_camera_session || pnp_publisher_->get_subscription_count() == 0 ||
+                Clock::now() - pnp_frame_at_ >= frame_timeout_)
+                pnp_valid_ = false;
             bool connected;
             std::string camera_error;
             std::uint64_t received_frames;
@@ -489,6 +504,7 @@ namespace tools {
         cv::Vec3d pnp_center_m_;
         double pnp_rms_px_ = 0;
         bool pnp_valid_ = false;
+        Clock::time_point pnp_frame_at_{};
         std::string pnp_error_;
         CalibrationSamples samples_;
         CalibrationCoverage coverage_;
@@ -508,6 +524,7 @@ namespace tools {
         std::condition_variable wake_;
         std::shared_ptr<const Frame> latest_frame_;
         bool connected_ = false;
+        Clock::time_point connected_at_{};
         std::uint64_t received_frames_ = 0, frequency_sample_count_ = 0;
         Clock::time_point frequency_sample_at_ = Clock::now();
         std::size_t sequence_ = 0;
