@@ -88,6 +88,20 @@ class RobotStateNodeTest(unittest.TestCase):
         self.imu_pub.publish(message)
         return message
 
+    def test_invalid_timestamp_keeps_node_alive(self):
+        for seconds, nanoseconds in [(-1, 0), (1, 1000000000)]:
+            before = int(self.values('imu')['invalid'])
+            message = Imu()
+            message.header.frame_id = 'imu_link'
+            message.header.stamp.sec = seconds
+            message.header.stamp.nanosec = nanoseconds
+            message.orientation.w = 1.0
+            self.imu_pub.publish(message)
+            self.wait(lambda: int(self.values('imu')['invalid']) > before)
+            self.assertIsNone(self.process.poll())
+        self.send_imu()
+        self.wait(lambda: len(self.output) > 0)
+
     def send_host_status(self, connected):
         message = DiagnosticArray()
         entry = DiagnosticStatus()

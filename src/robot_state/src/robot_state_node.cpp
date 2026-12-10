@@ -111,6 +111,10 @@ namespace robot_state {
             ++received_count_;
             last_receive_time_ns_ = now().nanoseconds();
             const auto received_at = SteadyClock::now();
+            if (message.header.stamp.sec < 0 || message.header.stamp.nanosec >= 1000000000U) {
+                invalid_imu("IMU timestamp invalid");
+                return;
+            }
             const auto stamp_ns = rclcpp::Time(message.header.stamp).nanoseconds();
             const auto age_ns = last_receive_time_ns_ - stamp_ns;
             if (message.header.frame_id != imu_frame_id_ || stamp_ns <= 0 || age_ns < 0 ||
