@@ -169,6 +169,31 @@ class RobotStateNodeTest(unittest.TestCase):
         self.wait(lambda: len(self.joints) == 2 and self.report['joints'].level == DiagnosticStatus.OK)
         self.assertEqual(self.values('joints')['history_size'], '2')
 
+    def test_partial_joint_feedback_preserves_other_joints_and_imu(self):
+        message = JointState()
+        message.header.stamp = self.node.get_clock().now().to_msg()
+        message.name = ['small_yaw_joint', 'pitch_joint']
+        message.position = [-0.3, 0.2]
+        self.joint_pub.publish(message)
+        self.wait(lambda: len(self.joints) == 1 and
+                  self.values('joints').get('small_yaw_joint.available') == '1')
+        self.assertEqual(self.joints[0].name, message.name)
+        self.assertEqual(self.report['joints'].level, DiagnosticStatus.WARN)
+        self.assertEqual(self.values('joints')['chassis_joint.available'], '0')
+        self.assertEqual(self.values('joints')['chassis_joint.position_rad'], 'N/A')
+        self.assertEqual(self.values('joints')['pitch_joint.available'], '1')
+        self.send_imu()
+        self.wait(lambda: len(self.output) == 1 and self.report['imu'].level == DiagnosticStatus.OK)
+
+        message.header.stamp = self.node.get_clock().now().to_msg()
+        message.name = ['chassis_joint']
+        message.position = [0.4]
+        self.joint_pub.publish(message)
+        self.wait(lambda: len(self.joints) == 2 and
+                  self.values('joints').get('chassis_joint.available') == '1')
+        self.assertEqual(self.joints[1].name, ['chassis_joint'])
+        self.assertEqual(self.values('joints')['small_yaw_joint.available'], '1')
+
 
 class RotatedRobotStateNodeTest(RobotStateNodeTest):
     node_parameters = [

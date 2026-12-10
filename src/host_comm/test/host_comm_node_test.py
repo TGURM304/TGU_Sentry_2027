@@ -78,7 +78,7 @@ class HostCommNodeTest(unittest.TestCase):
         self.addCleanup(stream.close)
         return stream
 
-    def start_node(self):
+    def start_node(self, extra_parameters=()):
         log = tempfile.TemporaryFile(mode='w+')
         self.addCleanup(log.close)
         command = [
@@ -89,6 +89,7 @@ class HostCommNodeTest(unittest.TestCase):
             '-p', 'status_period_ms:=20',
             '-p', 'reconnect_period_ms:=100',
             '-p', 'imu_timeout_ms:=150',
+            *extra_parameters,
         ]
         process = subprocess.Popen(
             command, stdout=log, stderr=subprocess.STDOUT,
@@ -225,7 +226,7 @@ class HostCommNodeTest(unittest.TestCase):
 
     def test_gimbal_feedback_maps_angles_and_rejects_invalid_data(self):
         master = self.attach_device()
-        self.start_node()
+        self.start_node(('-p', 'big_yaw_feedback_available:=true'))
         self.wait_connected()
         # 旧版 36 字节载荷必须拒收，防止将旧字段误解释为关节角
         old_payload = struct.pack('<I8f', 98, 1.0, 0.0, 0.0, 0.0, 0.5, 0.4, -0.3, 0.2)
@@ -246,9 +247,10 @@ class HostCommNodeTest(unittest.TestCase):
         self.assertEqual(len(self.joints[0].effort), 0)
         self.assertGreater(self.joints[0].header.stamp.sec, 0)
         master.write(gimbal_frame(101, angles=(0.0, float('nan'), 0.0)))
-        self.wait(lambda: self.values()['invalid_joint_states'] == '1')
-        self.assertEqual(len(self.joints), 1)
-        self.assertEqual(self.values()['last_gimbal_timestamp_ms'], '100')
+        self.wait(lambda: len(self.joints) == 2 and self.values()['invalid_joint_values'] == '1')
+        self.assertEqual(self.joints[1].name, ['chassis_joint', 'pitch_joint'])
+        self.assertEqual(list(self.joints[1].position), [0.0, 0.0])
+        self.assertEqual(self.values()['last_gimbal_timestamp_ms'], '101')
         self.assertEqual(self.values()['joint_stamp_source'], 'host_receive_time')
         self.assertEqual(len(self.samples), 1)
 
@@ -283,9 +285,12 @@ class HostCommNodeTest(unittest.TestCase):
         request.chassis_valid = True
         request.chassis_expires_at = (current_time + Duration(seconds=0.2)).to_msg()
         request.chassis_velocity.linear.x = 1.0
-        request.gimbal_valid_axes = 4
+        request.gimbal_kind = MotionRequest.GIMBAL_JOINT_POSITION
+        request.gimbal_reference_time = current_time.to_msg()
+        request.gimbal_reference_frame_id = 'base_link'
+        request.gimbal_joint_valid_axes = 4
         request.gimbal_expires_at = request.chassis_expires_at
-        request.gimbal_target_angle_rad[2] = 0.2
+        request.gimbal_joint_target_angle_rad[2] = 0.2
         publisher.publish(request)
         self.wait(lambda: self.values().get('prepared_chassis') == '1'
                   and self.values().get('prepared_gimbal') == '1')
@@ -298,3 +303,27 @@ class HostCommNodeTest(unittest.TestCase):
         self.assertEqual(self.values()['prepared_chassis'], '1')
         self.assertEqual(self.values()['prepared_gimbal'], '1')
         self.assertEqual(self.values()['tx_frames'], '0')
+
+        current_time = self.node.get_clock().now()
+        request.header.stamp = current_time.to_msg()
+        request.session_id = self.connection.session_id
+        request.chassis_valid = False
+        request.gimbal_kind = MotionRequest.GIMBAL_RELATIVE_ANGLE
+        request.gimbal_reference_time = current_time.to_msg()
+        request.gimbal_expires_at = (current_time + Duration(seconds=0.2)).to_msg()
+        request.gimbal_joint_valid_axes = 0
+        request.yaw_valid = True
+        request.yaw_delta_rad = 0.3
+        publisher.publish(request)
+        self.wait(lambda: self.values().get('pending_relative_gimbal') == '1')
+        self.assertEqual(self.values()['prepared_gimbal'], '1')
+        self.assertEqual(self.values()['tx_frames'], '0')
+
+    def test_big_yaw_placeholder_is_suppressed_when_feedback_is_unavailable(self):
+        master = self.attach_device()
+        self.start_node(('-p', 'big_yaw_feedback_available:=false'))
+        self.wait_connected()
+        master.write(gimbal_frame(12, angles=(0.0, -0.3, 0.2)))
+        self.wait(lambda: len(self.joints) == 1)
+        self.assertEqual(self.joints[0].name, ['small_yaw_joint', 'pitch_joint'])
+        self.assertEqual(self.values()['big_yaw_feedback_available'], '0')

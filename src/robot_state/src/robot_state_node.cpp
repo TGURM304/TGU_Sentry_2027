@@ -3,7 +3,9 @@
 
 #include <chrono>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -223,6 +225,14 @@ namespace robot_state {
             last_joint_at_ = received_at;
             last_joint_stamp_ns_ = stamp_ns;
             ++accepted_joints_;
+            constexpr std::array joint_names{"chassis_joint", "small_yaw_joint", "pitch_joint"};
+            for (std::size_t index = 0; index < message.name.size(); ++index)
+                for (std::size_t joint = 0; joint < joint_names.size(); ++joint)
+                    if (message.name[index] == joint_names[joint]) {
+                        joint_at_[joint] = received_at;
+                        joint_stamp_ns_[joint] = stamp_ns;
+                        joint_position_rad_[joint] = message.position[index];
+                    }
             joint_publisher_->publish(message);
         }
 
@@ -292,16 +302,24 @@ namespace robot_state {
 
             auto &joints = message.status.emplace_back();
             joints.name = std::string(get_fully_qualified_name()) + "/joints";
-            const auto current_joints = joint_history_->latest(sample_at, joint_timeout_);
             const bool recent_invalid_joint = last_invalid_joint_at_ > last_joint_at_ &&
                 sample_at - last_invalid_joint_at_ < joint_timeout_;
+            const auto known = std::count_if(joint_at_.begin(), joint_at_.end(), [](auto sample) {
+                return sample != SteadyClock::time_point{};
+            });
+            const auto fresh = std::count_if(joint_at_.begin(), joint_at_.end(), [this, sample_at](auto sample) {
+                return sample != SteadyClock::time_point{} && sample_at - sample < joint_timeout_;
+            });
             if (recent_invalid_joint) {
                 joints.level = DiagnosticStatus::ERROR;
                 joints.message = "Invalid joint feedback";
-            } else if (current_joints.status == LookupStatus::valid) {
+            } else if (fresh == static_cast<std::ptrdiff_t>(joint_at_.size())) {
                 joints.level = DiagnosticStatus::OK;
                 joints.message = "Receiving joint feedback";
-            } else if (current_joints.status == LookupStatus::expired) {
+            } else if (fresh > 0) {
+                joints.level = DiagnosticStatus::WARN;
+                joints.message = "Partial joint feedback";
+            } else if (known > 0) {
                 joints.level = DiagnosticStatus::STALE;
                 joints.message = "Joint feedback timeout";
             } else {
@@ -317,7 +335,19 @@ namespace robot_state {
             add_number(joints, "age_ms", last_joint_at_ == SteadyClock::time_point{} ? -1 :
                 std::chrono::duration_cast<Milliseconds>(sample_at - last_joint_at_).count());
             add(joints, "stamp_source", "host_receive_time");
-            add(joints, "timed_out", current_joints.status == LookupStatus::expired ? "1" : "0");
+            add(joints, "timed_out", known > 0 && fresh == 0 ? "1" : "0");
+            constexpr std::array joint_names{"chassis_joint", "small_yaw_joint", "pitch_joint"};
+            for (std::size_t index = 0; index < joint_names.size(); ++index) {
+                const auto available = joint_at_[index] != SteadyClock::time_point{} &&
+                    sample_at - joint_at_[index] < joint_timeout_;
+                const std::string prefix = std::string(joint_names[index]) + ".";
+                add(joints, prefix + "available", available ? "1" : "0");
+                add(joints, prefix + "position_rad", available ?
+                    std::to_string(joint_position_rad_[index]) : "N/A");
+                add_number(joints, prefix + "last_stamp_ns", joint_stamp_ns_[index]);
+                add_number(joints, prefix + "age_ms", joint_at_[index] == SteadyClock::time_point{} ? -1 :
+                    std::chrono::duration_cast<Milliseconds>(sample_at - joint_at_[index]).count());
+            }
 
             auto &localization = message.status.emplace_back();
             localization.name = std::string(get_fully_qualified_name()) + "/localization";
@@ -379,6 +409,9 @@ namespace robot_state {
         SteadyClock::time_point last_valid_at_{}, last_invalid_at_{}, last_host_status_at_{};
         SteadyClock::time_point frequency_sample_at_ = SteadyClock::now();
         SteadyClock::time_point last_joint_at_{}, last_invalid_joint_at_{};
+        std::array<SteadyClock::time_point, 3> joint_at_{};
+        std::array<std::int64_t, 3> joint_stamp_ns_{};
+        std::array<double, 3> joint_position_rad_{};
         std::int64_t last_receive_time_ns_{}, last_imu_stamp_ns_{};
         std::int64_t last_joint_stamp_ns_{};
         std::uint64_t received_count_{}, accepted_count_{}, invalid_count_{};

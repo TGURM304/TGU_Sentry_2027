@@ -33,7 +33,7 @@ namespace motion_control {
     private:
         MotionConfig config_;
         std::array<JointLimit, 3> limits_;
-        std::optional<TimePoint> host_at_, imu_at_;
+        std::optional<TimePoint> host_at_, session_started_at_, imu_at_;
         std::array<std::optional<TimePoint>, 3> joint_at_{};
         std::array<std::optional<double>, 3> joint_positions_rad_{};
         std::optional<std::uint64_t> session_;

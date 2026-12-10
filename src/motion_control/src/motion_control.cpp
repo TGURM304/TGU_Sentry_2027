@@ -45,6 +45,7 @@ namespace motion_control {
         const auto next_session = session == 0 ? std::nullopt : std::optional<std::uint64_t>{session};
         if (session_ != next_session || !connected) {
             clear_requests();
+            session_started_at_ = sampled_at;
             joint_at_ = {};
             joint_positions_rad_ = {};
             imu_at_.reset();
@@ -74,6 +75,7 @@ namespace motion_control {
         if (!std::isfinite(request.forward_mps) || !std::isfinite(request.left_mps) ||
             !std::isfinite(request.yaw_rate_radps) || request.stamp_ns <= 0 ||
             request.generated_at > now || now - request.generated_at >= config_.request_timeout ||
+            (session_started_at_ && request.generated_at < *session_started_at_) ||
             (chassis_request_ && request.stamp_ns <= chassis_request_->stamp_ns)) return false;
         chassis_request_ = request;
         return true;
@@ -82,18 +84,27 @@ namespace motion_control {
     bool MotionControl::request_gimbal(GimbalRequest request, TimePoint now) {
         if (request.stamp_ns <= 0 || request.generated_at > now ||
             now - request.generated_at >= config_.request_timeout ||
+            (session_started_at_ && request.generated_at < *session_started_at_) ||
             (gimbal_request_ && request.stamp_ns <= gimbal_request_->stamp_ns)) return false;
-        bool any = false;
-        for (std::size_t index = 0; index < limits_.size(); ++index) {
-            const auto position = request.positions_rad[index];
-            if (!position) continue;
-            any = true;
-            const auto &limit = limits_[index];
-            if (!std::isfinite(*position) ||
-                (!limit.continuous && (*position < limit.lower_rad || *position > limit.upper_rad)))
-                return false;
+        if (const auto *relative = std::get_if<RelativeAngleRequest>(&request.target)) {
+            if (relative->reference_frame_id != "base_link" ||
+                (!relative->yaw_delta_rad && !relative->pitch_delta_rad) ||
+                (relative->yaw_delta_rad && !std::isfinite(*relative->yaw_delta_rad)) ||
+                (relative->pitch_delta_rad && !std::isfinite(*relative->pitch_delta_rad))) return false;
+        } else {
+            const auto &positions = std::get<JointPositionRequest>(request.target).positions_rad;
+            bool any = false;
+            for (std::size_t index = 0; index < limits_.size(); ++index) {
+                const auto position = positions[index];
+                if (!position) continue;
+                any = true;
+                const auto &limit = limits_[index];
+                if (!std::isfinite(*position) ||
+                    (!limit.continuous && (*position < limit.lower_rad || *position > limit.upper_rad)))
+                    return false;
+            }
+            if (!any) return false;
         }
-        if (!any) return false;
         gimbal_request_ = std::move(request);
         return true;
     }
@@ -126,14 +137,10 @@ namespace motion_control {
         result.gimbal_reason = !result.host_connected ? "Communication unavailable"
             : !gimbal_request_ ? "Waiting for gimbal request" : "Gimbal protocol unavailable";
         if (gimbal_request_) {
-            result.gimbal_calculable = true;
-            for (std::size_t index = 0; index < limits_.size(); ++index)
-                if (gimbal_request_->positions_rad[index] && !result.joint_feedback_fresh[index])
-                    result.gimbal_calculable = false;
-            if (!result.gimbal_calculable)
-                result.gimbal_reason = "Waiting for joint feedback";
-            result.gimbal_mode = result.gimbal_calculable
-                ? RequestMode::request_active : RequestMode::waiting_feedback;
+            result.gimbal_mode = RequestMode::request_active;
+            result.gimbal_reason = std::holds_alternative<RelativeAngleRequest>(gimbal_request_->target)
+                ? "Relative angle request active; protocol pending"
+                : "Joint position request active; protocol pending";
         }
         return result;
     }

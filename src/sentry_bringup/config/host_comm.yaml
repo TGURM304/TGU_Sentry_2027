@@ -16,3 +16,5 @@ host_comm:
     imu_timeout_ms: 500
     # IMU 消息的 header.frame_id
     imu_frame_id: imu_link
+    # 大 Yaw 机械角确认具备真实反馈后设为 true，避免将占位值发布为真实关节角
+    big_yaw_feedback_available: false

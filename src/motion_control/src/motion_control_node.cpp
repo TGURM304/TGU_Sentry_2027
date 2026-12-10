@@ -14,6 +14,7 @@
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <interfaces/msg/connection_state.hpp>
+#include <interfaces/msg/gimbal_angle_request.hpp>
 #include <interfaces/msg/motion_request.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -28,6 +29,7 @@ namespace motion_control {
     using JointTrajectory = trajectory_msgs::msg::JointTrajectory;
     using ConnectionState = interfaces::msg::ConnectionState;
     using MotionRequest = interfaces::msg::MotionRequest;
+    using GimbalAngleRequest = interfaces::msg::GimbalAngleRequest;
 
     class MotionControlNode final : public rclcpp::Node {
     public:
@@ -56,9 +58,12 @@ namespace motion_control {
             chassis_subscription_ = create_subscription<geometry_msgs::msg::TwistStamped>(
                 "~/cmd_vel", sensor_qos,
                 [this](const geometry_msgs::msg::TwistStamped &message) { receive_chassis(message); });
-            gimbal_subscription_ = create_subscription<JointTrajectory>(
+            joint_target_subscription_ = create_subscription<JointTrajectory>(
                 "~/joint_targets", sensor_qos,
-                [this](const JointTrajectory &message) { receive_gimbal(message); });
+                [this](const JointTrajectory &message) { receive_joint_targets(message); });
+            gimbal_angle_subscription_ = create_subscription<GimbalAngleRequest>(
+                "~/gimbal_delta", sensor_qos,
+                [this](const GimbalAngleRequest &message) { receive_gimbal_delta(message); });
             joint_subscription_ = create_subscription<sensor_msgs::msg::JointState>(
                 "/joint_states", sensor_qos,
                 [this](const sensor_msgs::msg::JointState &message) { receive_joints(message); });
@@ -146,7 +151,7 @@ namespace motion_control {
             }
         }
 
-        void receive_gimbal(const JointTrajectory &message) {
+        void receive_joint_targets(const JointTrajectory &message) {
             const auto sampled_at = source_time(message.header.stamp, request_timeout_);
             if (!sampled_at || message.header.frame_id != "base_link" ||
                 message.points.size() != 1 || message.joint_names.empty() ||
@@ -162,8 +167,10 @@ namespace motion_control {
                 return;
             }
             GimbalRequest request;
+            request.target = JointPositionRequest{};
             request.generated_at = *sampled_at;
             request.stamp_ns = rclcpp::Time(message.header.stamp).nanoseconds();
+            auto &positions = std::get<JointPositionRequest>(request.target).positions_rad;
             const auto &limits = control_->joint_limits();
             for (std::size_t input = 0; input < message.joint_names.size(); ++input) {
                 const auto it = std::find_if(limits.begin(), limits.end(), [&](const JointLimit &limit) {
@@ -174,12 +181,34 @@ namespace motion_control {
                     return;
                 }
                 const auto index = std::distance(limits.begin(), it);
-                if (request.positions_rad[index]) {
+                if (positions[index]) {
                     reject_gimbal();
                     return;
                 }
-                request.positions_rad[index] = point.positions[input];
+                positions[index] = point.positions[input];
             }
+            if (control_->request_gimbal(std::move(request), Clock::now())) {
+                ++accepted_gimbal_;
+                gimbal_rejection_.clear();
+            } else {
+                reject_gimbal();
+            }
+        }
+
+        void receive_gimbal_delta(const GimbalAngleRequest &message) {
+            const auto sampled_at = source_time(message.header.stamp, request_timeout_);
+            if (!sampled_at) {
+                reject_gimbal();
+                return;
+            }
+            RelativeAngleRequest angle;
+            angle.reference_frame_id = message.header.frame_id;
+            if (message.yaw_valid) angle.yaw_delta_rad = message.yaw_delta_rad;
+            if (message.pitch_valid) angle.pitch_delta_rad = message.pitch_delta_rad;
+            GimbalRequest request;
+            request.target = std::move(angle);
+            request.generated_at = *sampled_at;
+            request.stamp_ns = rclcpp::Time(message.header.stamp).nanoseconds();
             if (control_->request_gimbal(std::move(request), Clock::now())) {
                 ++accepted_gimbal_;
                 gimbal_rejection_.clear();
@@ -190,7 +219,7 @@ namespace motion_control {
 
         void reject_gimbal() {
             ++rejected_gimbal_;
-            gimbal_rejection_ = "Invalid, expired, out-of-order or out-of-range joint target";
+            gimbal_rejection_ = "Invalid, expired, out-of-order or out-of-range gimbal request";
         }
 
         static void add(DiagnosticStatus &status, std::string key, std::string value) {
@@ -209,12 +238,14 @@ namespace motion_control {
                 return std::chrono::duration_cast<std::chrono::nanoseconds>(
                     request_timeout_ - (current_steady - generated_at)).count();
             };
-            const auto expiration = [&message](std::int64_t remaining) {
+            const auto to_ros_time = [](std::int64_t time_ns) {
                 builtin_interfaces::msg::Time result;
-                const auto expires_ns = rclcpp::Time(message.header.stamp).nanoseconds() + remaining;
-                result.sec = static_cast<std::int32_t>(expires_ns / 1'000'000'000);
-                result.nanosec = static_cast<std::uint32_t>(expires_ns % 1'000'000'000);
+                result.sec = static_cast<std::int32_t>(time_ns / 1'000'000'000);
+                result.nanosec = static_cast<std::uint32_t>(time_ns % 1'000'000'000);
                 return result;
+            };
+            const auto expiration = [&message, &to_ros_time](std::int64_t remaining) {
+                return to_ros_time(rclcpp::Time(message.header.stamp).nanoseconds() + remaining);
             };
             if (state_.chassis_mode == RequestMode::request_active && state_.chassis_request) {
                 const auto &request = *state_.chassis_request;
@@ -232,10 +263,23 @@ namespace motion_control {
                 const auto remaining = remaining_ns(request.generated_at);
                 if (remaining > 0) {
                     message.gimbal_expires_at = expiration(remaining);
-                    for (std::size_t index = 0; index < request.positions_rad.size(); ++index) {
-                        if (!request.positions_rad[index]) continue;
-                        message.gimbal_valid_axes |= std::uint8_t{1} << index;
-                        message.gimbal_target_angle_rad[index] = *request.positions_rad[index];
+                    message.gimbal_reference_time = to_ros_time(request.stamp_ns);
+                    message.gimbal_reference_frame_id = "base_link";
+                    if (const auto *angle = std::get_if<RelativeAngleRequest>(&request.target)) {
+                        message.gimbal_kind = MotionRequest::GIMBAL_RELATIVE_ANGLE;
+                        message.gimbal_reference_frame_id = angle->reference_frame_id;
+                        message.yaw_valid = angle->yaw_delta_rad.has_value();
+                        message.pitch_valid = angle->pitch_delta_rad.has_value();
+                        if (angle->yaw_delta_rad) message.yaw_delta_rad = *angle->yaw_delta_rad;
+                        if (angle->pitch_delta_rad) message.pitch_delta_rad = *angle->pitch_delta_rad;
+                    } else {
+                        message.gimbal_kind = MotionRequest::GIMBAL_JOINT_POSITION;
+                        const auto &positions = std::get<JointPositionRequest>(request.target).positions_rad;
+                        for (std::size_t index = 0; index < positions.size(); ++index) {
+                            if (!positions[index]) continue;
+                            message.gimbal_joint_valid_axes |= std::uint8_t{1} << index;
+                            message.gimbal_joint_target_angle_rad[index] = *positions[index];
+                        }
                     }
                 }
             }
@@ -263,10 +307,11 @@ namespace motion_control {
             gimbal.hardware_id = "base_link";
             gimbal.level = DiagnosticStatus::WARN;
             gimbal.message = state_.gimbal_reason;
-            add(gimbal, "mode", state_.gimbal_mode == RequestMode::request_active ? "request_active" :
-                state_.gimbal_mode == RequestMode::waiting_feedback ? "waiting_feedback" : "idle");
+            add(gimbal, "mode", state_.gimbal_mode == RequestMode::request_active ? "request_active" : "idle");
             add(gimbal, "request_fresh", state_.gimbal_request ? "1" : "0");
-            add(gimbal, "calculable", state_.gimbal_calculable ? "1" : "0");
+            add(gimbal, "request_kind", !state_.gimbal_request ? "N/A" :
+                std::holds_alternative<RelativeAngleRequest>(state_.gimbal_request->target)
+                    ? "relative_angle" : "joint_position");
             add(gimbal, "output_available", "0");
             add(gimbal, "accepted_requests", std::to_string(accepted_gimbal_));
             add(gimbal, "rejected_requests", std::to_string(rejected_gimbal_));
@@ -302,7 +347,8 @@ namespace motion_control {
         std::uint64_t accepted_gimbal_ = 0, rejected_gimbal_ = 0;
         std::string chassis_rejection_, gimbal_rejection_;
         rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr chassis_subscription_;
-        rclcpp::Subscription<JointTrajectory>::SharedPtr gimbal_subscription_;
+        rclcpp::Subscription<JointTrajectory>::SharedPtr joint_target_subscription_;
+        rclcpp::Subscription<GimbalAngleRequest>::SharedPtr gimbal_angle_subscription_;
         rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_subscription_;
         rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_subscription_;
         rclcpp::Subscription<ConnectionState>::SharedPtr host_subscription_;

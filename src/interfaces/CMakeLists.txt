@@ -9,6 +9,7 @@ find_package(builtin_interfaces REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
     "msg/ConnectionState.msg"
+    "msg/GimbalAngleRequest.msg"
     "msg/MotionRequest.msg"
     "msg/ArmorPose.msg"
     "msg/ArmorPoseArray.msg"
