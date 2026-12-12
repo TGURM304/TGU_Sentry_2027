@@ -24,8 +24,13 @@ ros2 launch sentry_bringup camera_calibration.launch.py
 Foxglove 的 Image 面板选择 `/camera_calibration/image/compressed`，Raw Messages 面板选择 `/camera_calibration/status`，其中
 `camera_connected`、`camera_fps` 和 `data_stale` 表示相机连接、实际取流帧率和图像是否过期
 
-实时 PnP 画面选择 `/camera_calibration/pnp/image/compressed`，标定得到的 `calibration_width`、`calibration_height`、
-`camera_matrix` 和 `distortion_coefficients` 预先写入 `sentry.yaml` 的 `camera` 段，需与当前相机分辨率和镜头设置一致
+首次标定可在 `sentry.yaml` 的 `camera` 段将 `calibration_width` 和 `calibration_height` 设为 `0`，将
+`camera_matrix` 与 `distortion_coefficients` 设为 `[]`，也可同时省略这四项，标定节点仍可采图、计算和输出结果
+
+实时 PnP 画面选择 `/camera_calibration/pnp/image/compressed`，无内参时显示等待标定，标定完成后自动使用本次结果，无需重启节点
+已有内参时则从启动开始使用配置值，结果会在本次标定完成后更新，内参须与当前相机分辨率和镜头设置一致
+`/camera_calibration/status` 中的 `pnp_calibration_available` 和 `pnp_calibration_source` 显示内参是否可用及来源
+启动自瞄前须将终端输出的四项结果写回 `sentry.yaml` 的 `camera` 段
 
 PnP 画面显示圆点板中心在相机坐标系中的 X、Y、Z、直线距离和当前帧重投影 RMS，红、绿、蓝线分别表示圆点板局部 X、Y、Z 正方向，状态话题提供
 `pnp_valid` 和对应数值，未检测到完整圆点板时清除当帧位姿
@@ -62,7 +67,7 @@ ros2 service call /camera_calibration/calibrate std_srvs/srv/Trigger '{}'
 
 采集时保持实际使用的分辨率、焦距和对焦位置，改变标定板位置、距离和倾角，覆盖画面中心与边缘，避免模糊、反光和重复姿态
 
-终端以 ROS 参数 YAML 格式输出分辨率、内参、五个畸变系数，以及总体和每张图片的重投影 RMS，单位为像素，可将需要的参数复制到相机配置中
+终端以 `sentry.yaml` 的 `camera` 段格式输出分辨率、内参、五个畸变系数，以及总体和每张图片的重投影 RMS，单位为像素，可将需要的参数复制到相机配置中
 
 不启动相机也可从已有图片计算，启动后调用标定服务即可
 

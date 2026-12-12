@@ -91,6 +91,37 @@ class LaunchConfigTest(unittest.TestCase):
             ]
             self.assertEqual(names, ['host_comm', 'foxglove_bridge'])
 
+    def test_initial_calibration_without_intrinsics(self):
+        config = copy.deepcopy(self.config)
+        config['camera'].update(
+            calibration_width=0, calibration_height=0,
+            camera_matrix=[], distortion_coefficients=[],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            config_file = Path(directory) / 'sentry.yaml'
+            config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
+            loaded = load_config(config_file)
+            calibration = node_parameters(loaded, 'camera_calibration')
+            for key in ('calibration_width', 'calibration_height',
+                        'camera_matrix', 'distortion_coefficients'):
+                self.assertNotIn(key, calibration)
+            self.assertEqual(len(create_nodes(loaded, ('camera_calibration_node',))), 1)
+            with self.assertRaisesRegex(ValueError, '内参'):
+                create_nodes(loaded, ('auto_aim_node',))
+
+            del config['camera']['calibration_width']
+            del config['camera']['calibration_height']
+            del config['camera']['camera_matrix']
+            del config['camera']['distortion_coefficients']
+            config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
+            self.assertEqual(len(create_nodes(load_config(config_file),
+                                              ('camera_calibration_node',))), 1)
+
+            config['camera']['camera_matrix'] = [1.0] * 9
+            config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '内参'):
+                load_config(config_file)
+
     def test_switches_and_validation(self):
         config = copy.deepcopy(self.config)
         config['common']['nodes']['auto_aim_node'] = False

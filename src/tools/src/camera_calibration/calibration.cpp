@@ -180,11 +180,11 @@ namespace tools {
                 << board.row_spacing_mm << " mm\n"
                 << "# 有效图片 " << samples.image_points.size() << "，总体重投影 RMS " << result.rms
                 << " px\n"
-                << "/**:\n  ros__parameters:\n"
-                << "    calibration_width: " << samples.image_size.width << '\n'
-                << "    calibration_height: " << samples.image_size.height << '\n';
+                << "camera:\n"
+                << "  calibration_width: " << samples.image_size.width << '\n'
+                << "  calibration_height: " << samples.image_size.height << '\n';
         auto write_array = [&yaml](const char *name, const cv::Mat &values) {
-            yaml << "    " << name << ": [";
+            yaml << "  " << name << ": [";
             for (std::size_t index = 0; index < values.total(); ++index)
                 yaml << (index == 0 ? "" : ", ") << values.ptr<double>()[index];
             yaml << "]\n";

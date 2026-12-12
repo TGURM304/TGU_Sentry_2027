@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -98,13 +99,17 @@ namespace tools {
                 return std::all_of(values.begin(), values.end(),
                                    [](double value) { return std::isfinite(value); });
             };
-            if (calibration_width_ <= 0 || calibration_height_ <= 0 || matrix.size() != 9 ||
-                distortion.size() != 5 || !finite(matrix) || !finite(distortion) ||
-                matrix[0] <= 0 || matrix[4] <= 0 || matrix[8] != 1.0)
-                throw std::invalid_argument(
-                    "请在标定配置中填写有效的相机分辨率、内参和五个畸变系数");
-            std::copy(matrix.begin(), matrix.end(), camera_matrix_.val);
-            std::copy(distortion.begin(), distortion.end(), distortion_.val);
+            const bool no_calibration = calibration_width_ == 0 && calibration_height_ == 0 &&
+                                        matrix.empty() && distortion.empty();
+            if (!no_calibration) {
+                if (calibration_width_ <= 0 || calibration_height_ <= 0 || matrix.size() != 9 ||
+                    distortion.size() != 5 || !finite(matrix) || !finite(distortion) ||
+                    matrix[0] <= 0 || matrix[4] <= 0 || matrix[8] != 1.0)
+                    throw std::invalid_argument("标定内参必须全部留空或填写有效数据");
+                std::copy(matrix.begin(), matrix.end(), camera_matrix_.val);
+                std::copy(distortion.begin(), distortion.end(), distortion_.val);
+                pnp_calibration_available_ = true;
+            }
             coverage_target_ = declare_parameter("coverage_views_per_bin", 2, descriptor);
             const double preview_ns = 1e9 / preview_fps;
             if (camera_frame_id_.empty() || directory.empty() || read_ms <= 0 ||
@@ -166,9 +171,10 @@ namespace tools {
                         // 后台任务使用独立快照，后续采图不会改变本次计算的数据
                         calibration_future_ =
                                 std::async(std::launch::async, [samples = samples_, board = board_] {
-                                    const auto result = calibrate(samples, board);
-                                    return std::make_pair(result.rms,
-                                                          format_calibration(board, samples, result));
+                                    auto result = calibrate(samples, board);
+                                    auto formatted = format_calibration(board, samples, result);
+                                    return std::make_tuple(std::move(result), samples.image_size,
+                                                           std::move(formatted));
                                 });
                         calibration_rms_.reset();
                         calibration_error_.clear();
@@ -275,6 +281,8 @@ namespace tools {
             std::string message;
             if (source_size.empty()) {
                 message = "Waiting for fresh camera images";
+            } else if (!pnp_calibration_available_) {
+                message = "Calibrate camera to enable PnP";
             } else if (source_size.width != calibration_width_ ||
                        source_size.height != calibration_height_) {
                 pnp_error_ = "相机分辨率与标定内参不一致";
@@ -429,10 +437,18 @@ namespace tools {
                 calibration_future_.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
                 return;
             try {
-                const auto [rms, yaml] = calibration_future_.get();
-                calibration_rms_ = rms;
-                last_action_ =
-                        "标定完成，RMS " + std::to_string(rms) + " px，详细结果已输出到运行终端";
+                const auto [result, image_size, yaml] = calibration_future_.get();
+                calibration_rms_ = result.rms;
+                std::copy_n(result.camera_matrix.ptr<double>(), 9, camera_matrix_.val);
+                std::copy_n(result.distortion.ptr<double>(), 5, distortion_.val);
+                calibration_width_ = image_size.width;
+                calibration_height_ = image_size.height;
+                pnp_valid_ = false;
+                pnp_frame_at_ = {};
+                pnp_calibration_available_ = true;
+                pnp_from_current_calibration_ = true;
+                last_action_ = "标定完成，RMS " + std::to_string(result.rms) +
+                               " px，已启用实时 PnP，详细结果已输出到运行终端";
                 std::cout << "\n标定结果\n" << yaml << std::flush;
             } catch (const std::exception &error) {
                 calibration_error_ = error.what();
@@ -498,6 +514,11 @@ namespace tools {
             add_diagnostic(status, "minimum_views", std::to_string(board_.minimum_views));
             add_diagnostic(status, "data_missing", no_data ? "1" : "0");
             add_diagnostic(status, "data_stale", stale ? "1" : "0");
+            add_diagnostic(status, "pnp_calibration_available",
+                           pnp_calibration_available_ ? "1" : "0");
+            add_diagnostic(status, "pnp_calibration_source",
+                           !pnp_calibration_available_ ? "N/A" :
+                           pnp_from_current_calibration_ ? "current_calibration" : "config");
             add_diagnostic(status, "pnp_valid", pnp_valid_ ? "1" : "0");
             add_diagnostic(status, "pnp_error", pnp_error_);
             if (pnp_valid_) {
@@ -531,11 +552,12 @@ namespace tools {
         cv::Vec3d pnp_center_m_;
         double pnp_rms_px_ = 0;
         bool pnp_valid_ = false;
+        bool pnp_calibration_available_ = false, pnp_from_current_calibration_ = false;
         Clock::time_point pnp_frame_at_{};
         std::string pnp_error_;
         CalibrationSamples samples_;
         CalibrationCoverage coverage_;
-        std::future<std::pair<double, std::string>> calibration_future_;
+        std::future<std::tuple<CalibrationResult, cv::Size, std::string>> calibration_future_;
         std::optional<double> calibration_rms_;
         std::string calibration_error_;
         int coverage_target_ = 2;

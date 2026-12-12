@@ -13,7 +13,7 @@ common:
     robot_model_preview: false
     foxglove_bridge: true
 
-# 共享相机硬件设置和当前镜头的标定数据
+# 共享相机硬件设置和当前镜头的标定数据，首次标定可将分辨率设为 0、两个数组设为 []
 camera:
   serial_number: ""
   calibration_width: 1440

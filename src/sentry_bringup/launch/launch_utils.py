@@ -1,5 +1,6 @@
 """统一加载整车配置并构造各入口使用的节点"""
 
+import math
 from pathlib import Path
 
 import yaml
@@ -67,16 +68,21 @@ def load_config(path):
     _require(config, 'common', 'camera_frame_id', str)
     _require(config, 'common', 'imu_frame_id', str)
 
-    for name, kind in (
-        ('serial_number', str),
-        ('calibration_width', int), ('calibration_height', int),
-        ('camera_matrix', list), ('distortion_coefficients', list),
-    ):
-        _require(config, 'camera', name, kind)
-    for name, size in (('camera_matrix', 9), ('distortion_coefficients', 5)):
-        values = config['camera'][name]
-        if len(values) != size or any(type(value) is not float for value in values):
-            raise ValueError(f'camera.{name} 必须包含 {size} 个浮点数')
+    _require(config, 'camera', 'serial_number', str)
+    calibration = config['camera']
+    width = calibration.get('calibration_width', 0)
+    height = calibration.get('calibration_height', 0)
+    matrix = calibration.get('camera_matrix', [])
+    distortion = calibration.get('distortion_coefficients', [])
+    if (type(width) is not int or type(height) is not int or
+            type(matrix) is not list or type(distortion) is not list):
+        raise ValueError('camera 内参类型错误')
+    if width != 0 or height != 0 or matrix or distortion:
+        if (width <= 0 or height <= 0 or len(matrix) != 9 or len(distortion) != 5 or
+                any(type(value) is not float for value in matrix + distortion) or
+                not all(math.isfinite(value) for value in matrix + distortion) or
+                matrix[0] <= 0 or matrix[4] <= 0 or matrix[8] != 1.0):
+            raise ValueError('camera 内参必须全部留空或填写有效的分辨率、矩阵和五个畸变系数')
     _require(config, 'robot_state', 'publish_tf', bool)
     _require(config, 'detector', 'model_config', str)
     _require(config, 'detector', 'device', str)
@@ -98,6 +104,8 @@ def load_config(path):
         for key, value in config[section].items():
             if section == 'common' and key == 'nodes':
                 continue
+            if section == 'camera' and key in ('camera_matrix', 'distortion_coefficients') and not value:
+                continue
             _check_ros_value(section, key, value)
     return config
 
@@ -117,6 +125,10 @@ def node_parameters(config, section):
     parameters = {'use_sim_time': common['use_sim_time']}
     if section in ('auto_aim', 'camera_calibration'):
         parameters.update(config['camera'])
+        if not config['camera'].get('camera_matrix'):
+            for key in ('calibration_width', 'calibration_height',
+                        'camera_matrix', 'distortion_coefficients'):
+                parameters.pop(key, None)
         parameters['camera_frame_id'] = common['camera_frame_id']
     if section in ('host_comm', 'robot_state', 'auto_aim'):
         parameters['imu_frame_id'] = common['imu_frame_id']
@@ -139,6 +151,8 @@ def create_nodes(config, selected, start_camera=True):
     active = set(selected) & {name for name, value in enabled.items() if value}
     if 'auto_aim_node' in active and 'camera_calibration_node' in active:
         raise ValueError('自瞄和标定不能同时占用相机')
+    if 'auto_aim_node' in active and not config['camera'].get('camera_matrix'):
+        raise ValueError('启动自瞄前请先填写 camera 标定内参')
 
     actions = []
     for name, package, executable, section, node_name in (
