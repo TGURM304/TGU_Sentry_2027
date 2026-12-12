@@ -17,8 +17,8 @@ camera:
   serial_number: ""
   calibration_width: 1440
   calibration_height: 1080
-  camera_matrix: [1804.732870826014, 0.0, 699.2553888553208, 0.0, 1801.5524133344552, 565.5724890898845, 0.0, 0.0, 1.0]
-  distortion_coefficients: [-0.07872401754824426, 0.13600600141212216, -0.0003433336633584451, -0.00020620460656843034, -0.011610267305318868]
+  camera_matrix: [ 1804.732870826014, 0.0, 699.2553888553208, 0.0, 1801.5524133344552, 565.5724890898845, 0.0, 0.0, 1.0 ]
+  distortion_coefficients: [ -0.07872401754824426, 0.13600600141212216, -0.0003433336633584451, -0.00020620460656843034, -0.011610267305318868 ]
 
 host_comm:
   device: /dev/ttyACM0
@@ -33,9 +33,9 @@ robot_state:
   imu_topic: /host_comm/imu
   joint_states_topic: /host_comm/joint_states
   imu_target_frame_id: imu_link
-  imu_rotation_matrix: [1.0, 0.0, 0.0,
-                        0.0, 1.0, 0.0,
-                        0.0, 0.0, 1.0]
+  imu_rotation_matrix: [ 1.0, 0.0, 0.0,
+                         0.0, 1.0, 0.0,
+                         0.0, 0.0, 1.0 ]
   history_capacity: 256
   history_retention_ms: 5000
   imu_timeout_ms: 500
@@ -50,8 +50,8 @@ robot_state_publisher:
 # 草稿关节角仅在预览模式发布，不替代真实关节反馈
 robot_model_preview:
   header: auto
-  name: [chassis_joint, small_yaw_joint, pitch_joint]
-  position: [0.0, 0.0, 0.0]
+  name: [ chassis_joint, small_yaw_joint, pitch_joint ]
+  position: [ 0.0, 0.0, 0.0 ]
 
 auto_aim:
   read_timeout_ms: 100
@@ -70,18 +70,18 @@ auto_aim:
   pitch_frame_id: pitch
   muzzle_frame_id: muzzle
   imu_reference_frame_id: imu_reference
-  rotation_pitch_camera: [1.0, 0.0, 0.0,
-                          0.0, 1.0, 0.0,
-                          0.0, 0.0, 1.0]
-  position_pitch_camera_m: [0.12, 0.0, 0.025]
-  rotation_pitch_imu: [1.0, 0.0, 0.0,
-                       0.0, 1.0, 0.0,
-                       0.0, 0.0, 1.0]
-  position_pitch_imu_m: [0.0, 0.0, 0.0]
-  rotation_pitch_muzzle: [1.0, 0.0, 0.0,
-                          0.0, 1.0, 0.0,
-                          0.0, 0.0, 1.0]
-  position_pitch_muzzle_m: [0.17, 0.0, 0.005]
+  rotation_pitch_camera: [ 1.0, 0.0, 0.0,
+                           0.0, 1.0, 0.0,
+                           0.0, 0.0, 1.0 ]
+  position_pitch_camera_m: [ 0.12, 0.0, 0.025 ]
+  rotation_pitch_imu: [ 1.0, 0.0, 0.0,
+                        0.0, 1.0, 0.0,
+                        0.0, 0.0, 1.0 ]
+  position_pitch_imu_m: [ 0.0, 0.0, 0.0 ]
+  rotation_pitch_muzzle: [ 1.0, 0.0, 0.0,
+                           0.0, 1.0, 0.0,
+                           0.0, 0.0, 1.0 ]
+  position_pitch_muzzle_m: [ 0.17, 0.0, 0.005 ]
   projectile_speed_mps: 23.0
   gravity_mps2: 9.81
   air_resistance_coefficient_per_m: 0.003

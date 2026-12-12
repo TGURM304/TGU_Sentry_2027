@@ -76,9 +76,9 @@ namespace robot_state {
             history_capacity_ = static_cast<std::size_t>(capacity);
             imu_timeout_ = Milliseconds{timeout_ms};
             joint_timeout_ = Milliseconds{joint_timeout_ms};
-            history_ = std::make_unique<StateBuffer<LocalState>>(history_capacity_,
+            history_ = std::make_unique<StateBuffer<LocalState> >(history_capacity_,
                                                                   Milliseconds{retention_ms});
-            joint_history_ = std::make_unique<StateBuffer<JointState>>(history_capacity_,
+            joint_history_ = std::make_unique<StateBuffer<JointState> >(history_capacity_,
                                                                         Milliseconds{retention_ms});
 
             const auto qos = rclcpp::SensorDataQoS().keep_last(1);
@@ -352,8 +352,8 @@ namespace robot_state {
 
         std::string imu_frame_id_, imu_target_frame_id_, last_invalid_reason_;
         std::unique_ptr<ImuTransform> imu_transform_;
-        std::unique_ptr<StateBuffer<LocalState>> history_;
-        std::unique_ptr<StateBuffer<JointState>> joint_history_;
+        std::unique_ptr<StateBuffer<LocalState> > history_;
+        std::unique_ptr<StateBuffer<JointState> > joint_history_;
         std::size_t history_capacity_{};
         Milliseconds imu_timeout_{500}, joint_timeout_{500};
         SteadyClock::time_point last_valid_at_{}, last_invalid_at_{};

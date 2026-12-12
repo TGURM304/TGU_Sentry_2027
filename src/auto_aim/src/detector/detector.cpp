@@ -30,7 +30,7 @@ namespace auto_aim {
             config.output.channels_first = layout == "channels_first";
             config.output.keypoint_offset = output["keypoint_offset"].as<int>(0);
             config.output.keypoint_order =
-                    output["keypoint_order"].as<std::array<int, 4>>(config.output.keypoint_order);
+                    output["keypoint_order"].as<std::array<int, 4> >(config.output.keypoint_order);
             config.output.class_offset = output["class_offset"].as<int>(config.output.class_offset);
             config.output.color_offset = output["color_offset"].as<int>(config.output.color_offset);
             config.output.score_offset = output["score_offset"].as<int>(config.output.score_offset);
@@ -39,7 +39,7 @@ namespace auto_aim {
         }
         config.confidence_threshold = yaml["confidence_threshold"].as<float>(0.8F);
         config.nms_threshold = yaml["nms_threshold"].as<float>(0.3F);
-        config.colors = model["colors"].as<std::vector<std::string>>(std::vector<std::string>{});
+        config.colors = model["colors"].as<std::vector<std::string> >(std::vector<std::string>{});
         for (const auto &item: model["classes"]) {
             ArmorClass entry;
             entry.label = item["label"].as<std::string>();

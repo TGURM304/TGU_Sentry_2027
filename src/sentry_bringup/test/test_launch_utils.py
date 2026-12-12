@@ -60,7 +60,7 @@ class LaunchConfigTest(unittest.TestCase):
                 from launch import LaunchContext
                 context = LaunchContext()
                 config_name = ('camera_calibration.yaml' if filename ==
-                               'camera_calibration.launch.py' else 'sentry.yaml')
+                                                            'camera_calibration.launch.py' else 'sentry.yaml')
                 context.launch_configurations['config_file'] = str(ROOT / 'config' / config_name)
                 if filename == 'camera_calibration.launch.py':
                     context.launch_configurations['start_camera'] = 'false'

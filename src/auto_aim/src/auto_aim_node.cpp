@@ -96,11 +96,11 @@ namespace auto_aim {
             auto config = load_detector_config(config_path);
             config.device = declare_parameter("detector_device", config.device, descriptor);
             config.confidence_threshold = static_cast<float>(declare_parameter(
-                    "detector_confidence_threshold",
-                    static_cast<double>(config.confidence_threshold), descriptor));
+                "detector_confidence_threshold",
+                static_cast<double>(config.confidence_threshold), descriptor));
             config.nms_threshold = static_cast<float>(declare_parameter(
-                    "detector_nms_threshold", static_cast<double>(config.nms_threshold),
-                    descriptor));
+                "detector_nms_threshold", static_cast<double>(config.nms_threshold),
+                descriptor));
             detector_ = make_detector(config);
             device_ = config.device;
             PoseSolverConfig pose_config;
@@ -164,7 +164,7 @@ namespace auto_aim {
             };
             pitch_frame_id_ = declare_parameter("pitch_frame_id", std::string("pitch"), descriptor);
             muzzle_frame_id_ =
-                declare_parameter("muzzle_frame_id", std::string("muzzle"), descriptor);
+                    declare_parameter("muzzle_frame_id", std::string("muzzle"), descriptor);
             imu_reference_frame_id_ = declare_parameter(
                 "imu_reference_frame_id", std::string("imu_reference"), descriptor);
             if (pitch_frame_id_.empty() || muzzle_frame_id_.empty() ||
@@ -178,10 +178,10 @@ namespace auto_aim {
             aim_config.rotation_pitch_muzzle = rotation_parameter("rotation_pitch_muzzle");
             aim_config.position_pitch_muzzle_m = position_parameter("position_pitch_muzzle_m");
             aim_config.projectile_speed_mps =
-                declare_parameter("projectile_speed_mps", 0.0, descriptor);
+                    declare_parameter("projectile_speed_mps", 0.0, descriptor);
             aim_config.gravity_mps2 = declare_parameter("gravity_mps2", 9.81, descriptor);
             aim_config.air_resistance_coefficient_per_m =
-                declare_parameter("air_resistance_coefficient_per_m", 0.003, descriptor);
+                    declare_parameter("air_resistance_coefficient_per_m", 0.003, descriptor);
             aim_solver_ = std::make_unique<AimSolver>(aim_config);
             projectile_speed_mps_ = aim_config.projectile_speed_mps;
             const int timeout_ms = declare_parameter("frame_timeout_ms", 1000, descriptor);
@@ -540,24 +540,25 @@ namespace auto_aim {
                                 selected->filtered_position_camera_m,
                                 tracking_available
                                     ? std::optional<cv::Matx33d>{
-                                          tracker_transform.rotation_reference_imu}
+                                        tracker_transform.rotation_reference_imu
+                                    }
                                     : std::nullopt);
                             if (solution) {
                                 aim_message.valid = true;
                                 aim_message.track_id = selected->track_id;
                                 aim_message.observation_yaw_rad =
-                                    solution->observation_yaw_pitch_rad[0];
+                                        solution->observation_yaw_pitch_rad[0];
                                 aim_message.observation_pitch_rad =
-                                    solution->observation_yaw_pitch_rad[1];
+                                        solution->observation_yaw_pitch_rad[1];
                                 aim_message.position_pitch.x = solution->position_pitch_m[0];
                                 aim_message.position_pitch.y = solution->position_pitch_m[1];
                                 aim_message.position_pitch.z = solution->position_pitch_m[2];
                                 if (solution->ballistic_yaw_pitch_reference_rad) {
                                     aim_message.ballistic_valid = true;
                                     aim_message.ballistic_yaw_rad =
-                                        (*solution->ballistic_yaw_pitch_reference_rad)[0];
+                                            (*solution->ballistic_yaw_pitch_reference_rad)[0];
                                     aim_message.ballistic_pitch_rad =
-                                        (*solution->ballistic_yaw_pitch_reference_rad)[1];
+                                            (*solution->ballistic_yaw_pitch_reference_rad)[1];
                                     aim_message.flight_time_s = *solution->flight_time_s;
                                 }
                             }

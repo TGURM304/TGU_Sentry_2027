@@ -172,29 +172,42 @@ typedef struct _MV_GENTL_VIR_DEVICE_INFO_ {
 ///< \~chinese 设备传输层协议类型       \~english Device Transport Layer Protocol Type
 #define MV_UNKNOW_DEVICE                0x00000000                  ///< \~chinese 未知设备类型，保留意义       \~english Unknown Device Type, Reserved
 
+
 #define MV_GIGE_DEVICE                  0x00000001                  ///< \~chinese GigE Vision设备              \~english GigE Version Device
+
 
 #define MV_1394_DEVICE                  0x00000002                  ///< \~chinese 1394-a/b 设备                \~english 1394-a/b Device
 
+
 #define MV_USB_DEVICE                   0x00000004                  ///< \~chinese USB3 Vision设备                    \~english USB3 Version Device
+
 
 #define MV_CAMERALINK_DEVICE            0x00000008                  ///< \~chinese 串口设备（包含Camera Link设备和串口光源控制器）          \~english CameraLink Device
 
+
 #define MV_VIR_GIGE_DEVICE              0x00000010                  ///< \~chinese 虚拟GigE Vision设备，包含虚拟GigE Vision采集卡下的设备                 \~english Virtual GigE Device, including GenTL virtual devices.
+
 
 #define MV_VIR_USB_DEVICE               0x00000020                  ///< \~chinese 虚拟USB3 Vision设备，不支持虚拟采集卡下的设备             \~english Virtual USB Device that does not support GenTL virtual devices.
 
+
 #define MV_GENTL_GIGE_DEVICE            0x00000040                  ///< \~chinese 自研网卡下GigE Vision设备，某些卡不支持此协议，如GE1104    \~english GenTL GigE Device
+
 
 #define MV_GENTL_CAMERALINK_DEVICE      0x00000080                  ///< \~chinese CameraLink相机设备          \~english GenTL CameraLink Camera Device
 
+
 #define MV_GENTL_CXP_DEVICE             0x00000100                  ///< \~chinese CoaXPress设备              \~english GenTL CoaXPress Device
+
 
 #define MV_GENTL_XOF_DEVICE             0x00000200                  ///< \~chinese XoF设备                    \~english GenTL XoF Device
 
+
 #define MV_GENTL_VIR_DEVICE             0x00000800                  ///< \~chinese 虚拟采集卡下的设备，不支持虚拟GigE Vision采集卡下的设备。        \~english GenTL Virtual Device that does not support GenTL virtual GigE devices.
 
+
 #define MV_GENTL_XOC_DEVICE             0x00001000                  ///< \~chinese XoC设备                    \~english GenTL XoC Device
+
 
 
 /// \~chinese 设备信息                  \~english Device info
@@ -247,15 +260,21 @@ typedef struct _MV_CC_DEVICE_INFO_LIST_ {
 ///< \~chinese 采集卡类型         \~english Interface type
 #define MV_GIGE_INTERFACE                    0x00000001          ///< \~chinese GigE Vision采集卡        \~english GigE Vision interface
 
+
 #define MV_CAMERALINK_INTERFACE              0x00000004          ///< \~chinese Camera Link采集卡        \~english Camera Link interface
+
 
 #define MV_CXP_INTERFACE                     0x00000008          ///< \~chinese CoaXPress采集卡          \~english CoaXPress interface
 
+
 #define MV_XOF_INTERFACE                     0x00000010          ///< \~chinese XoFLink采集卡            \~english XoFLink interface
+
 
 #define MV_VIR_INTERFACE                     0x00000020          ///< \~chinese 虚拟采集卡               \~english Virtual interface
 
+
 #define MV_LC_INTERFACE                      0x00000040          ///< \~chinese  光源控制卡               \~english Light Controller interface
+
 
 #define MV_XOC_INTERFACE                     0x00000080          ///< \~chinese XoCLink采集卡            \~english XoCLink interface
 
@@ -342,17 +361,24 @@ typedef struct _MV_GENTL_DEV_INFO_LIST_ {
 /// \~chinese 设备的访问模式            \~english Device Access Mode
 #define MV_ACCESS_Exclusive                     1                   /// \~chinese 独占权限，其他APP只允许读CCP寄存器                    \~english Exclusive authority, other APP is only allowed to read the CCP register
 
+
 #define MV_ACCESS_ExclusiveWithSwitch           2                   /// \~chinese 可以从5模式下抢占权限，然后以独占权限打开             \~english You can seize the authority from the 5 mode, and then open with exclusive authority
+
 
 #define MV_ACCESS_Control                       3                   /// \~chinese 控制权限，其他APP允许读所有寄存器                     \~english Control authority, allows other APP reading all registers
 
+
 #define MV_ACCESS_ControlWithSwitch             4                   /// \~chinese 可以从5的模式下抢占权限，然后以控制权限打开           \~english You can seize the authority from the 5 mode, and then open with control authority
+
 
 #define MV_ACCESS_ControlSwitchEnable           5                   /// \~chinese 以可被抢占的控制权限打开                              \~english Open with seized control authority
 
+
 #define MV_ACCESS_ControlSwitchEnableWithKey    6                   /// \~chinese 可以从5的模式下抢占权限，然后以可被抢占的控制权限打开 \~english You can seize the authority from the 5 mode, and then open with seized control authority
 
+
 #define MV_ACCESS_Monitor                       7                   /// \~chinese 读模式打开设备，适用于控制权限下                      \~english Open with read mode and is available under control authority
+
 
 
 /// \~chinese Chunk内容                 \~english The content of ChunkData
@@ -569,7 +595,9 @@ typedef struct _MV_NETTRANS_INFO_ {
 /// \~chinese 信息类型                  \~english Information Type
 #define MV_MATCH_TYPE_NET_DETECT        0x00000001                  ///< \~chinese 网络流量和丢包信息               \~english Network traffic and packet loss information
 
+
 #define MV_MATCH_TYPE_USB_DETECT        0x00000002                  ///< \~chinese host接收到来自USB3 Vision设备的字节总数  \~english The total number of bytes host received from USB3 Vision device
+
 
 
 /// \~chinese 全匹配的一种信息结构体    \~english A fully matched information structure
@@ -1013,41 +1041,57 @@ typedef enum _MV_CAM_TRIGGER_SOURCE_ {
 /// \~chinese GigEVision IP配置         \~english GigEVision IP Configuration
 #define MV_IP_CFG_STATIC                0x05000000                  ///< \~chinese 静态                         \~english Static
 
+
 #define MV_IP_CFG_DHCP                  0x06000000                  ///< \~chinese DHCP                         \~english DHCP
 
+
 #define MV_IP_CFG_LLA                   0x04000000                  ///< \~chinese LLA                          \~english LLA
+
 
 
 /// \~chinese GigEVision网络传输模式    \~english GigEVision Net Transfer Mode
 #define MV_NET_TRANS_DRIVER             0x00000001                  ///< \~chinese 驱动                         \~english Driver
 
+
 #define MV_NET_TRANS_SOCKET             0x00000002                  ///< \~chinese Socket                       \~english Socket
+
 
 
 /// \~chinese CameraLink波特率          \~english CameraLink Baud Rates (CLUINT32)
 #define MV_CAML_BAUDRATE_9600           0x00000001                  ///< \~chinese 9600                         \~english 9600
 
+
 #define MV_CAML_BAUDRATE_19200          0x00000002                  ///< \~chinese 19200                        \~english 19200
+
 
 #define MV_CAML_BAUDRATE_38400          0x00000004                  ///< \~chinese 38400                        \~english 38400
 
+
 #define MV_CAML_BAUDRATE_57600          0x00000008                  ///< \~chinese 57600                        \~english 57600
+
 
 #define MV_CAML_BAUDRATE_115200         0x00000010                  ///< \~chinese 115200                       \~english 115200
 
+
 #define MV_CAML_BAUDRATE_230400         0x00000020                  ///< \~chinese 230400                       \~english 230400
+
 
 #define MV_CAML_BAUDRATE_460800         0x00000040                  ///< \~chinese 460800                       \~english 460800
 
+
 #define MV_CAML_BAUDRATE_921600         0x00000080                  ///< \~chinese 921600                       \~english 921600
 
+
 #define MV_CAML_BAUDRATE_AUTOMAX        0x40000000                  ///< \~chinese 最大值                       \~english Auto Max
+
 
 
 /// \~chinese 异常消息类型              \~english Exception message type
 #define MV_EXCEPTION_DEV_DISCONNECT     0x00008001                  ///< \~chinese 设备断开连接                 \~english The device is disconnected
 
+
 #define MV_EXCEPTION_VERSION_CHECK      0x00008002                  ///< \~chinese SDK与驱动版本不匹配          \~english SDK does not match the driver version
+
 
 
 /// \~chinese 流异常类型

@@ -21,7 +21,7 @@ namespace tools {
 
     struct CalibrationSamples {
         cv::Size image_size;
-        std::vector<std::vector<cv::Point2f>> image_points;
+        std::vector<std::vector<cv::Point2f> > image_points;
         std::vector<std::filesystem::path> paths;
     };
 

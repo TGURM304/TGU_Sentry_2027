@@ -173,7 +173,7 @@ namespace {
 
     TEST_F(DetectorTest, RejectsDegenerateAndNonconvexCorners) {
         config.output.keypoint_order = {0, 1, 2, 3};
-        const std::array<std::array<float, 8>, 6> invalid_corners{
+        const std::array<std::array < float, 8>, 6 > invalid_corners{
                                                      {
                                                          {10, 10, 20, 20, 30, 30, 40, 40},
                                                          {10, 10, 30, 10, 30, 10, 10, 30},
@@ -197,7 +197,7 @@ namespace {
 
     TEST_F(DetectorTest, PreservesValidCornerOrderAcrossRotationAndPerspective) {
         config.output.keypoint_order = {0, 1, 2, 3};
-        const std::array<std::array<float, 8>, 4> valid_corners{
+        const std::array<std::array < float, 8>, 4 > valid_corners{
                                                      {
                                                          {-5, 10, 35, 15, 25, 40, 0, 30},
                                                          {20, 5, 35, 20, 20, 35, 5, 20},

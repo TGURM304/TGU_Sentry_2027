@@ -12,7 +12,6 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
-
 SECTIONS = (
     'common', 'camera', 'host_comm', 'robot_state', 'robot_state_publisher',
     'robot_model_preview', 'auto_aim', 'detector', 'motion_control',
@@ -38,8 +37,8 @@ def _check_ros_value(group, key, value):
     if isinstance(value, (bool, int, float, str)):
         return
     if isinstance(value, list) and value and all(
-        type(item) is type(value[0]) and isinstance(item, (bool, int, float, str))
-        for item in value
+            type(item) is type(value[0]) and isinstance(item, (bool, int, float, str))
+            for item in value
     ):
         return
     raise ValueError(f'{group}.{key} 必须是 ROS 参数支持的单值或同类型非空数组')
@@ -105,7 +104,7 @@ def load_config(path, calibration=False):
         for name in ('name', 'position'):
             _require(config, 'robot_model_preview', name, list)
         if len(config['robot_model_preview']['name']) != len(
-            config['robot_model_preview']['position']
+                config['robot_model_preview']['position']
         ):
             raise ValueError('模型预览的关节名称与角度数量必须相同')
 
@@ -165,8 +164,8 @@ def create_nodes(config, selected, start_camera=True):
 
     actions = []
     for name, package, executable, section, node_name in (
-        ('host_comm_node', 'host_comm', 'host_comm_node', 'host_comm', 'host_comm'),
-        ('robot_state_node', 'robot_state', 'robot_state_node', 'robot_state', 'robot_state'),
+            ('host_comm_node', 'host_comm', 'host_comm_node', 'host_comm', 'host_comm'),
+            ('robot_state_node', 'robot_state', 'robot_state_node', 'robot_state', 'robot_state'),
     ):
         if name in active:
             actions.append(Node(
@@ -185,7 +184,7 @@ def create_nodes(config, selected, start_camera=True):
             name='robot_state_publisher', output='screen',
             parameters=[parameters],
             remappings=[('joint_states', '/robot_model_preview/joint_states'
-                         if preview else '/joint_states')],
+            if preview else '/joint_states')],
         ))
         if preview:
             message = yaml.safe_dump(config['robot_model_preview'], default_flow_style=True)
@@ -199,11 +198,11 @@ def create_nodes(config, selected, start_camera=True):
             ))
 
     for name, package, executable, section, node_name in (
-        ('motion_control_node', 'motion_control', 'motion_control_node',
-         'motion_control', 'motion_control'),
-        ('auto_aim_node', 'auto_aim', 'auto_aim_node', 'auto_aim', 'auto_aim'),
-        ('camera_calibration_node', 'tools', 'camera_calibration_node',
-         'camera_calibration', 'camera_calibration'),
+            ('motion_control_node', 'motion_control', 'motion_control_node',
+             'motion_control', 'motion_control'),
+            ('auto_aim_node', 'auto_aim', 'auto_aim_node', 'auto_aim', 'auto_aim'),
+            ('camera_calibration_node', 'tools', 'camera_calibration_node',
+             'camera_calibration', 'camera_calibration'),
     ):
         if name not in active:
             continue
@@ -240,7 +239,7 @@ def launch_description(selected, calibration=False):
     arguments = [
         DeclareLaunchArgument(
             'config_file', default_value=str(bringup_share() / 'config' /
-                                              ('camera_calibration.yaml' if calibration else 'sentry.yaml')),
+                                             ('camera_calibration.yaml' if calibration else 'sentry.yaml')),
         ),
     ]
     if calibration:

@@ -13,7 +13,7 @@ namespace motion_control {
     }
 
     void MotionControl::update_host(bool connected, std::uint64_t session, TimePoint sampled_at) {
-        if (host_at_ && sampled_at < *host_at_) return;
+        if (host_at_ &&sampled_at<*host_at_) return;
         const auto next_session =
                 !connected || session == 0 ? std::nullopt : std::optional<std::uint64_t>{session};
         if (session_ != next_session) {

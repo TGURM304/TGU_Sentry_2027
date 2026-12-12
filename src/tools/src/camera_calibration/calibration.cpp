@@ -56,7 +56,7 @@ namespace tools {
                                      detector))
                 continue;
             // 检测成功仍可能返回重复圆心，不能将其作为完整网格用于标定
-            std::set<std::pair<float, float>> centers;
+            std::set<std::pair<float, float> > centers;
             for (const auto &point: image_points) centers.emplace(point.x, point.y);
             if (centers.size() == image_points.size() &&
                 centers.size() == static_cast<std::size_t>(board.columns * board.rows))
@@ -148,7 +148,7 @@ namespace tools {
             throw std::runtime_error("至少需要 " + std::to_string(board.minimum_views) +
                                      " 张有效标定图片");
         const auto points = object_points(board);
-        const std::vector<std::vector<cv::Point3f>> views(samples.image_points.size(), points);
+        const std::vector<std::vector<cv::Point3f> > views(samples.image_points.size(), points);
         CalibrationResult result;
         std::vector<cv::Mat> rotations, translations;
         // 使用五参数 plumb_bob 模型，QR 分解减少多图片标定的求解耗时

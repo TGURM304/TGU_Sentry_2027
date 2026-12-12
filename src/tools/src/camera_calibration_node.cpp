@@ -517,8 +517,11 @@ namespace tools {
             add_diagnostic(status, "pnp_calibration_available",
                            pnp_calibration_available_ ? "1" : "0");
             add_diagnostic(status, "pnp_calibration_source",
-                           !pnp_calibration_available_ ? "N/A" :
-                           pnp_from_current_calibration_ ? "current_calibration" : "config");
+                           !pnp_calibration_available_
+                               ? "N/A"
+                               : pnp_from_current_calibration_
+                                     ? "current_calibration"
+                                     : "config");
             add_diagnostic(status, "pnp_valid", pnp_valid_ ? "1" : "0");
             add_diagnostic(status, "pnp_error", pnp_error_);
             if (pnp_valid_) {
@@ -557,7 +560,7 @@ namespace tools {
         std::string pnp_error_;
         CalibrationSamples samples_;
         CalibrationCoverage coverage_;
-        std::future<std::tuple<CalibrationResult, cv::Size, std::string>> calibration_future_;
+        std::future<std::tuple<CalibrationResult, cv::Size, std::string> > calibration_future_;
         std::optional<double> calibration_rms_;
         std::string calibration_error_;
         int coverage_target_ = 2;

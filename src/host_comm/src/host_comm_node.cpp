@@ -356,7 +356,7 @@ namespace host_comm {
 
         Receiver receiver_;
         Serial serial_{receiver_};
-        std::vector<std::function<void()>> receivers_;
+        std::vector<std::function<void()> > receivers_;
         rclcpp::Publisher<ImuMessage>::SharedPtr imu_publisher_;
         rclcpp::Publisher<JointMessage>::SharedPtr joint_publisher_;
         rclcpp::Publisher<DiagnosticArray>::SharedPtr status_publisher_;

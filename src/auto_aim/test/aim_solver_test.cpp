@@ -39,7 +39,7 @@ namespace auto_aim {
         EXPECT_NEAR(pitch, std::asin(9.81 * 10 / 400.0) / 2.0, 0.002);
         EXPECT_NEAR(20 * std::cos(pitch) * flight_time, 10, 0.005);
         EXPECT_NEAR(20 * std::sin(pitch) * flight_time -
-                        0.5 * 9.81 * flight_time * flight_time, 0, 0.02);
+                    0.5 * 9.81 * flight_time * flight_time, 0, 0.02);
         const auto unreachable = solver.solve({100, 0, 0}, cv::Matx33d::eye());
         ASSERT_TRUE(unreachable);
         EXPECT_FALSE(unreachable->ballistic_yaw_pitch_reference_rad);
@@ -120,6 +120,6 @@ namespace auto_aim {
     TEST(AimSolverTest, RejectsInvalidAirResistance) {
         AimSolverConfig config;
         config.air_resistance_coefficient_per_m = -0.001;
-        EXPECT_THROW((void)AimSolver{config}, std::invalid_argument);
+        EXPECT_THROW((void) AimSolver{config}, std::invalid_argument);
     }
 } // namespace auto_aim

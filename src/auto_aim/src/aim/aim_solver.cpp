@@ -30,8 +30,8 @@ namespace auto_aim {
 
         // 在目标水平距离处插值弹丸高度，阻力加速度为 -k |v| v
         std::optional<FlightSample> simulate_flight(double speed_mps, double pitch_rad,
-                                                     double distance_m, double gravity_mps2,
-                                                     double resistance_per_m) {
+                                                    double distance_m, double gravity_mps2,
+                                                    double resistance_per_m) {
             constexpr double step_s = 0.005;
             constexpr int max_steps = 800;
             constexpr double min_horizontal_speed_mps = 0.1;
@@ -43,9 +43,9 @@ namespace auto_aim {
                 const double previous_z = z;
                 const double speed = std::hypot(vx, vz);
                 const double midpoint_vx =
-                    vx - resistance_per_m * speed * vx * step_s / 2;
+                        vx - resistance_per_m * speed * vx * step_s / 2;
                 const double midpoint_vz =
-                    vz - (gravity_mps2 + resistance_per_m * speed * vz) * step_s / 2;
+                        vz - (gravity_mps2 + resistance_per_m * speed * vz) * step_s / 2;
                 const double midpoint_speed = std::hypot(midpoint_vx, midpoint_vz);
                 vx -= resistance_per_m * midpoint_speed * midpoint_vx * step_s;
                 vz -= (gravity_mps2 + resistance_per_m * midpoint_speed * midpoint_vz) * step_s;
@@ -58,7 +58,8 @@ namespace auto_aim {
                     const double fraction = (distance_m - previous_x) / (x - previous_x);
                     return FlightSample{
                         previous_z + fraction * (z - previous_z),
-                        (step - 1 + fraction) * step_s};
+                        (step - 1 + fraction) * step_s
+                    };
                 }
             }
             return std::nullopt;
@@ -85,10 +86,10 @@ namespace auto_aim {
         TrackerFrameTransform transform;
         transform.rotation_reference_imu = rotation_reference_imu;
         transform.rotation_imu_camera =
-            config_.rotation_pitch_imu.t() * config_.rotation_pitch_camera;
+                config_.rotation_pitch_imu.t() * config_.rotation_pitch_camera;
         transform.position_imu_camera_m =
-            config_.rotation_pitch_imu.t() *
-            (config_.position_pitch_camera_m - config_.position_pitch_imu_m);
+                config_.rotation_pitch_imu.t() *
+                (config_.position_pitch_camera_m - config_.position_pitch_imu_m);
         return transform;
     }
 
@@ -98,23 +99,24 @@ namespace auto_aim {
         if (!finite(position_camera_m)) return std::nullopt;
         AimSolution solution;
         solution.position_pitch_m =
-            config_.rotation_pitch_camera * position_camera_m +
-            config_.position_pitch_camera_m;
+                config_.rotation_pitch_camera * position_camera_m +
+                config_.position_pitch_camera_m;
         const cv::Vec3d from_muzzle_pitch =
-            solution.position_pitch_m - config_.position_pitch_muzzle_m;
+                solution.position_pitch_m - config_.position_pitch_muzzle_m;
         const cv::Vec3d from_muzzle =
-            config_.rotation_pitch_muzzle.t() * from_muzzle_pitch;
+                config_.rotation_pitch_muzzle.t() * from_muzzle_pitch;
         if (!finite(from_muzzle) || from_muzzle[0] <= 0) return std::nullopt;
         const double horizontal_pitch = std::hypot(from_muzzle[0], from_muzzle[1]);
         solution.observation_yaw_pitch_rad = {
             std::atan2(from_muzzle[1], from_muzzle[0]),
-            std::atan2(from_muzzle[2], horizontal_pitch)};
+            std::atan2(from_muzzle[2], horizontal_pitch)
+        };
 
         if (!rotation_reference_imu || config_.projectile_speed_mps == 0) return solution;
 
         // 参考系 Z 轴须与重力反向，IMU 姿态按图像时刻插值
         const cv::Vec3d target_reference =
-            *rotation_reference_imu * config_.rotation_pitch_imu.t() * from_muzzle_pitch;
+                *rotation_reference_imu * config_.rotation_pitch_imu.t() * from_muzzle_pitch;
         const double distance = std::hypot(target_reference[0], target_reference[1]);
         if (!finite(target_reference) || distance <= 1e-6) return solution;
         constexpr int max_iterations = 20;
@@ -133,7 +135,8 @@ namespace auto_aim {
             const double height_error_m = target_reference[2] - sample->height_m;
             if (std::abs(height_error_m) < height_tolerance_m) {
                 solution.ballistic_yaw_pitch_reference_rad = {
-                    std::atan2(target_reference[1], target_reference[0]), pitch};
+                    std::atan2(target_reference[1], target_reference[0]), pitch
+                };
                 solution.flight_time_s = sample->time_s;
                 break;
             }
@@ -141,8 +144,8 @@ namespace auto_aim {
             // 使用相邻两次弹道高度估计斜率，远距离时避免固定步长收敛过慢
             if (has_previous && std::abs(height_error_m - previous_error_m) > 1e-9) {
                 const double secant_pitch =
-                    pitch - height_error_m * (pitch - previous_pitch) /
-                                (height_error_m - previous_error_m);
+                        pitch - height_error_m * (pitch - previous_pitch) /
+                        (height_error_m - previous_error_m);
                 if (std::isfinite(secant_pitch) &&
                     std::abs(secant_pitch - pitch) < 0.35 &&
                     std::abs(secant_pitch) <= max_pitch_rad)

@@ -10,11 +10,11 @@ install(FILES config/sentry.yaml config/camera_calibration.yaml
 install(DIRECTORY models DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY urdf DESTINATION share/${PROJECT_NAME})
 
-if(BUILD_TESTING)
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  enable_testing()
-  add_test(NAME launch_utils_test
-           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_launch_utils.py)
-endif()
+if (BUILD_TESTING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    enable_testing()
+    add_test(NAME launch_utils_test
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_launch_utils.py)
+endif ()
 
 ament_package()

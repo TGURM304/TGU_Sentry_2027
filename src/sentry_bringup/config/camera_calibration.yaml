@@ -11,8 +11,8 @@ camera:
   serial_number: ""
   calibration_width: 0
   calibration_height: 0
-  camera_matrix: []
-  distortion_coefficients: []
+  camera_matrix: [ ]
+  distortion_coefficients: [ ]
 
 camera_calibration:
   # 相对工作区根目录保存图片
@@ -39,4 +39,4 @@ camera_calibration:
 
 foxglove:
   # 标定入口沿用其原有的 Bridge 能力范围
-  calibration_capabilities: [clientPublish, parameters, parametersSubscribe, services, connectionGraph, assets]
+  calibration_capabilities: [ clientPublish, parameters, parametersSubscribe, services, connectionGraph, assets ]
