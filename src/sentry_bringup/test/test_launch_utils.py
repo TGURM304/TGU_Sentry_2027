@@ -20,11 +20,12 @@ class LaunchConfigTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.config = load_config(ROOT / 'config' / 'sentry.yaml')
+        cls.calibration_config = load_config(ROOT / 'config' / 'camera_calibration.yaml', True)
 
     def test_shared_parameters_and_paths(self):
         aim = node_parameters(self.config, 'auto_aim')
-        calibration = node_parameters(self.config, 'camera_calibration')
-        self.assertEqual(aim['camera_matrix'], calibration['camera_matrix'])
+        calibration = node_parameters(self.calibration_config, 'camera_calibration')
+        self.assertNotIn('camera_matrix', calibration)
         self.assertEqual(aim['exposure_us'], 5000.0)
         self.assertEqual(calibration['exposure_us'], 10000.0)
         self.assertEqual(aim['gain'], calibration['gain'])
@@ -58,7 +59,9 @@ class LaunchConfigTest(unittest.TestCase):
                 setup = description.entities[-1]
                 from launch import LaunchContext
                 context = LaunchContext()
-                context.launch_configurations['config_file'] = str(ROOT / 'config' / 'sentry.yaml')
+                config_name = ('camera_calibration.yaml' if filename ==
+                               'camera_calibration.launch.py' else 'sentry.yaml')
+                context.launch_configurations['config_file'] = str(ROOT / 'config' / config_name)
                 if filename == 'camera_calibration.launch.py':
                     context.launch_configurations['start_camera'] = 'false'
                 actions = setup.execute(context)
@@ -94,35 +97,32 @@ class LaunchConfigTest(unittest.TestCase):
             self.assertEqual(names, ['host_comm', 'foxglove_bridge'])
 
     def test_initial_calibration_without_intrinsics(self):
-        config = copy.deepcopy(self.config)
-        config['camera'].update(
-            calibration_width=0, calibration_height=0,
-            camera_matrix=[], distortion_coefficients=[],
-        )
+        config = copy.deepcopy(self.calibration_config)
+        calibration = node_parameters(config, 'camera_calibration')
+        for key in ('calibration_width', 'calibration_height',
+                    'camera_matrix', 'distortion_coefficients'):
+            self.assertNotIn(key, calibration)
+        self.assertEqual(len(create_nodes(config, ('camera_calibration_node',))), 1)
         with tempfile.TemporaryDirectory() as directory:
-            config_file = Path(directory) / 'sentry.yaml'
-            config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
-            loaded = load_config(config_file)
-            calibration = node_parameters(loaded, 'camera_calibration')
+            config_file = Path(directory) / 'camera_calibration.yaml'
             for key in ('calibration_width', 'calibration_height',
                         'camera_matrix', 'distortion_coefficients'):
-                self.assertNotIn(key, calibration)
-            self.assertEqual(len(create_nodes(loaded, ('camera_calibration_node',))), 1)
-            with self.assertRaisesRegex(ValueError, '内参'):
-                create_nodes(loaded, ('auto_aim_node',))
-
-            del config['camera']['calibration_width']
-            del config['camera']['calibration_height']
-            del config['camera']['camera_matrix']
-            del config['camera']['distortion_coefficients']
+                del config['camera'][key]
             config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
-            self.assertEqual(len(create_nodes(load_config(config_file),
+            self.assertEqual(len(create_nodes(load_config(config_file, True),
                                               ('camera_calibration_node',))), 1)
 
             config['camera']['camera_matrix'] = [1.0] * 9
             config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, '内参'):
-                load_config(config_file)
+                load_config(config_file, True)
+
+            daily = copy.deepcopy(self.config)
+            daily['camera'].update(calibration_width=0, calibration_height=0,
+                                   camera_matrix=[], distortion_coefficients=[])
+            config_file.write_text(yaml.safe_dump(daily), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '内参'):
+                create_nodes(load_config(config_file), ('auto_aim_node',))
 
     def test_switches_and_validation(self):
         config = copy.deepcopy(self.config)
@@ -130,8 +130,6 @@ class LaunchConfigTest(unittest.TestCase):
         actions = create_nodes(config, ('auto_aim_node', 'foxglove_bridge'))
         self.assertEqual(len(actions), 1)
         config['common']['nodes']['auto_aim_node'] = True
-        with self.assertRaisesRegex(ValueError, '相机'):
-            create_nodes(config, ('auto_aim_node', 'camera_calibration_node'))
 
         config['common']['nodes']['robot_model_preview'] = True
         actions = create_nodes(

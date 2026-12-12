@@ -1,4 +1,4 @@
-# 各启动入口共用此配置，节点开关只作用于对应入口可启动的节点
+# 整车运行配置，标定工具使用独立的 camera_calibration.yaml
 common:
   use_sim_time: false
   camera_frame_id: camera_optical_frame
@@ -9,11 +9,10 @@ common:
     robot_state_publisher: true
     auto_aim_node: true
     motion_control_node: true
-    camera_calibration_node: true
     robot_model_preview: false
     foxglove_bridge: true
 
-# 共享相机硬件设置和当前镜头的标定数据，首次标定可将分辨率设为 0、两个数组设为 []
+# 自瞄相机硬件设置和当前镜头的标定数据
 camera:
   serial_number: ""
   calibration_width: 1440
@@ -130,30 +129,3 @@ motion_control:
   host_timeout_ms: 1000
   processing_hz: 100.0
   status_period_ms: 200
-
-camera_calibration:
-  # 相对工作区根目录保存图片，正常取流与标定可分别调整曝光和转换质量
-  image_directory: data/camera_calibration/circles
-  read_timeout_ms: 100
-  frame_timeout_ms: 1000
-  reconnect_period_ms: 1000
-  status_period_ms: 1000
-  preview_fps: 30.0
-  exposure_us: 10000.0
-  gain: 10.0
-  frame_rate: 165.0
-  bayer_conversion_quality: 3
-  grid_type: symmetric
-  board_columns: 7
-  board_rows: 7
-  circle_color: black
-  column_spacing_mm: 20.0
-  row_spacing_mm: 20.0
-  minimum_views: 12
-  coverage_views_per_bin: 2
-  preview_width: 960
-  jpeg_quality: 70
-
-foxglove:
-  # 标定入口沿用其原有的 Bridge 能力范围
-  calibration_capabilities: [clientPublish, parameters, parametersSubscribe, services, connectionGraph, assets]

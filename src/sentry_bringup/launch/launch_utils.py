@@ -1,4 +1,4 @@
-"""统一加载整车配置并构造各入口使用的节点"""
+"""加载整车与标定配置并构造各入口使用的节点"""
 
 import math
 from pathlib import Path
@@ -16,13 +16,15 @@ from launch_ros.parameter_descriptions import ParameterValue
 SECTIONS = (
     'common', 'camera', 'host_comm', 'robot_state', 'robot_state_publisher',
     'robot_model_preview', 'auto_aim', 'detector', 'motion_control',
-    'camera_calibration', 'foxglove',
 )
+CALIBRATION_SECTIONS = ('common', 'camera', 'camera_calibration', 'foxglove')
 NODES = (
     'host_comm_node', 'robot_state_node', 'robot_state_publisher', 'auto_aim_node',
-    'motion_control_node', 'camera_calibration_node', 'robot_model_preview',
-    'foxglove_bridge',
+    'motion_control_node', 'robot_model_preview', 'foxglove_bridge',
 )
+CALIBRATION_NODES = ('camera_calibration_node', 'foxglove_bridge')
+
+
 def bringup_share():
     return Path(get_package_share_directory('sentry_bringup'))
 
@@ -50,30 +52,33 @@ def _require(config, group, key, expected):
     return value
 
 
-def load_config(path):
+def load_config(path, calibration=False):
+    sections = CALIBRATION_SECTIONS if calibration else SECTIONS
+    expected_nodes = CALIBRATION_NODES if calibration else NODES
     config = yaml.safe_load(Path(path).read_text(encoding='utf-8'))
-    if not isinstance(config, dict) or set(config) != set(SECTIONS):
-        raise ValueError(f'配置必须包含这些分组: {", ".join(SECTIONS)}')
-    for section in SECTIONS:
+    if not isinstance(config, dict) or set(config) != set(sections):
+        raise ValueError(f'配置必须包含这些分组: {", ".join(sections)}')
+    for section in sections:
         if not isinstance(config[section], dict):
             raise ValueError(f'{section} 必须是映射')
 
     common = config['common']
     nodes = common.get('nodes')
-    if not isinstance(nodes, dict) or set(nodes) != set(NODES):
+    if not isinstance(nodes, dict) or set(nodes) != set(expected_nodes):
         raise ValueError('common.nodes 必须列出全部节点开关')
-    for name in NODES:
+    for name in expected_nodes:
         _require({'nodes': nodes}, 'nodes', name, bool)
     _require(config, 'common', 'use_sim_time', bool)
     _require(config, 'common', 'camera_frame_id', str)
-    _require(config, 'common', 'imu_frame_id', str)
+    if not calibration:
+        _require(config, 'common', 'imu_frame_id', str)
 
     _require(config, 'camera', 'serial_number', str)
-    calibration = config['camera']
-    width = calibration.get('calibration_width', 0)
-    height = calibration.get('calibration_height', 0)
-    matrix = calibration.get('camera_matrix', [])
-    distortion = calibration.get('distortion_coefficients', [])
+    camera = config['camera']
+    width = camera.get('calibration_width', 0)
+    height = camera.get('calibration_height', 0)
+    matrix = camera.get('camera_matrix', [])
+    distortion = camera.get('distortion_coefficients', [])
     if (type(width) is not int or type(height) is not int or
             type(matrix) is not list or type(distortion) is not list):
         raise ValueError('camera 内参类型错误')
@@ -83,24 +88,28 @@ def load_config(path):
                 not all(math.isfinite(value) for value in matrix + distortion) or
                 matrix[0] <= 0 or matrix[4] <= 0 or matrix[8] != 1.0):
             raise ValueError('camera 内参必须全部留空或填写有效的分辨率、矩阵和五个畸变系数')
-    _require(config, 'robot_state', 'publish_tf', bool)
-    _require(config, 'detector', 'model_config', str)
-    _require(config, 'detector', 'device', str)
-    _require(config, 'detector', 'confidence_threshold', float)
-    _require(config, 'detector', 'nms_threshold', float)
-    _require(config, 'foxglove', 'calibration_capabilities', list)
-    for section in ('auto_aim', 'camera_calibration'):
-        _require(config, section, 'exposure_us', float)
-        _require(config, section, 'gain', float)
-        _require(config, section, 'frame_rate', float)
-    for name in ('name', 'position'):
-        _require(config, 'robot_model_preview', name, list)
-    if len(config['robot_model_preview']['name']) != len(
-        config['robot_model_preview']['position']
-    ):
-        raise ValueError('模型预览的关节名称与角度数量必须相同')
+    if calibration:
+        _require(config, 'foxglove', 'calibration_capabilities', list)
+        _require(config, 'camera_calibration', 'exposure_us', float)
+        _require(config, 'camera_calibration', 'gain', float)
+        _require(config, 'camera_calibration', 'frame_rate', float)
+    else:
+        _require(config, 'robot_state', 'publish_tf', bool)
+        _require(config, 'detector', 'model_config', str)
+        _require(config, 'detector', 'device', str)
+        _require(config, 'detector', 'confidence_threshold', float)
+        _require(config, 'detector', 'nms_threshold', float)
+        _require(config, 'auto_aim', 'exposure_us', float)
+        _require(config, 'auto_aim', 'gain', float)
+        _require(config, 'auto_aim', 'frame_rate', float)
+        for name in ('name', 'position'):
+            _require(config, 'robot_model_preview', name, list)
+        if len(config['robot_model_preview']['name']) != len(
+            config['robot_model_preview']['position']
+        ):
+            raise ValueError('模型预览的关节名称与角度数量必须相同')
 
-    for section in SECTIONS:
+    for section in sections:
         for key, value in config[section].items():
             if section == 'common' and key == 'nodes':
                 continue
@@ -219,7 +228,7 @@ def create_nodes(config, selected, start_camera=True):
 
 def launch_description(selected, calibration=False):
     def setup(context):
-        config = load_config(LaunchConfiguration('config_file').perform(context))
+        config = load_config(LaunchConfiguration('config_file').perform(context), calibration)
         start_camera = True
         if calibration:
             value = LaunchConfiguration('start_camera').perform(context).lower()
@@ -230,7 +239,8 @@ def launch_description(selected, calibration=False):
 
     arguments = [
         DeclareLaunchArgument(
-            'config_file', default_value=str(bringup_share() / 'config' / 'sentry.yaml'),
+            'config_file', default_value=str(bringup_share() / 'config' /
+                                              ('camera_calibration.yaml' if calibration else 'sentry.yaml')),
         ),
     ]
     if calibration:

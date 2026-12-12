@@ -6,7 +6,8 @@ flowchart TB
         launch_sentry["sentry.launch.py<br/>整车软件诊断入口"]
         launch_cal["camera_calibration.launch.py"]
         launch_utils["launch_utils.py<br/>配置分发、资源解析、节点构造"]
-        config_all["config/sentry.yaml<br/>公共相机与内参、节点开关<br/>通信、状态、自瞄、运动、标定、可视化"]
+        config_all["config/sentry.yaml<br/>自瞄相机与内参、节点开关<br/>通信、状态、自瞄、运动"]
+        config_cal["config/camera_calibration.yaml<br/>独立标定相机、圆点板与可视化配置"]
         model_files["models/<br/>OpenVINO XML/BIN 与对应模型描述<br/>YOLOv5 / YOLO11"]
         urdf["urdf/sentry.urdf<br/>base_link 位于大 Yaw<br/>底盘和大小 Yaw、Pitch 关节"]
     end
@@ -85,6 +86,7 @@ flowchart TB
     launch_sentry -.-> launch_utils
     launch_cal -.-> launch_utils
     config_all -.-> launch_utils
+    config_cal -.-> launch_utils
     launch_utils -. "按节点开关启动" .-> serial_rx
     launch_utils -. "按节点开关启动" .-> camera_sdk
     launch_utils -. "按节点开关启动" .-> validate
@@ -107,7 +109,7 @@ flowchart TB
     config_all -.-> lifecycle
     config_all -.-> imu_state
     config_all -.-> serial_rx
-    config_all -.-> circles
+    config_cal -.-> circles
     model_files -.-> inference
     urdf -.-> rsp
 
@@ -171,12 +173,13 @@ flowchart TB
 
 `sentry_bringup/config/sentry.yaml` 集中保存 `common`、`camera`、`host_comm`、
 `robot_state`、`robot_state_publisher`、`robot_model_preview`、`auto_aim`、`detector`、
-`motion_control`、`camera_calibration` 和 `foxglove` 配置
+`motion_control` 配置
+`sentry_bringup/config/camera_calibration.yaml` 独立保存标定相机、圆点板和 Foxglove 配置
 `common.nodes` 控制整车入口中的节点，单模块调试时将其他节点开关设为 `false`
 `auto_aim.publish_armor_observations` 默认关闭，可在需要逐帧检查装甲板位姿时开启并重启节点
 `/auto_aim/poses` 已删除，外部 Foxglove 布局或订阅脚本需改用 `/auto_aim/armors` 或 `/auto_aim/tracked`
 标定入口独立使用相机，不和自瞄同时启动
-修改参数后重新启动，两个入口均可用 `config_file:=/绝对路径/自定义.yaml` 指定配置
+两个入口分别默认读取对应的 YAML，修改参数后重新启动，也可用 `config_file:=/绝对路径/自定义.yaml` 指定配置
 
 ```bash
 cd /home/tgu/tgu_sentry_2027
