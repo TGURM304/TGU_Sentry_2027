@@ -1,5 +1,0 @@
-# 更换模型时选择对应配置，路径以此文件所在目录为基准
-model_config: detector_models/yolov5.yaml
-device: GPU
-confidence_threshold: 0.8
-nms_threshold: 0.3

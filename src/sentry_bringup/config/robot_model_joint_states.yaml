@@ -1,7 +1,0 @@
-# 草稿预览角度，单位为 rad，修改后重新启动模型预览
-# chassis_joint 暂按大 Yaw 相对底盘的转角填写，URDF 通过负 Z 轴表达底盘的相反旋转
-# small_yaw_joint 暂定逆时针为正，pitch_joint 暂定抬头为正
-# 此文件只用于预览，实际关节零点、方向和限位需要按硬件修正
-header: auto
-name: [ chassis_joint, small_yaw_joint, pitch_joint ]
-position: [ 0.0, 0.0, 0.0 ]

@@ -3,9 +3,10 @@
 当前 YOLOv5 和 YOLO11 的 XML/BIN 模型来自 TongjiSuperPower 的 `sp_vision_25`。 上游 MIT 许可保存在
 `LICENSE.sp_vision_25`。
 
-在 `sentry_bringup/config/detector.yaml` 中设置 `model_config` 选择模型配置。 现有配置为 `detector_models/yolov5.yaml` 和
-`detector_models/yolo11.yaml`。
-`model_config` 相对此检测器配置文件，模型路径相对所选模型配置文件，也支持绝对路径。 更换 XML 时须同时更换其配套 BIN。
+在 `sentry_bringup/config/sentry.yaml` 的 `detector.model_config` 中选择模型描述
+现有配置为 `models/yolov5.yaml` 和 `models/yolo11.yaml`
+模型描述路径相对 `sentry_bringup` 安装目录，XML 路径相对模型描述文件，也支持绝对路径
+更换 XML 时须同时更换其配套 BIN
 
 检测代码按输入输出布局工作，代码中不判断模型名称。 当前支持静态、单输入、单输出的单阶段四关键点模型，模型输入为浮点 NCHW
 `[1,3,H,W]`。 输入尺寸从模型读取，颜色顺序、数值缩放、补边像素值与补边位置由模型配置决定。

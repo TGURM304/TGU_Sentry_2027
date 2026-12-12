@@ -1,4 +1,4 @@
-model_path: ../../models/yolo11.xml
+model_path: yolo11.xml
 input_rgb: true
 input_scale: 0.00392156862745098
 padding_value: 0

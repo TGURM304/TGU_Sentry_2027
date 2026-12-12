@@ -224,7 +224,7 @@ namespace auto_aim {
             title("SYSTEM STATUS");
             row("Camera", snapshot.camera_connected ? "CONNECTED" : "DISCONNECTED");
             row("IMU", show(snapshot.imu_available));
-            row("TF", show(snapshot.tf_available));
+            row("Extrinsics", show(snapshot.extrinsics_available));
             row("Processing", snapshot.processing_state);
             row("Error", snapshot.current_error);
         }

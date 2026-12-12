@@ -4,7 +4,7 @@
 
 标定节点复用自瞄的相机 SDK 驱动，独立线程直接取流并复用图像缓冲区，预览和采图使用最新帧，算法位于
 `include/camera_calibration/` 与 `src/camera_calibration/`，参数统一配置在
-`sentry_bringup/config/camera_calibration.yaml` 中，包含相机曝光、增益、帧率与标定板参数
+`sentry_bringup/config/sentry.yaml` 的 `camera` 和 `camera_calibration` 段中，包含相机硬件、内参与标定板参数
 
 ```bash
 cd /home/tgu/tgu_sentry_2027
@@ -25,7 +25,7 @@ Foxglove 的 Image 面板选择 `/camera_calibration/image/compressed`，Raw Mes
 `camera_connected`、`camera_fps` 和 `data_stale` 表示相机连接、实际取流帧率和图像是否过期
 
 实时 PnP 画面选择 `/camera_calibration/pnp/image/compressed`，标定得到的 `calibration_width`、`calibration_height`、
-`camera_matrix` 和 `distortion_coefficients` 预先写入 `camera_calibration.yaml`，需与当前相机分辨率和镜头设置一致
+`camera_matrix` 和 `distortion_coefficients` 预先写入 `sentry.yaml` 的 `camera` 段，需与当前相机分辨率和镜头设置一致
 
 PnP 画面显示圆点板中心在相机坐标系中的 X、Y、Z、直线距离和当前帧重投影 RMS，红、绿、蓝线分别表示圆点板局部 X、Y、Z 正方向，状态话题提供
 `pnp_valid` 和对应数值，未检测到完整圆点板时清除当帧位姿

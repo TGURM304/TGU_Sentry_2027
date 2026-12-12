@@ -10,7 +10,7 @@
 namespace auto_aim {
     struct DebugSnapshot {
         bool camera_connected = false, stale = true;
-        std::optional<bool> imu_available, tf_available;
+        std::optional<bool> imu_available, extrinsics_available;
         std::string processing_state = "NO DATA", current_error, last_error;
         std::optional<double> camera_fps, processing_fps, debug_fps, processing_ms, image_age_ms;
         std::uint64_t replaced_frames = 0, failed_frames = 0, read_timeouts = 0;

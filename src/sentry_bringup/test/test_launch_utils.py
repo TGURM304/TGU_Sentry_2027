@@ -1,0 +1,119 @@
+"""验证统一配置、资源路径与各启动入口的节点集合"""
+
+import copy
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'launch'))
+
+from launch_utils import (bringup_share, create_nodes, load_config, node_parameters,
+                          resource_path, workspace_root)
+
+
+class LaunchConfigTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.config = load_config(ROOT / 'config' / 'sentry.yaml')
+
+    def test_shared_parameters_and_paths(self):
+        aim = node_parameters(self.config, 'auto_aim')
+        calibration = node_parameters(self.config, 'camera_calibration')
+        self.assertEqual(aim['camera_matrix'], calibration['camera_matrix'])
+        self.assertEqual(aim['exposure_us'], 5000.0)
+        self.assertEqual(calibration['exposure_us'], 10000.0)
+        self.assertEqual(aim['gain'], calibration['gain'])
+        self.assertNotIn('gain', self.config['camera'])
+        self.assertEqual(aim['detector_device'], 'GPU')
+        self.assertEqual(aim['detector_confidence_threshold'], 0.8)
+        self.assertTrue(Path(aim['detector_config']).is_file())
+        self.assertEqual(
+            Path(calibration['image_directory']),
+            workspace_root() / 'data/camera_calibration/circles',
+        )
+        self.assertTrue(Path(resource_path('urdf/sentry.urdf')).is_file())
+        self.assertEqual(bringup_share().name, 'sentry_bringup')
+
+    def test_all_entry_points_have_unique_nodes(self):
+        expected = {
+            'camera_calibration.launch.py': {'camera_calibration', 'foxglove_bridge'},
+            'sentry.launch.py': {
+                'host_comm', 'robot_state', 'robot_state_publisher',
+                'motion_control', 'auto_aim', 'foxglove_bridge',
+            },
+        }
+        for filename, wanted in expected.items():
+            with self.subTest(filename=filename):
+                spec = importlib.util.spec_from_file_location('entry', ROOT / 'launch' / filename)
+                entry = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(entry)
+                description = entry.generate_launch_description()
+                setup = description.entities[-1]
+                from launch import LaunchContext
+                context = LaunchContext()
+                context.launch_configurations['config_file'] = str(ROOT / 'config' / 'sentry.yaml')
+                if filename == 'camera_calibration.launch.py':
+                    context.launch_configurations['start_camera'] = 'false'
+                actions = setup.execute(context)
+                names = [
+                    action._Node__node_name
+                    for action in actions
+                    if hasattr(action, '_Node__node_name')
+                ]
+                self.assertEqual(set(names), wanted)
+                self.assertEqual(len(names), len(wanted))
+
+    def test_single_module_selection_from_sentry_entry(self):
+        config = copy.deepcopy(self.config)
+        for name in config['common']['nodes']:
+            config['common']['nodes'][name] = name in ('host_comm_node', 'foxglove_bridge')
+        with tempfile.TemporaryDirectory() as directory:
+            config_file = Path(directory) / 'sentry.yaml'
+            config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
+            spec = importlib.util.spec_from_file_location(
+                'entry', ROOT / 'launch' / 'sentry.launch.py',
+            )
+            entry = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(entry)
+            from launch import LaunchContext
+            context = LaunchContext()
+            context.launch_configurations['config_file'] = str(config_file)
+            actions = entry.generate_launch_description().entities[-1].execute(context)
+            names = [
+                action._Node__node_name
+                for action in actions
+                if hasattr(action, '_Node__node_name')
+            ]
+            self.assertEqual(names, ['host_comm', 'foxglove_bridge'])
+
+    def test_switches_and_validation(self):
+        config = copy.deepcopy(self.config)
+        config['common']['nodes']['auto_aim_node'] = False
+        actions = create_nodes(config, ('auto_aim_node', 'foxglove_bridge'))
+        self.assertEqual(len(actions), 1)
+        config['common']['nodes']['auto_aim_node'] = True
+        with self.assertRaisesRegex(ValueError, '相机'):
+            create_nodes(config, ('auto_aim_node', 'camera_calibration_node'))
+
+        config['common']['nodes']['robot_model_preview'] = True
+        actions = create_nodes(
+            config, ('robot_state_publisher', 'robot_model_preview'),
+        )
+        self.assertEqual(len(actions), 2)
+        self.assertEqual(type(actions[1]).__name__, 'ExecuteProcess')
+
+        config['common']['nodes']['auto_aim_node'] = 'true'
+        with tempfile.TemporaryDirectory() as directory:
+            config_file = Path(directory) / 'sentry.yaml'
+            config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'auto_aim_node'):
+                load_config(config_file)
+
+
+if __name__ == '__main__':
+    unittest.main()

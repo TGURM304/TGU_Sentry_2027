@@ -1,33 +1,13 @@
-"""启动直接取流的标定节点和 Foxglove Bridge"""
+"""独立启动相机标定和可视化"""
 
+import sys
 from pathlib import Path
 
-from ament_index_python.packages import get_package_prefix, get_package_share_directory
-from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
+sys.path.insert(0, str(Path(__file__).parent))
+from launch_utils import launch_description
 
 
 def generate_launch_description():
-    config_dir = Path(get_package_share_directory('sentry_bringup')) / 'config'
-    prefix = Path(get_package_prefix('sentry_bringup'))
-    workspace = prefix.parent.parent if prefix.name == 'sentry_bringup' else prefix.parent
-    config = LaunchConfiguration('config_file')
-    return LaunchDescription([
-        DeclareLaunchArgument('config_file', default_value=str(config_dir / 'camera_calibration.yaml')),
-        DeclareLaunchArgument('start_camera', default_value='true'),
-        Node(
-            package='tools', executable='camera_calibration_node', name='camera_calibration',
-            output='screen', parameters=[config, {
-                'start_camera': ParameterValue(LaunchConfiguration('start_camera'), value_type=bool),
-            }], cwd=str(workspace),
-        ),
-        Node(
-            package='foxglove_bridge', executable='foxglove_bridge',
-            name='foxglove_bridge', output='screen',
-            parameters=[{'capabilities': ['clientPublish', 'parameters', 'parametersSubscribe',
-                                          'services', 'connectionGraph', 'assets']}],
-        ),
-    ])
+    return launch_description(
+        ('camera_calibration_node', 'foxglove_bridge'), calibration=True,
+    )

@@ -3,18 +3,12 @@
 ```mermaid
 flowchart TB
     subgraph bringup["sentry_bringup · 启动与配置"]
-        launch_aim["auto_aim.launch.py"]
-        launch_motion["motion_control.launch.py"]
-        launch_state["robot_state.launch.py"]
-        launch_host["host_comm.launch.py"]
+        launch_sentry["sentry.launch.py<br/>整车软件诊断入口"]
         launch_cal["camera_calibration.launch.py"]
-        config_aim["auto_aim.yaml + detector.yaml<br/>相机参数、模型选择、内参、PnP、跟踪、调试"]
-        config_motion["motion_control.yaml<br/>请求有效期、通信超时、处理周期"]
-        config_state["robot_state.yaml + robot_model.yaml<br/>IMU 坐标变换、状态时效、TF"]
-        config_host["host_comm.yaml<br/>USB CDC、轮询、重连"]
-        config_cal["camera_calibration.yaml<br/>圆点板、采样、标定验证"]
-        model_files["OpenVINO 模型与适配配置<br/>YOLOv5 / YOLO11"]
-        urdf["sentry.urdf<br/>base_link 位于大 Yaw<br/>机械关节、传感器外参、关节类型与范围"]
+        launch_utils["launch_utils.py<br/>配置分发、资源解析、节点构造"]
+        config_all["config/sentry.yaml<br/>公共相机与内参、节点开关<br/>通信、状态、自瞄、运动、标定、可视化"]
+        model_files["models/<br/>OpenVINO XML/BIN 与对应模型描述<br/>YOLOv5 / YOLO11"]
+        urdf["urdf/sentry.urdf<br/>base_link 位于大 Yaw<br/>底盘和大小 Yaw、Pitch 关节"]
     end
 
     subgraph hardware["设备与外部输入"]
@@ -24,7 +18,7 @@ flowchart TB
     end
 
     subgraph shared["interfaces · 跨包业务消息"]
-        shared_msgs["ArmorPose / ArmorPoseArray<br/>TrackedTarget / TrackedTargetArray<br/>ConnectionState / GimbalAngleRequest / MotionRequest"]
+        shared_msgs["ArmorPose / ArmorPoseArray<br/>TrackedTarget / TrackedTargetArray<br/>AimSolution / ConnectionState<br/>GimbalAngleRequest / MotionRequest"]
     end
 
     subgraph host["host_comm · 通信节点"]
@@ -48,7 +42,7 @@ flowchart TB
         rsp["robot_state_publisher<br/>URDF 与有效关节反馈"]
         description["/robot_description"]
         preview_joints["/robot_model_preview/joint_states<br/>可选的草稿关节角"]
-        tf_topics["/tf + /tf_static<br/>相机、IMU 与机械结构"]
+        tf_topics["/tf + /tf_static<br/>底盘与大小 Yaw、Pitch 机械结构"]
     end
 
     subgraph vision["auto_aim · 单节点内的视觉流水线"]
@@ -61,6 +55,7 @@ flowchart TB
         tracker["Tracker<br/>同类一对一关联、生命周期<br/>位置速度滤波、目标锁定与切换"]
         perception_output["make_perception_output<br/>同帧 TrackerResult 转换<br/>失效时发布空结果"]
         tracked_topic["/auto_aim/tracked<br/>interfaces/TrackedTargetArray<br/>相机系位置 m 与相对速度 m/s"]
+        aim_solution["/auto_aim/aim<br/>观察角、参考系弹道角与飞行时间<br/>仅发布，不接运动与击发"]
         pose_topic["/auto_aim/poses<br/>geometry_msgs/PoseArray<br/>兼容接口，默认关闭"]
         debug_render["DebugRenderer<br/>同帧装甲板与选中目标观测方位<br/>相机系 yaw 左正、pitch 上正、图像时间<br/>状态面板与 JPEG 编码"]
         debug_topic["/auto_aim/debug/image/compressed<br/>sensor_msgs/CompressedImage"]
@@ -88,35 +83,32 @@ flowchart TB
 
     foxglove["Foxglove Bridge<br/>查看话题、图像、诊断与 TF<br/>调用标定服务"]
 
-    launch_aim -. "默认包含" .-> launch_state
-    launch_motion -. "默认包含" .-> launch_state
-    launch_state -. "默认启动" .-> launch_host
-    launch_aim -. "启动" .-> camera_sdk
-    launch_motion -. "启动" .-> validate
-    launch_state -. "启动" .-> imu_state
-    launch_state -. "publish_tf 开启时启动" .-> rsp
-    launch_state -. "预览模式" .-> preview_joints
-    launch_aim -. "启动 Bridge" .-> foxglove
-    launch_motion -. "可选启动 Bridge" .-> foxglove
-    launch_state -. "可选启动 Bridge" .-> foxglove
-    launch_host -. "启动 Bridge" .-> foxglove
+    launch_sentry -.-> launch_utils
+    launch_cal -.-> launch_utils
+    config_all -.-> launch_utils
+    launch_utils -. "按节点开关启动" .-> serial_rx
+    launch_utils -. "按节点开关启动" .-> camera_sdk
+    launch_utils -. "按节点开关启动" .-> validate
+    launch_utils -. "按节点开关启动" .-> imu_state
+    launch_utils -. "publish_tf 开启时启动" .-> rsp
+    launch_utils -. "预览模式" .-> preview_joints
+    launch_utils -. "按节点开关启动" .-> foxglove
     launch_cal -. "启动 Bridge" .-> foxglove
-    launch_host -. "可独立启动" .-> serial_rx
     launch_cal -. "独立启动" .-> cal_camera
     shared_msgs -. "定义消息类型" .-> armor_topic
     shared_msgs -. "定义消息类型" .-> tracked_topic
     shared_msgs -. "定义消息类型" .-> host_connection
     shared_msgs -. "定义消息类型" .-> gimbal_input
     shared_msgs -. "定义消息类型" .-> motion_request
-    config_aim -.-> inference
-    config_aim -.-> camera_sdk
-    config_aim -.-> pnp
-    config_aim -.-> tracker
-    config_aim -.-> debug_render
-    config_motion -.-> lifecycle
-    config_state -.-> imu_state
-    config_host -.-> serial_rx
-    config_cal -.-> circles
+    config_all -.-> inference
+    config_all -.-> camera_sdk
+    config_all -.-> pnp
+    config_all -.-> tracker
+    config_all -.-> debug_render
+    config_all -.-> lifecycle
+    config_all -.-> imu_state
+    config_all -.-> serial_rx
+    config_all -.-> circles
     model_files -.-> inference
     urdf -.-> rsp
 
@@ -137,9 +129,10 @@ flowchart TB
     camera_hw --> camera_sdk --> capture --> latest --> inference --> pnp
     pnp --> armor_topic
     pnp --> tracker --> perception_output --> tracked_topic
+    tracker --> aim_solution
     pnp -. "按参数启用" .-> pose_topic
     robot_imu -. "可用时使用图像时刻姿态" .-> tracker
-    tf_topics -. "可用时使用相机与 IMU 外参" .-> tracker
+    config_all -. "相机与 IMU 安装外参" .-> tracker
     latest --> debug_render
     pnp --> debug_render
     tracker --> debug_render
@@ -152,7 +145,6 @@ flowchart TB
     operator --> gimbal_input --> validate
     host_connection --> lifecycle
     validate --> lifecycle --> motion_request --> motion_rx --> chassis_packet --> usb_tx_off
-    limits --> motion_status
     lifecycle --> motion_status
 
     camera_hw -->|"独立标定运行"| cal_camera --> circles
@@ -160,11 +152,12 @@ flowchart TB
     circles --> calibrate_service --> cal_result
     circles --> cal_preview
     circles --> cal_status
-    cal_result -. "人工录入标定参数" .-> config_aim
+    cal_result -. "人工录入标定参数" .-> config_all
 
     debug_topic --> foxglove
     armor_topic --> foxglove
     tracked_topic --> foxglove
+    aim_solution --> foxglove
     aim_status --> foxglove
     state_status --> foxglove
     host_status --> foxglove
@@ -175,3 +168,27 @@ flowchart TB
     foxglove -. "触发采样与标定" .-> capture_service
     foxglove -. "触发标定" .-> calibrate_service
 ```
+
+## 启动与配置
+
+`sentry_bringup/config/sentry.yaml` 集中保存 `common`、`camera`、`host_comm`、
+`robot_state`、`robot_state_publisher`、`robot_model_preview`、`auto_aim`、`detector`、
+`motion_control`、`camera_calibration` 和 `foxglove` 配置
+`common.nodes` 控制整车入口中的节点，单模块调试时将其他节点开关设为 `false`
+标定入口独立使用相机，不和自瞄同时启动
+修改参数后重新启动，两个入口均可用 `config_file:=/绝对路径/自定义.yaml` 指定配置
+
+```bash
+cd /home/tgu/tgu_sentry_2027
+source /opt/ros/jazzy/setup.bash
+colcon build
+source install/setup.bash
+ros2 launch sentry_bringup sentry.launch.py
+```
+
+相机标定使用 `ros2 launch sentry_bringup camera_calibration.launch.py`
+已有标定图片的离线计算可用 `ros2 launch sentry_bringup camera_calibration.launch.py start_camera:=false`
+模型选择修改 `detector.model_config`，相对 `sentry_bringup` 安装目录解析
+模型描述和 XML/BIN 位于 `models/`，URDF 位于 `urdf/`
+`camera_calibration.image_directory` 的相对路径以工作区根目录为基准
+当前硬件运动发送仍处于禁用状态

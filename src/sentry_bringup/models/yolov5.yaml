@@ -1,5 +1,5 @@
 # 相对当前模型配置目录，XML 和配套 BIN 须一起更换
-model_path: ../../models/sp_yolov5.xml
+model_path: sp_yolov5.xml
 input_rgb: true
 input_scale: 0.00392156862745098
 padding_value: 0

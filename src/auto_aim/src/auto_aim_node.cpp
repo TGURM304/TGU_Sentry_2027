@@ -1,3 +1,4 @@
+#include "aim/aim_solver.hpp"
 #include "camera/camera.hpp"
 #include "camera/capture.hpp"
 #include "detector/detector.hpp"
@@ -27,6 +28,7 @@
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <geometry_msgs/msg/pose_array.hpp>
+#include <interfaces/msg/aim_solution.hpp>
 #include <interfaces/msg/armor_pose_array.hpp>
 #include <interfaces/msg/tracked_target_array.hpp>
 #include <opencv2/calib3d.hpp>
@@ -38,9 +40,6 @@
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/header.hpp>
-#include <tf2/exceptions.h>
-#include <tf2_ros/buffer.hpp>
-#include <tf2_ros/transform_listener.hpp>
 
 namespace auto_aim {
     using SteadyClock = std::chrono::steady_clock;
@@ -95,7 +94,14 @@ namespace auto_aim {
                     declare_parameter("detector_config", std::string{}, descriptor);
             if (config_path.empty())
                 throw std::invalid_argument("detector_config must be nonempty");
-            const auto config = load_detector_config(config_path);
+            auto config = load_detector_config(config_path);
+            config.device = declare_parameter("detector_device", config.device, descriptor);
+            config.confidence_threshold = static_cast<float>(declare_parameter(
+                    "detector_confidence_threshold",
+                    static_cast<double>(config.confidence_threshold), descriptor));
+            config.nms_threshold = static_cast<float>(declare_parameter(
+                    "detector_nms_threshold", static_cast<double>(config.nms_threshold),
+                    descriptor));
             detector_ = make_detector(config);
             device_ = config.device;
             PoseSolverConfig pose_config;
@@ -143,10 +149,42 @@ namespace auto_aim {
             imu_max_skew_ = Milliseconds{declare_parameter("imu_max_skew_ms", 20, descriptor)};
             if (imu_topic_.empty() || imu_frame_id_.empty() || imu_max_skew_.count() <= 0)
                 throw std::invalid_argument("Invalid IMU topic, frame or timestamp tolerance");
-            tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
-            tf_listener_ = std::make_unique<tf2_ros::TransformListener>(
-                *tf_buffer_, get_node_base_interface(), get_node_logging_interface(),
-                get_node_parameters_interface(), get_node_topics_interface(), false);
+            const auto rotation_parameter = [this, &descriptor](const char *name) {
+                const auto values = declare_parameter(name, std::vector<double>{}, descriptor);
+                if (values.size() != 9)
+                    throw std::invalid_argument(std::string(name) + " requires 9 values");
+                cv::Matx33d rotation;
+                std::copy(values.begin(), values.end(), rotation.val);
+                return rotation;
+            };
+            const auto position_parameter = [this, &descriptor](const char *name) {
+                const auto values = declare_parameter(name, std::vector<double>{}, descriptor);
+                if (values.size() != 3)
+                    throw std::invalid_argument(std::string(name) + " requires 3 values");
+                return cv::Vec3d{values[0], values[1], values[2]};
+            };
+            pitch_frame_id_ = declare_parameter("pitch_frame_id", std::string("pitch"), descriptor);
+            muzzle_frame_id_ =
+                declare_parameter("muzzle_frame_id", std::string("muzzle"), descriptor);
+            imu_reference_frame_id_ = declare_parameter(
+                "imu_reference_frame_id", std::string("imu_reference"), descriptor);
+            if (pitch_frame_id_.empty() || muzzle_frame_id_.empty() ||
+                imu_reference_frame_id_.empty())
+                throw std::invalid_argument("Aim frame names must be nonempty");
+            AimSolverConfig aim_config;
+            aim_config.rotation_pitch_camera = rotation_parameter("rotation_pitch_camera");
+            aim_config.position_pitch_camera_m = position_parameter("position_pitch_camera_m");
+            aim_config.rotation_pitch_imu = rotation_parameter("rotation_pitch_imu");
+            aim_config.position_pitch_imu_m = position_parameter("position_pitch_imu_m");
+            aim_config.rotation_pitch_muzzle = rotation_parameter("rotation_pitch_muzzle");
+            aim_config.position_pitch_muzzle_m = position_parameter("position_pitch_muzzle_m");
+            aim_config.projectile_speed_mps =
+                declare_parameter("projectile_speed_mps", 0.0, descriptor);
+            aim_config.gravity_mps2 = declare_parameter("gravity_mps2", 9.81, descriptor);
+            aim_config.air_resistance_coefficient_per_m =
+                declare_parameter("air_resistance_coefficient_per_m", 0.003, descriptor);
+            aim_solver_ = std::make_unique<AimSolver>(aim_config);
+            projectile_speed_mps_ = aim_config.projectile_speed_mps;
             const int timeout_ms = declare_parameter("frame_timeout_ms", 1000, descriptor);
             const int read_ms = declare_parameter("read_timeout_ms", 100, descriptor);
             const int reconnect_ms = declare_parameter("reconnect_period_ms", 1000, descriptor);
@@ -201,6 +239,7 @@ namespace auto_aim {
             armor_publisher_ = create_publisher<interfaces::msg::ArmorPoseArray>("~/armors", qos);
             tracked_publisher_ =
                     create_publisher<interfaces::msg::TrackedTargetArray>("~/tracked", qos);
+            aim_publisher_ = create_publisher<interfaces::msg::AimSolution>("~/aim", qos);
             imu_subscription_ = create_subscription<sensor_msgs::msg::Imu>(
                 imu_topic_, rclcpp::SensorDataQoS().keep_last(100),
                 [this](sensor_msgs::msg::Imu::ConstSharedPtr message) { receive_imu(*message); });
@@ -300,31 +339,16 @@ namespace auto_aim {
         }
 
         bool tracker_transform_at(const Frame &image, TrackerFrameTransform &transform,
-                                  std::string &reason, bool &imu_available, bool &tf_available) {
+                                  std::string &reason, bool &imu_available) {
             const auto stamp = rclcpp::Time(image.header.stamp);
             const auto orientation = imu_orientation_at(stamp.nanoseconds());
             imu_available = orientation.has_value();
-            tf_available = false;
             if (!orientation) {
                 reason = "No IMU orientation near image timestamp";
-                if (!debug_enabled_ || preview_publisher_->get_subscription_count() == 0)
-                    return false;
-            }
-            try {
-                const auto extrinsic =
-                        tf_buffer_->lookupTransform(imu_frame_id_, camera_body_frame_id_, stamp);
-                const auto &q = extrinsic.transform.rotation;
-                const auto &offset = extrinsic.transform.translation;
-                tf_available = true;
-                if (!orientation) return false;
-                transform.rotation_reference_imu = orientation->toRotMat3x3();
-                transform.rotation_imu_camera = cv::Quatd{q.w, q.x, q.y, q.z}.toRotMat3x3();
-                transform.position_imu_camera_m = {offset.x, offset.y, offset.z};
-                return true;
-            } catch (const tf2::TransformException &error) {
-                reason = error.what();
                 return false;
             }
+            transform = aim_solver_->tracker_transform(orientation->toRotMat3x3());
+            return true;
         }
 
         // 调用方持有状态锁，保证失效结果与连接及处理状态同步发布
@@ -339,6 +363,12 @@ namespace auto_aim {
             armor_publisher_->publish(armors);
             tracked_publisher_->publish(
                 make_perception_output(TrackerResult{}, header, TrackerClock::time_point{}, false));
+            interfaces::msg::AimSolution aim;
+            aim.header = header;
+            aim.header.frame_id = muzzle_frame_id_;
+            aim.position_frame_id = pitch_frame_id_;
+            aim.ballistic_reference_frame_id = imu_reference_frame_id_;
+            aim_publisher_->publish(aim);
         }
 
         // 调用方持有状态锁
@@ -439,9 +469,9 @@ namespace auto_aim {
                     const auto detected = SteadyClock::now();
                     TrackerFrameTransform tracker_transform;
                     std::string tracker_error;
-                    bool imu_available = false, tf_available = false;
+                    bool imu_available = false;
                     const bool tracking_available = tracker_transform_at(
-                        *image, tracker_transform, tracker_error, imu_available, tf_available);
+                        *image, tracker_transform, tracker_error, imu_available);
                     if (!tracking_available) tracker_transform = {};
                     auto poses = pose_solver_->solve(detections, image->camera.image.size());
                     const auto solved = SteadyClock::now();
@@ -502,6 +532,46 @@ namespace auto_aim {
                             make_perception_output(tracking, pose_message.header,
                                                    image->camera.received_at, tracking_available);
                     const bool selected_observed = tracked_message.selected_observed;
+                    interfaces::msg::AimSolution aim_message;
+                    aim_message.header = image->header;
+                    aim_message.header.frame_id = muzzle_frame_id_;
+                    aim_message.position_frame_id = pitch_frame_id_;
+                    aim_message.ballistic_reference_frame_id = imu_reference_frame_id_;
+                    aim_message.projectile_speed_mps = projectile_speed_mps_;
+                    if (tracking.selected_track_id && selected_observed) {
+                        const auto selected = std::find_if(
+                            tracking.targets.begin(), tracking.targets.end(),
+                            [&tracking](const TrackedTarget &target) {
+                                return target.track_id == *tracking.selected_track_id;
+                            });
+                        if (selected != tracking.targets.end()) {
+                            const auto solution = aim_solver_->solve(
+                                selected->filtered_position_camera_m,
+                                tracking_available
+                                    ? std::optional<cv::Matx33d>{
+                                          tracker_transform.rotation_reference_imu}
+                                    : std::nullopt);
+                            if (solution) {
+                                aim_message.valid = true;
+                                aim_message.track_id = selected->track_id;
+                                aim_message.observation_yaw_rad =
+                                    solution->observation_yaw_pitch_rad[0];
+                                aim_message.observation_pitch_rad =
+                                    solution->observation_yaw_pitch_rad[1];
+                                aim_message.position_pitch.x = solution->position_pitch_m[0];
+                                aim_message.position_pitch.y = solution->position_pitch_m[1];
+                                aim_message.position_pitch.z = solution->position_pitch_m[2];
+                                if (solution->ballistic_yaw_pitch_reference_rad) {
+                                    aim_message.ballistic_valid = true;
+                                    aim_message.ballistic_yaw_rad =
+                                        (*solution->ballistic_yaw_pitch_reference_rad)[0];
+                                    aim_message.ballistic_pitch_rad =
+                                        (*solution->ballistic_yaw_pitch_reference_rad)[1];
+                                    aim_message.flight_time_s = *solution->flight_time_s;
+                                }
+                            }
+                        }
+                    }
                     const auto finished = SteadyClock::now();
                     const double detect_ms =
                             std::chrono::duration<double, std::milli>(detected - start).count();
@@ -531,11 +601,13 @@ namespace auto_aim {
                     if (publish_armors) armor_publisher_->publish(armor_message);
                     if (tracked_publisher_->get_subscription_count() > 0)
                         tracked_publisher_->publish(tracked_message);
+                    if (aim_publisher_->get_subscription_count() > 0)
+                        aim_publisher_->publish(aim_message);
                     if (debug_enabled_ && preview_publisher_->get_subscription_count() > 0) {
                         DebugSnapshot snapshot;
                         snapshot.camera_connected = true;
                         snapshot.imu_available = imu_available;
-                        snapshot.tf_available = tf_available;
+                        snapshot.extrinsics_available = true;
                         snapshot.processing_state = "RUNNING";
                         snapshot.current_error = tracker_error_;
                         snapshot.camera_fps = sampled_camera_fps_;
@@ -789,12 +861,13 @@ namespace auto_aim {
         std::unique_ptr<Detector> detector_;
         std::unique_ptr<PoseSolver> pose_solver_;
         std::unique_ptr<Tracker> tracker_;
+        std::unique_ptr<AimSolver> aim_solver_;
         std::unique_ptr<DebugRenderer> debug_renderer_;
-        std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
-        std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
         std::unique_ptr<Camera> camera_;
         std::string device_, camera_frame_id_, camera_body_frame_id_;
-        std::string imu_topic_, imu_frame_id_;
+        std::string imu_topic_, imu_frame_id_, pitch_frame_id_, muzzle_frame_id_;
+        std::string imu_reference_frame_id_;
+        double projectile_speed_mps_ = 0;
         bool debug_enabled_ = true, publish_pose_array_ = false;
         Milliseconds imu_max_skew_{20};
         Milliseconds frame_timeout_{1000}, read_timeout_{100}, reconnect_period_{1000};
@@ -803,6 +876,7 @@ namespace auto_aim {
         rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr pose_publisher_;
         rclcpp::Publisher<interfaces::msg::ArmorPoseArray>::SharedPtr armor_publisher_;
         rclcpp::Publisher<interfaces::msg::TrackedTargetArray>::SharedPtr tracked_publisher_;
+        rclcpp::Publisher<interfaces::msg::AimSolution>::SharedPtr aim_publisher_;
         rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_subscription_;
         rclcpp::TimerBase::SharedPtr preview_timer_, status_timer_;
         sensor_msgs::msg::CompressedImage preview_message_;
