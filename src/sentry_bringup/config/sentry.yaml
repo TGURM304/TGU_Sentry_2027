@@ -116,7 +116,7 @@ auto_aim:
   debug_show_performance: true
   debug_show_frame_info: true
   debug_show_diagnostics: true
-  publish_pose_array: false
+  publish_armor_observations: false
 
 # 模型描述相对 sentry_bringup 安装目录，XML 相对模型描述文件
 detector:

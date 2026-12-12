@@ -13,6 +13,7 @@ namespace auto_aim {
         std::optional<bool> imu_available, extrinsics_available;
         std::string processing_state = "NO DATA", current_error, last_error;
         std::optional<double> camera_fps, processing_fps, debug_fps, processing_ms, image_age_ms;
+        std::optional<double> detect_ms, pose_ms, track_and_aim_ms;
         std::uint64_t replaced_frames = 0, failed_frames = 0, read_timeouts = 0;
         std::uint64_t reconnects = 0, encode_failures = 0;
         int image_width = 0, image_height = 0;

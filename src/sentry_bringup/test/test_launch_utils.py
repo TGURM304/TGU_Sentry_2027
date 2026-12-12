@@ -29,6 +29,8 @@ class LaunchConfigTest(unittest.TestCase):
         self.assertEqual(calibration['exposure_us'], 10000.0)
         self.assertEqual(aim['gain'], calibration['gain'])
         self.assertNotIn('gain', self.config['camera'])
+        self.assertFalse(aim['publish_armor_observations'])
+        self.assertNotIn('publish_pose_array', aim)
         self.assertEqual(aim['detector_device'], 'GPU')
         self.assertEqual(aim['detector_confidence_threshold'], 0.8)
         self.assertTrue(Path(aim['detector_config']).is_file())

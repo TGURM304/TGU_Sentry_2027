@@ -247,6 +247,9 @@ namespace auto_aim {
             row("Process FPS", show(snapshot.processing_fps, 1, "fps"));
             row("Debug FPS", show(snapshot.debug_fps, 1, "fps"));
             row("Process time", show(snapshot.processing_ms, 2, "ms"));
+            row("Detect", show(snapshot.detect_ms, 2, "ms"));
+            row("Pose", show(snapshot.pose_ms, 2, "ms"));
+            row("Track+aim", show(snapshot.track_and_aim_ms, 2, "ms"));
             row("Image age", show(snapshot.image_age_ms, 1, "ms"));
             row("Overwritten", std::to_string(snapshot.replaced_frames));
             row("Failures", std::to_string(snapshot.failed_frames));

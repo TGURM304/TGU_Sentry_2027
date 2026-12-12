@@ -27,7 +27,6 @@
 #include <vector>
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
-#include <geometry_msgs/msg/pose_array.hpp>
 #include <interfaces/msg/aim_solution.hpp>
 #include <interfaces/msg/armor_pose_array.hpp>
 #include <interfaces/msg/tracked_target_array.hpp>
@@ -190,7 +189,8 @@ namespace auto_aim {
             const int reconnect_ms = declare_parameter("reconnect_period_ms", 1000, descriptor);
             const int status_ms = declare_parameter("status_period_ms", 1000, descriptor);
             debug_enabled_ = declare_parameter("debug_enabled", true, descriptor);
-            publish_pose_array_ = declare_parameter("publish_pose_array", false, descriptor);
+            const bool publish_armor_observations =
+                    declare_parameter("publish_armor_observations", false, descriptor);
             const double debug_fps = declare_parameter("debug_fps", 30.0, descriptor);
             const int debug_jpeg_quality = declare_parameter("debug_jpeg_quality", 70, descriptor);
             DebugRendererConfig debug_config;
@@ -234,9 +234,9 @@ namespace auto_aim {
                 "~/debug/image/compressed", qos);
             status_publisher_ =
                     create_publisher<diagnostic_msgs::msg::DiagnosticArray>("~/status", 5);
-            if (publish_pose_array_)
-                pose_publisher_ = create_publisher<geometry_msgs::msg::PoseArray>("~/poses", qos);
-            armor_publisher_ = create_publisher<interfaces::msg::ArmorPoseArray>("~/armors", qos);
+            if (publish_armor_observations)
+                armor_publisher_ =
+                        create_publisher<interfaces::msg::ArmorPoseArray>("~/armors", qos);
             tracked_publisher_ =
                     create_publisher<interfaces::msg::TrackedTargetArray>("~/tracked", qos);
             aim_publisher_ = create_publisher<interfaces::msg::AimSolution>("~/aim", qos);
@@ -355,12 +355,11 @@ namespace auto_aim {
         void publish_empty_results(std_msgs::msg::Header header) {
             header.stamp = now();
             header.frame_id = camera_body_frame_id_;
-            geometry_msgs::msg::PoseArray poses;
-            poses.header = header;
-            if (pose_publisher_) pose_publisher_->publish(poses);
-            interfaces::msg::ArmorPoseArray armors;
-            armors.header = header;
-            armor_publisher_->publish(armors);
+            if (armor_publisher_) {
+                interfaces::msg::ArmorPoseArray armors;
+                armors.header = header;
+                armor_publisher_->publish(armors);
+            }
             tracked_publisher_->publish(
                 make_perception_output(TrackerResult{}, header, TrackerClock::time_point{}, false));
             interfaces::msg::AimSolution aim;
@@ -475,11 +474,8 @@ namespace auto_aim {
                     if (!tracking_available) tracker_transform = {};
                     auto poses = pose_solver_->solve(detections, image->camera.image.size());
                     const auto solved = SteadyClock::now();
-                    geometry_msgs::msg::PoseArray pose_message;
-                    pose_message.header = image->header;
-                    pose_message.header.frame_id = camera_body_frame_id_;
-                    interfaces::msg::ArmorPoseArray armor_message;
-                    armor_message.header = pose_message.header;
+                    auto observation_header = image->header;
+                    observation_header.frame_id = camera_body_frame_id_;
                     std::lock_guard lock(mutex_);
                     // 只让仍属当前连接且未超时的图像更新轨迹
                     if (!connected_ || image->connection_id != connection_id_ ||
@@ -495,14 +491,15 @@ namespace auto_aim {
                     last_tracking_compensated_ = tracking_available;
                     last_tracker_transform_ = tracker_transform;
                     poses = std::move(tracking.observed_armors);
-                    const bool publish_poses =
-                            pose_publisher_ && pose_publisher_->get_subscription_count() > 0;
-                    const bool publish_armors = armor_publisher_->get_subscription_count() > 0;
-                    if (publish_poses || publish_armors) {
-                        if (publish_poses) pose_message.poses.reserve(poses.size());
-                        if (publish_armors) armor_message.armors.reserve(poses.size());
+                    const bool publish_armors = armor_publisher_ &&
+                                                armor_publisher_->get_subscription_count() > 0;
+                    interfaces::msg::ArmorPoseArray armor_message;
+                    if (publish_armors) {
+                        armor_message.header = observation_header;
+                        armor_message.armors.reserve(poses.size());
                         for (const auto &armor: poses) {
-                            geometry_msgs::msg::Pose pose;
+                            auto &armor_pose = armor_message.armors.emplace_back();
+                            auto &pose = armor_pose.pose;
                             pose.position.x = armor.position_camera_m[0];
                             pose.position.y = armor.position_camera_m[1];
                             pose.position.z = armor.position_camera_m[2];
@@ -513,23 +510,17 @@ namespace auto_aim {
                             pose.orientation.x = quaternion.x;
                             pose.orientation.y = quaternion.y;
                             pose.orientation.z = quaternion.z;
-                            if (publish_poses) pose_message.poses.push_back(pose);
-                            if (publish_armors) {
-                                interfaces::msg::ArmorPose armor_pose;
-                                armor_pose.pose = pose;
-                                armor_pose.label = armor.detection.label;
-                                armor_pose.color = armor.detection.color;
-                                armor_pose.confidence = armor.detection.confidence;
-                                armor_pose.reprojection_rms_px = armor.reprojection_rms_px;
-                                armor_pose.yaw_valid = armor.yaw_camera_rad.has_value();
-                                armor_pose.yaw_camera_rad = armor.yaw_camera_rad.value_or(0);
-                                armor_pose.armor_type = armor_type_message(armor.detection.type);
-                                armor_message.armors.push_back(std::move(armor_pose));
-                            }
+                            armor_pose.label = armor.detection.label;
+                            armor_pose.color = armor.detection.color;
+                            armor_pose.confidence = armor.detection.confidence;
+                            armor_pose.reprojection_rms_px = armor.reprojection_rms_px;
+                            armor_pose.yaw_valid = armor.yaw_camera_rad.has_value();
+                            armor_pose.yaw_camera_rad = armor.yaw_camera_rad.value_or(0);
+                            armor_pose.armor_type = armor_type_message(armor.detection.type);
                         }
                     }
                     auto tracked_message =
-                            make_perception_output(tracking, pose_message.header,
+                            make_perception_output(tracking, observation_header,
                                                    image->camera.received_at, tracking_available);
                     const bool selected_observed = tracked_message.selected_observed;
                     interfaces::msg::AimSolution aim_message;
@@ -597,7 +588,6 @@ namespace auto_aim {
                     latency_ms_ = latency_ms;
                     last_processed_at_ = finished;
                     error_.clear();
-                    if (publish_poses) pose_publisher_->publish(pose_message);
                     if (publish_armors) armor_publisher_->publish(armor_message);
                     if (tracked_publisher_->get_subscription_count() > 0)
                         tracked_publisher_->publish(tracked_message);
@@ -615,6 +605,9 @@ namespace auto_aim {
                         snapshot.debug_fps = sampled_debug_fps_;
                         snapshot.processing_ms =
                                 std::chrono::duration<double, std::milli>(finished - start).count();
+                        snapshot.detect_ms = detect_ms;
+                        snapshot.pose_ms = pose_ms;
+                        snapshot.track_and_aim_ms = track_ms;
                         snapshot.image_age_ms = latency_ms;
                         snapshot.replaced_frames = replaced_frames_;
                         snapshot.failed_frames = failed_frames_;
@@ -868,12 +861,11 @@ namespace auto_aim {
         std::string imu_topic_, imu_frame_id_, pitch_frame_id_, muzzle_frame_id_;
         std::string imu_reference_frame_id_;
         double projectile_speed_mps_ = 0;
-        bool debug_enabled_ = true, publish_pose_array_ = false;
+        bool debug_enabled_ = true;
         Milliseconds imu_max_skew_{20};
         Milliseconds frame_timeout_{1000}, read_timeout_{100}, reconnect_period_{1000};
         rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr preview_publisher_;
         rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr status_publisher_;
-        rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr pose_publisher_;
         rclcpp::Publisher<interfaces::msg::ArmorPoseArray>::SharedPtr armor_publisher_;
         rclcpp::Publisher<interfaces::msg::TrackedTargetArray>::SharedPtr tracked_publisher_;
         rclcpp::Publisher<interfaces::msg::AimSolution>::SharedPtr aim_publisher_;

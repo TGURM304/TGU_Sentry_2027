@@ -51,13 +51,12 @@ flowchart TB
         latest["最新帧交换<br/>处理线程只取当前帧"]
         inference["Detector 神经网络通道<br/>OpenVINO 推理与后处理"]
         pnp["PoseSolver<br/>灯条四角点 + 内参 + 装甲板尺寸<br/>平面 PnP、解选择与重投影检查"]
-        armor_topic["/auto_aim/armors<br/>interfaces/ArmorPoseArray"]
+        armor_topic["/auto_aim/armors<br/>interfaces/ArmorPoseArray<br/>可选原始观测，默认关闭"]
         tracker["Tracker<br/>同类一对一关联、生命周期<br/>位置速度滤波、目标锁定与切换"]
         perception_output["make_perception_output<br/>同帧 TrackerResult 转换<br/>失效时发布空结果"]
         tracked_topic["/auto_aim/tracked<br/>interfaces/TrackedTargetArray<br/>相机系位置 m 与相对速度 m/s"]
         aim_solution["/auto_aim/aim<br/>观察角、参考系弹道角与飞行时间<br/>仅发布，不接运动与击发"]
-        pose_topic["/auto_aim/poses<br/>geometry_msgs/PoseArray<br/>兼容接口，默认关闭"]
-        debug_render["DebugRenderer<br/>同帧装甲板与选中目标观测方位<br/>相机系 yaw 左正、pitch 上正、图像时间<br/>状态面板与 JPEG 编码"]
+        debug_render["DebugRenderer<br/>同帧装甲板与选中目标观测方位<br/>相机系 yaw 左正、pitch 上正、图像时间<br/>状态、阶段耗时与 JPEG 编码"]
         debug_topic["/auto_aim/debug/image/compressed<br/>sensor_msgs/CompressedImage"]
         aim_status["/auto_aim/status<br/>diagnostic_msgs/DiagnosticArray"]
     end
@@ -127,10 +126,9 @@ flowchart TB
     preview_joints -. "预览模式替代真实关节反馈" .-> rsp
 
     camera_hw --> camera_sdk --> capture --> latest --> inference --> pnp
-    pnp --> armor_topic
+    pnp -. "publish_armor_observations 开启" .-> armor_topic
     pnp --> tracker --> perception_output --> tracked_topic
     tracker --> aim_solution
-    pnp -. "按参数启用" .-> pose_topic
     robot_imu -. "可用时使用图像时刻姿态" .-> tracker
     config_all -. "相机与 IMU 安装外参" .-> tracker
     latest --> debug_render
@@ -155,7 +153,7 @@ flowchart TB
     cal_result -. "人工录入标定参数" .-> config_all
 
     debug_topic --> foxglove
-    armor_topic --> foxglove
+    armor_topic -. "开启后可见" .-> foxglove
     tracked_topic --> foxglove
     aim_solution --> foxglove
     aim_status --> foxglove
@@ -175,6 +173,8 @@ flowchart TB
 `robot_state`、`robot_state_publisher`、`robot_model_preview`、`auto_aim`、`detector`、
 `motion_control`、`camera_calibration` 和 `foxglove` 配置
 `common.nodes` 控制整车入口中的节点，单模块调试时将其他节点开关设为 `false`
+`auto_aim.publish_armor_observations` 默认关闭，可在需要逐帧检查装甲板位姿时开启并重启节点
+`/auto_aim/poses` 已删除，外部 Foxglove 布局或订阅脚本需改用 `/auto_aim/armors` 或 `/auto_aim/tracked`
 标定入口独立使用相机，不和自瞄同时启动
 修改参数后重新启动，两个入口均可用 `config_file:=/绝对路径/自定义.yaml` 指定配置
 
