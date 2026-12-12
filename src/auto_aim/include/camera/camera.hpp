@@ -44,20 +44,13 @@ namespace auto_aim {
 
         bool is_connected() const;
 
-        // 超时返回 nullopt，其他错误抛出异常，超时不会关闭相机
-        std::optional<CameraFrame> read(
-            std::chrono::milliseconds timeout = std::chrono::milliseconds{100});
-
         // 返回图像借用 storage，使用期间不得修改、释放或重新分配 storage
         // 同尺寸时复用容量，SDK 直接写入该缓冲区
-        std::optional<CameraFrame> read(
-            std::vector<std::uint8_t> &storage,
-            std::chrono::milliseconds timeout = std::chrono::milliseconds{100});
+        std::optional<CameraFrame>
+        read(std::vector<std::uint8_t> &storage,
+             std::chrono::milliseconds timeout = std::chrono::milliseconds{100});
 
     private:
-        std::optional<CameraFrame> read_frame(
-            std::vector<std::uint8_t> *storage, std::chrono::milliseconds timeout);
-
         CameraConfig config_;
         void *handle_ = nullptr;
         bool opened_ = false;

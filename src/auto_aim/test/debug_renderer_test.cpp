@@ -68,8 +68,7 @@ namespace auto_aim {
         ArmorPose pose;
         pose.position_camera_m = {1, 0, 0};
         const cv::Matx33d pnp_from_armor(0, 1, 0, 0, 0, -1, -1, 0, 0);
-        cv::Rodrigues(optical_to_camera * rotation_optical * pnp_from_armor,
-                      pose.rotation_vector);
+        cv::Rodrigues(optical_to_camera * rotation_optical * pnp_from_armor, pose.rotation_vector);
         cv::Mat output;
         renderer.render(image, {}, {pose}, snapshot, output);
         EXPECT_EQ(output.at<cv::Vec3b>(240, 320), cv::Vec3b(0, 0, 255));
@@ -142,4 +141,4 @@ namespace auto_aim {
             EXPECT_EQ(output.at<cv::Vec3b>(240, 310), cv::Vec3b(0, 0, 0));
         }
     }
-}
+} // namespace auto_aim

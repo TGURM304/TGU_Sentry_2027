@@ -54,14 +54,12 @@ namespace auto_aim {
         explicit Tracker(TrackerConfig config = {});
 
         TrackerResult update(const std::vector<ArmorPose> &armors,
-                             TrackerClock::time_point captured_at,
-                             std::uint64_t connection_id,
+                             TrackerClock::time_point captured_at, std::uint64_t connection_id,
                              const TrackerFrameTransform &transform = {});
 
         void reset();
 
-        void rebase(const TrackerFrameTransform &previous,
-                    const TrackerFrameTransform &current);
+        void rebase(const TrackerFrameTransform &previous, const TrackerFrameTransform &current);
 
     private:
         struct Track {
@@ -83,4 +81,4 @@ namespace auto_aim {
         std::optional<TrackerClock::time_point> last_frame_at_;
         std::uint64_t next_track_id_ = 1;
     };
-}
+} // namespace auto_aim

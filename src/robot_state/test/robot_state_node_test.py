@@ -26,7 +26,6 @@ class RobotStateNodeTest(unittest.TestCase):
         self.node = rclpy.create_node('robot_state_node_test')
         self.addCleanup(self.node.destroy_node)
         self.imu_pub = self.node.create_publisher(Imu, '/host_comm/imu', qos_profile_sensor_data)
-        self.host_pub = self.node.create_publisher(DiagnosticArray, '/host_comm/status', 5)
         self.joint_pub = self.node.create_publisher(JointState, '/host_comm/joint_states', qos_profile_sensor_data)
         self.output = []
         self.joints = []
@@ -42,16 +41,14 @@ class RobotStateNodeTest(unittest.TestCase):
             '-p', 'history_retention_ms:=1000',
             '-p', 'imu_timeout_ms:=300',
             '-p', 'joint_timeout_ms:=300',
-            '-p', 'comm_timeout_ms:=300',
             '-p', 'status_period_ms:=50',
             *self.node_parameters,
         ], stdout=self.log, stderr=subprocess.STDOUT,
             env=dict(os.environ, ROS_LOG_DIR=self.directory.name))
         self.addCleanup(self.stop_process)
-        self.wait(lambda: len(self.report) == 4 and
+        self.wait(lambda: len(self.report) == 2 and
                           self.imu_pub.get_subscription_count() == 1 and
-                          self.joint_pub.get_subscription_count() == 1 and
-                          self.host_pub.get_subscription_count() == 1)
+                          self.joint_pub.get_subscription_count() == 1)
 
     def stop_process(self):
         if self.process.poll() is None:
@@ -101,24 +98,8 @@ class RobotStateNodeTest(unittest.TestCase):
         self.send_imu()
         self.wait(lambda: len(self.output) > 0)
 
-    def send_host_status(self, connected):
-        message = DiagnosticArray()
-        entry = DiagnosticStatus()
-        entry.name = '/host_comm/serial'
-        entry.level = DiagnosticStatus.OK if connected else DiagnosticStatus.ERROR
-        from diagnostic_msgs.msg import KeyValue
-        entry.values = [KeyValue(key='connected', value='1' if connected else '0')]
-        message.status = [entry]
-        self.host_pub.publish(message)
-
     def test_health_invalid_recovery_timeout_and_bounded_history(self):
         self.assertEqual(self.report['imu'].level, DiagnosticStatus.WARN)
-        self.assertEqual(self.report['localization'].level, DiagnosticStatus.WARN)
-        self.assertEqual(self.report['communication'].level, DiagnosticStatus.WARN)
-        self.send_host_status(False)
-        self.wait(lambda: self.report['communication'].level == DiagnosticStatus.ERROR)
-        self.send_host_status(True)
-        self.wait(lambda: self.report['communication'].level == DiagnosticStatus.OK)
         self.send_imu()
         self.wait(lambda: len(self.output) == 1 and self.report['imu'].level == DiagnosticStatus.OK)
         self.assertEqual(self.values('imu')['stamp_source'], 'host_receive_time')
@@ -130,11 +111,9 @@ class RobotStateNodeTest(unittest.TestCase):
         self.wait(lambda: len(self.output) == 2 and self.report['imu'].level == DiagnosticStatus.OK)
         self.send_imu()
         self.wait(lambda: len(self.output) == 3 and self.values('imu')['history_size'] == '2')
-        self.assertEqual(self.report['localization'].level, DiagnosticStatus.WARN)
         self.assertEqual(self.node.count_publishers('/tf'), 0)
         self.assertEqual(self.node.count_publishers('/tf_static'), 0)
-        self.wait(lambda: self.report['imu'].level == DiagnosticStatus.STALE and
-                          self.report['communication'].level == DiagnosticStatus.STALE)
+        self.wait(lambda: self.report['imu'].level == DiagnosticStatus.STALE)
         self.assertEqual(self.values('imu')['timed_out'], '1')
 
     def test_joint_feedback_validation_timeout_and_imu_independence(self):

@@ -12,14 +12,19 @@ namespace {
         auto_aim::PoseSolverConfig result;
         result.image_size = {1440, 1080};
         result.camera_matrix = {
-            1804.732870826014, 0, 699.2553888553208,
-            0, 1801.5524133344552, 565.5724890898845,
-            0, 0, 1
+            1804.732870826014,
+            0,
+            699.2553888553208,
+            0,
+            1801.5524133344552,
+            565.5724890898845,
+            0,
+            0,
+            1
         };
         result.distortion = {
-            -0.07872401754824426, 0.13600600141212216,
-            -0.0003433336633584451, -0.00020620460656843034,
-            -0.011610267305318868
+            -0.07872401754824426, 0.13600600141212216, -0.0003433336633584451,
+            -0.00020620460656843034, -0.011610267305318868
         };
         result.small_armor_width_m = 0.135;
         result.big_armor_width_m = 0.230;
@@ -31,18 +36,19 @@ namespace {
     auto_aim::ArmorDetection detection(auto_aim::ArmorType type, cv::Vec3d translation,
                                        cv::Vec3d rotation = {0.05, -0.1, 0.02}) {
         const auto setup = config();
-        const double width = type == auto_aim::ArmorType::big
-                                 ? setup.big_armor_width_m
-                                 : setup.small_armor_width_m;
+        const double width =
+                type == auto_aim::ArmorType::big ? setup.big_armor_width_m : setup.small_armor_width_m;
         const float half_width = static_cast<float>(width / 2);
         const float half_height = static_cast<float>(setup.lightbar_length_m / 2);
         const std::vector<cv::Point3f> points{
-            {-half_width, -half_height, 0}, {half_width, -half_height, 0},
-            {half_width, half_height, 0}, {-half_width, half_height, 0}
+            {-half_width, -half_height, 0},
+            {half_width, -half_height, 0},
+            {half_width, half_height, 0},
+            {-half_width, half_height, 0}
         };
         std::vector<cv::Point2f> projected;
-        cv::projectPoints(points, rotation, translation, setup.camera_matrix,
-                          setup.distortion, projected);
+        cv::projectPoints(points, rotation, translation, setup.camera_matrix, setup.distortion,
+                          projected);
         auto_aim::ArmorDetection result;
         std::copy(projected.begin(), projected.end(), result.corners.begin());
         result.type = type;
@@ -58,7 +64,8 @@ namespace {
         const auto poses = solver.solve({
                                             detection(auto_aim::ArmorType::small, {0.1, -0.04, 2.0}),
                                             detection(auto_aim::ArmorType::big, {-0.2, 0.03, 3.0})
-                                        }, {1440, 1080});
+                                        },
+                                        {1440, 1080});
         ASSERT_EQ(poses.size(), 2U);
         EXPECT_EQ(poses[0].detection.label, "three");
         EXPECT_EQ(poses[0].detection.color, "red");
@@ -68,11 +75,7 @@ namespace {
         EXPECT_NEAR(poses[1].position_camera_m[0], 3.0, 1e-3);
         EXPECT_NEAR(poses[1].position_camera_m[1], 0.2, 1e-3);
         EXPECT_NEAR(poses[1].position_camera_m[2], -0.03, 1e-3);
-        const cv::Matx33d optical_to_camera{
-            0, 0, 1,
-            -1, 0, 0,
-            0, -1, 0
-        };
+        const cv::Matx33d optical_to_camera{0, 0, 1, -1, 0, 0, 0, -1, 0};
         cv::Matx33d actual_rotation;
         cv::Matx33d expected_optical_rotation;
         cv::Rodrigues(poses[0].rotation_vector, actual_rotation);
@@ -91,9 +94,8 @@ namespace {
     TEST(PoseSolverTest, FrontFacingArmorUsesOutwardRightUpFrame) {
         auto setup = config();
         const auto_aim::PoseSolver solver(setup);
-        const auto poses = solver.solve({
-                                            detection(auto_aim::ArmorType::small, {0, 0, 2}, {0, 0, 0})
-                                        }, {1440, 1080});
+        const auto poses = solver.solve(
+            {detection(auto_aim::ArmorType::small, {0, 0, 2}, {0, 0, 0})}, {1440, 1080});
         ASSERT_EQ(poses.size(), 1U);
         cv::Matx33d rotation;
         cv::Rodrigues(poses[0].rotation_vector, rotation);
@@ -106,11 +108,8 @@ namespace {
         const auto_aim::PoseSolver solver(config());
         auto unknown = detection(auto_aim::ArmorType::small, {0, 0, 2});
         unknown.type = auto_aim::ArmorType::unknown;
-        auto degenerate = detection(auto_aim::ArmorType::small, {0, 0, 2});
-        degenerate.corners.fill({100, 100});
-        const auto poses = solver.solve({
-                                            unknown, degenerate, detection(auto_aim::ArmorType::small, {0, 0, 2})
-                                        }, {1440, 1080});
+        const auto poses =
+                solver.solve({unknown, detection(auto_aim::ArmorType::small, {0, 0, 2})}, {1440, 1080});
         ASSERT_EQ(poses.size(), 1U);
         EXPECT_NEAR(poses.front().position_camera_m[0], 2.0, 1e-3);
     }
@@ -119,10 +118,8 @@ namespace {
         const auto_aim::PoseSolver solver(config());
         auto target = detection(auto_aim::ArmorType::small, {0, 0, 0.32});
         target.corners = {
-            cv::Point2f{344.0F, 352.5F},
-            cv::Point2f{1094.3F, 502.8F},
-            cv::Point2f{1033.8F, 817.3F},
-            cv::Point2f{290.4F, 667.0F}
+            cv::Point2f{344.0F, 352.5F}, cv::Point2f{1094.3F, 502.8F},
+            cv::Point2f{1033.8F, 817.3F}, cv::Point2f{290.4F, 667.0F}
         };
         const auto poses = solver.solve({target}, {1440, 1080});
         ASSERT_EQ(poses.size(), 1U);
@@ -135,16 +132,14 @@ namespace {
         setup.max_reprojection_rms_px = 6.3;
         const auto_aim::PoseSolver solver(setup);
 
-        auto near = detection(auto_aim::ArmorType::small, {0, 0, 0.32},
-                              {0.06, -0.23, 0.02});
+        auto near = detection(auto_aim::ArmorType::small, {0, 0, 0.32}, {0.06, -0.23, 0.02});
         near.corners[0] += cv::Point2f{30, -18};
         const auto near_poses = solver.solve({near}, setup.image_size);
         ASSERT_EQ(near_poses.size(), 1U);
         EXPECT_GT(near_poses[0].reprojection_rms_px, setup.max_reprojection_rms_px);
         EXPECT_NEAR(near_poses[0].position_camera_m[0], 0.32, 0.02);
 
-        auto far = detection(auto_aim::ArmorType::small, {0, 0, 1.2},
-                             {0.06, -0.23, 0.02});
+        auto far = detection(auto_aim::ArmorType::small, {0, 0, 1.2}, {0.06, -0.23, 0.02});
         far.corners[0] += cv::Point2f{30, -18};
         EXPECT_TRUE(solver.solve({far}, setup.image_size).empty());
     }
@@ -174,27 +169,24 @@ namespace {
         for (double pitch_deg: {-30.0, 0.0, 15.0, 30.0, 45.0}) {
             const double pitch = pitch_deg * CV_PI / 180;
             const double cp = std::cos(pitch), sp = std::sin(pitch);
-            const cv::Matx33d mounting(-sy, -cy * sp, -cy * cp,
-                                       cy, -sy * sp, -sy * cp,
-                                       0, -cp, sp);
+            const cv::Matx33d mounting(-sy, -cy * sp, -cy * cp, cy, -sy * sp, -sy * cp, 0, -cp, sp);
             for (double roll_deg: {-15.0, 0.0, 15.0}) {
                 cv::Matx33d roll;
                 cv::Rodrigues(cv::Vec3d(roll_deg * CV_PI / 180, 0, 0), roll);
                 const cv::Matx33d expected = mounting * pnp_from_armor * roll;
                 cv::Vec3d optical_rotation;
-                cv::Rodrigues(optical_to_camera.t() * expected *
-                              pnp_from_armor.t(), optical_rotation);
-                const auto poses = solver.solve({
-                                                    detection(auto_aim::ArmorType::small, optical_position,
-                                                              optical_rotation)
-                                                }, setup.image_size);
+                cv::Rodrigues(optical_to_camera.t() * expected * pnp_from_armor.t(),
+                              optical_rotation);
+                const auto poses = solver.solve(
+                    {detection(auto_aim::ArmorType::small, optical_position, optical_rotation)},
+                    setup.image_size);
                 ASSERT_EQ(poses.size(), 1U) << pitch_deg << " " << roll_deg;
                 cv::Matx33d actual;
                 cv::Rodrigues(poses[0].rotation_vector, actual);
-                EXPECT_LT(cv::norm(actual - expected), 0.02)
-                        << pitch_deg << " " << roll_deg;
-                EXPECT_LT(cv::norm(poses[0].position_camera_m -
-                                   optical_to_camera * optical_position), 0.002);
+                EXPECT_LT(cv::norm(actual - expected), 0.02) << pitch_deg << " " << roll_deg;
+                EXPECT_LT(
+                    cv::norm(poses[0].position_camera_m - optical_to_camera * optical_position),
+                    0.002);
                 EXPECT_LT(poses[0].reprojection_rms_px, 0.1);
                 EXPECT_TRUE(poses[0].yaw_camera_rad.has_value());
             }
@@ -204,14 +196,12 @@ namespace {
     TEST(PoseSolverTest, ExposesPlanarAlternativeForTemporalSelection) {
         const auto setup = config();
         const auto_aim::PoseSolver solver(setup);
-        const auto poses = solver.solve({
-                                            detection(auto_aim::ArmorType::small, {0.02, -0.01, 1.2},
-                                                      {0.05, -0.1, 0.02})
-                                        }, setup.image_size);
+        const auto poses = solver.solve(
+            {detection(auto_aim::ArmorType::small, {0.02, -0.01, 1.2}, {0.05, -0.1, 0.02})},
+            setup.image_size);
         ASSERT_EQ(poses.size(), 1U);
         ASSERT_TRUE(poses[0].alternative.has_value());
-        EXPECT_LE(poses[0].reprojection_rms_px,
-                  poses[0].alternative->reprojection_rms_px);
+        EXPECT_LE(poses[0].reprojection_rms_px, poses[0].alternative->reprojection_rms_px);
         EXPECT_TRUE(poses[0].yaw_camera_rad.has_value());
         EXPECT_TRUE(poses[0].alternative->yaw_camera_rad.has_value());
     }
@@ -221,9 +211,8 @@ namespace {
         const auto_aim::PoseSolver solver(setup);
         for (double depth: {0.6, 1.2, 2.5}) {
             for (double angle: {-0.45, 0.0, 0.45}) {
-                const auto target = detection(
-                    auto_aim::ArmorType::small, {0.05, -0.02, depth},
-                    {0.03, angle, 0.02});
+                const auto target = detection(auto_aim::ArmorType::small, {0.05, -0.02, depth},
+                                              {0.03, angle, 0.02});
                 const auto poses = solver.solve({target}, setup.image_size);
                 ASSERT_EQ(poses.size(), 1U);
                 cv::Matx33d rotation;
@@ -239,4 +228,4 @@ namespace {
         const auto_aim::PoseSolver solver(config());
         EXPECT_THROW(solver.solve({}, {960, 720}), std::invalid_argument);
     }
-}
+} // namespace

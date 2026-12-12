@@ -20,4 +20,4 @@ namespace robot_state {
         tf2::Quaternion target_to_input_;
         std::string target_frame_id_;
     };
-}
+} // namespace robot_state

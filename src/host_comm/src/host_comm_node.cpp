@@ -35,9 +35,19 @@ namespace host_comm {
     using ConnectionState = interfaces::msg::ConnectionState;
     using MotionRequest = interfaces::msg::MotionRequest;
 
+    bool valid_stamp(const builtin_interfaces::msg::Time &stamp) {
+        return stamp.sec >= 0 && stamp.nanosec < 1'000'000'000U;
+    }
+
+    template<typename T>
+    void add_diagnostic_number(DiagnosticStatus &status, std::string key, T value) {
+        auto &item = status.values.emplace_back();
+        item.key = std::move(key);
+        item.value = std::to_string(value);
+    }
+
     // 下位机协议和保护机制确认后再开放实际发送
     constexpr bool motion_tx_enabled = false;
-    constexpr std::uint16_t max_motion_validity_ms = 200;
 
     class HostCommNode final : public rclcpp::Node {
     public:
@@ -45,7 +55,8 @@ namespace host_comm {
             load_parameters();
             // 在此添加遥测发布者与对应的数据包处理函数
             imu_publisher_ = create_publisher<ImuMessage>("~/imu", rclcpp::SensorDataQoS());
-            joint_publisher_ = create_publisher<JointMessage>("~/joint_states", rclcpp::SensorDataQoS().keep_last(1));
+            joint_publisher_ = create_publisher<JointMessage>("~/joint_states",
+                                                              rclcpp::SensorDataQoS().keep_last(1));
             status_publisher_ = create_publisher<DiagnosticArray>("~/status", 5);
             connection_publisher_ = create_publisher<ConnectionState>("~/connection", 5);
             motion_subscription_ = create_subscription<MotionRequest>(
@@ -57,10 +68,6 @@ namespace host_comm {
 
             io_timer_ = create_wall_timer(poll_period_, [this] { poll_serial(); });
             status_timer_ = create_wall_timer(status_period_, [this] { publish_status(); });
-        }
-
-        ~HostCommNode() override {
-            host_serial::close();
         }
 
     private:
@@ -83,8 +90,10 @@ namespace host_comm {
             status_period_ = period("status_period_ms", 500);
             imu_timeout_ = period("imu_timeout_ms", 500);
 
-            imu_frame_id_ = declare_parameter("imu_frame_id", std::string("imu_link"), startup_only);
-            big_yaw_feedback_available_ = declare_parameter("big_yaw_feedback_available", false, startup_only);
+            imu_frame_id_ =
+                    declare_parameter("imu_frame_id", std::string("imu_link"), startup_only);
+            big_yaw_feedback_available_ =
+                    declare_parameter("big_yaw_feedback_available", false, startup_only);
 
             if (device_.empty() || imu_frame_id_.empty()) {
                 throw std::invalid_argument("device and imu_frame_id must be nonempty");
@@ -94,9 +103,9 @@ namespace host_comm {
         template<typename Packet>
         void add_receiver(void (HostCommNode::*publish)(const Packet &)) {
             Packet packet{};
-            host_serial::receive(packet);
+            receiver_.receive(packet);
             receivers_.emplace_back([this, packet, publish]() mutable {
-                if (host_serial::receive(packet)) {
+                if (receiver_.receive(packet)) {
                     (this->*publish)(packet);
                 }
             });
@@ -122,10 +131,10 @@ namespace host_comm {
         }
 
         void poll_serial() {
-            if (!host_serial::is_open()) {
+            if (!serial_.is_open()) {
                 if (SteadyClock::now() < next_open_) return;
                 try {
-                    host_serial::init(device_, baud_rate_);
+                    serial_.init(device_, baud_rate_);
                     last_imu_at_ = SteadyClock::now();
                     last_mcu_timestamp_.reset();
                     last_gimbal_timestamp_.reset();
@@ -133,7 +142,8 @@ namespace host_comm {
                     ++sessions_;
                     session_id_ = static_cast<std::uint64_t>(
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            SteadyClock::now().time_since_epoch()).count());
+                            SteadyClock::now().time_since_epoch())
+                        .count());
                     publish_connection(true);
                     RCLCPP_INFO(get_logger(), "Serial input connected: %s", device_.c_str());
                 } catch (const std::system_error &error) {
@@ -141,7 +151,7 @@ namespace host_comm {
                 }
                 return;
             }
-            if (!host_serial::process_rx()) {
+            if (!serial_.process_rx()) {
                 connection_failed("Serial input disconnected");
                 return;
             }
@@ -218,17 +228,20 @@ namespace host_comm {
 
         void receive_motion(const MotionRequest &message) {
             const auto current_time = now();
-            const auto header_stamp = rclcpp::Time(message.header.stamp);
-            if (message.header.frame_id != "base_link" || !host_serial::is_open() ||
+            if (message.header.frame_id != "base_link" || !serial_.is_open() ||
                 message.session_id == 0 || message.session_id != session_id_ ||
-                header_stamp.nanoseconds() <= 0 || header_stamp > current_time ||
-                current_time - header_stamp > rclcpp::Duration::from_nanoseconds(200'000'000)) {
+                !valid_stamp(message.header.stamp)) {
+                rejected_motion_ += message.chassis_valid + message.gimbal_valid;
+                return;
+            }
+            const auto header_stamp = rclcpp::Time(message.header.stamp);
+            if (header_stamp.nanoseconds() <= 0 || header_stamp > current_time) {
                 rejected_motion_ += message.chassis_valid + message.gimbal_valid;
                 return;
             }
 
             const auto expires_in_ms = [current_time](const builtin_interfaces::msg::Time &stamp) {
-                if (stamp.sec <= 0 || stamp.nanosec >= 1'000'000'000U) return std::int64_t{0};
+                if (!valid_stamp(stamp) || stamp.sec == 0) return std::int64_t{0};
                 return (rclcpp::Time(stamp) - current_time).nanoseconds() / 1'000'000;
             };
             const auto finite_float = [](double value) {
@@ -241,41 +254,29 @@ namespace host_comm {
                 const auto &angular = message.chassis_velocity.angular;
                 const auto remaining = expires_in_ms(message.chassis_expires_at);
                 if (remaining <= 0 || !finite_float(linear.x) || !finite_float(linear.y) ||
-                    !finite_float(angular.z) || linear.z != 0.0 || angular.x != 0.0 || angular.y != 0.0) {
+                    !finite_float(angular.z) || linear.z != 0.0 || angular.x != 0.0 ||
+                    angular.y != 0.0) {
                     ++rejected_motion_;
                 } else {
                     host_packets::ChassisCommand packet{};
                     packet.sequence = ++chassis_sequence_;
-                    packet.valid_for_ms = static_cast<std::uint16_t>(
-                        std::min<std::int64_t>(remaining, max_motion_validity_ms));
+                    packet.valid_for_ms = static_cast<std::uint16_t>(std::min<std::int64_t>(
+                        remaining, std::numeric_limits<std::uint16_t>::max()));
                     packet.forward_mps = static_cast<float>(linear.x);
                     packet.left_mps = static_cast<float>(linear.y);
                     packet.yaw_rate_radps = static_cast<float>(angular.z);
                     ++prepared_chassis_;
                     if constexpr (motion_tx_enabled) {
-                        if (!host_serial::send(packet)) connection_failed("Chassis command send failed");
+                        if (!serial_.send(packet)) connection_failed("Chassis command send failed");
                     }
                 }
             }
 
-            if (message.gimbal_valid) {
-                const auto remaining = expires_in_ms(message.gimbal_expires_at);
-                const auto &reference = message.gimbal_reference_time;
-                const bool valid_reference = reference.sec > 0 && reference.nanosec < 1'000'000'000U &&
-                                             message.gimbal_reference_frame_id == "base_link" &&
-                                             rclcpp::Time(reference) <= header_stamp +
-                                             rclcpp::Duration::from_nanoseconds(50'000'000);
-                const bool valid = valid_reference && remaining > 0 &&
-                                   (message.yaw_valid || message.pitch_valid) &&
-                                   (!message.yaw_valid || finite_float(message.yaw_delta_rad)) &&
-                                   (!message.pitch_valid || finite_float(message.pitch_delta_rad));
-                if (valid) ++unsupported_gimbal_requests_;
-                else ++rejected_motion_;
-            }
+            if (message.gimbal_valid) ++unsupported_gimbal_requests_;
         }
 
         void publish_status() {
-            publish_connection(host_serial::is_open());
+            publish_connection(serial_.is_open());
             DiagnosticArray message;
             message.header.stamp = now();
             auto &status = message.status.emplace_back();
@@ -283,7 +284,7 @@ namespace host_comm {
             status.hardware_id = device_;
             const auto time = SteadyClock::now();
 
-            const bool connected = host_serial::is_open();
+            const bool connected = serial_.is_open();
             if (!connected) {
                 status.level = DiagnosticStatus::ERROR;
                 status.message = connection_error_;
@@ -298,41 +299,40 @@ namespace host_comm {
                 status.message = "Receiving IMU";
             }
 
-            const auto add = [&status](const char *key, const auto &value) {
-                auto &item = status.values.emplace_back();
-                item.key = key;
-                item.value = std::to_string(value);
-            };
-            const auto counters = host_serial::stats();
-            add("connected", connected);
-            add("sessions", sessions_);
-            add("session_id", session_id_);
-            add("rx_bytes", counters.rx_bytes);
-            add("received", counters.received);
-            add("overwritten", counters.overwritten);
-            add("unknown_id", counters.unknown_id);
-            add("bad_length", counters.bad_length);
-            add("bad_crc", counters.bad_crc);
-            add("incomplete", counters.incomplete);
-            add("registration_failed", counters.registration_failed);
-            add("tx_frames", counters.tx_frames);
-            add("tx_bytes", counters.tx_bytes);
-            add("tx_failed", counters.tx_failed);
-            add("motion_tx_enabled", motion_tx_enabled);
-            add("prepared_chassis", prepared_chassis_);
-            add("unsupported_gimbal_requests", unsupported_gimbal_requests_);
-            add("rejected_motion", rejected_motion_);
-            add("published_imu", published_imu_);
-            add("invalid_imu", invalid_imu_);
-            add("published_joint_states", published_joint_states_);
-            add("invalid_joint_states", invalid_joint_states_);
-            add("invalid_joint_values", invalid_joint_values_);
-            add("big_yaw_feedback_available", big_yaw_feedback_available_);
+            const auto counters = receiver_.stats();
+            add_diagnostic_number(status, "connected", connected);
+            add_diagnostic_number(status, "sessions", sessions_);
+            add_diagnostic_number(status, "session_id", session_id_);
+            add_diagnostic_number(status, "rx_bytes", counters.rx_bytes);
+            add_diagnostic_number(status, "received", counters.received);
+            add_diagnostic_number(status, "overwritten", counters.overwritten);
+            add_diagnostic_number(status, "unknown_id", counters.unknown_id);
+            add_diagnostic_number(status, "bad_length", counters.bad_length);
+            add_diagnostic_number(status, "bad_crc", counters.bad_crc);
+            add_diagnostic_number(status, "incomplete", counters.incomplete);
+            add_diagnostic_number(status, "registration_failed", counters.registration_failed);
+            add_diagnostic_number(status, "tx_frames", counters.tx_frames);
+            add_diagnostic_number(status, "tx_bytes", counters.tx_bytes);
+            add_diagnostic_number(status, "tx_failed", counters.tx_failed);
+            add_diagnostic_number(status, "motion_tx_enabled", motion_tx_enabled);
+            add_diagnostic_number(status, "prepared_chassis", prepared_chassis_);
+            add_diagnostic_number(status, "unsupported_gimbal_requests",
+                                  unsupported_gimbal_requests_);
+            add_diagnostic_number(status, "rejected_motion", rejected_motion_);
+            add_diagnostic_number(status, "published_imu", published_imu_);
+            add_diagnostic_number(status, "invalid_imu", invalid_imu_);
+            add_diagnostic_number(status, "published_joint_states", published_joint_states_);
+            add_diagnostic_number(status, "invalid_joint_states", invalid_joint_states_);
+            add_diagnostic_number(status, "invalid_joint_values", invalid_joint_values_);
+            add_diagnostic_number(status, "big_yaw_feedback_available",
+                                  big_yaw_feedback_available_);
             if (last_gimbal_timestamp_)
-                add("last_gimbal_timestamp_ms", *last_gimbal_timestamp_);
+                add_diagnostic_number(status, "last_gimbal_timestamp_ms", *last_gimbal_timestamp_);
             if (last_mcu_timestamp_) {
-                add("imu_age_ms", std::chrono::duration_cast<Milliseconds>(time - last_imu_at_).count());
-                add("last_mcu_timestamp_ms", *last_mcu_timestamp_);
+                add_diagnostic_number(
+                    status, "imu_age_ms",
+                    std::chrono::duration_cast<Milliseconds>(time - last_imu_at_).count());
+                add_diagnostic_number(status, "last_mcu_timestamp_ms", *last_mcu_timestamp_);
             }
             auto &time_source = status.values.emplace_back();
             time_source.key = "imu_stamp_source";
@@ -354,7 +354,9 @@ namespace host_comm {
         std::uint32_t chassis_sequence_{};
         std::uint64_t prepared_chassis_{}, unsupported_gimbal_requests_{}, rejected_motion_{};
 
-        std::vector<std::function<void()> > receivers_;
+        Receiver receiver_;
+        Serial serial_{receiver_};
+        std::vector<std::function<void()>> receivers_;
         rclcpp::Publisher<ImuMessage>::SharedPtr imu_publisher_;
         rclcpp::Publisher<JointMessage>::SharedPtr joint_publisher_;
         rclcpp::Publisher<DiagnosticArray>::SharedPtr status_publisher_;
@@ -362,7 +364,7 @@ namespace host_comm {
         rclcpp::Subscription<MotionRequest>::SharedPtr motion_subscription_;
         rclcpp::TimerBase::SharedPtr io_timer_, status_timer_;
     };
-}
+} // namespace host_comm
 
 int main(int argc, char **argv) {
     rclcpp::init(argc, argv);

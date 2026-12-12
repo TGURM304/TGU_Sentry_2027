@@ -106,4 +106,4 @@ namespace {
         EXPECT_FALSE(output.imu_compensated);
         EXPECT_EQ(output.header.stamp.sec, 456);
     }
-}
+} // namespace

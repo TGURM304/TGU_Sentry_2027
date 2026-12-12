@@ -41,5 +41,6 @@ namespace tools {
                              cv::Size image_size);
 
     void draw_coverage(cv::Mat &preview, const CalibrationCoverage &coverage, int target_per_bin,
-                       std::size_t saved_images, int minimum_views, const std::optional<SampleView> &current);
-}
+                       std::size_t saved_images, int minimum_views,
+                       const std::optional<SampleView> &current);
+} // namespace tools

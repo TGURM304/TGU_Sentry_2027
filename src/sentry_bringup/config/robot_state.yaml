@@ -2,7 +2,6 @@ robot_state:
   ros__parameters:
     # 输入话题及 IMU 坐标系，需与 host_comm 配置一致
     imu_topic: /host_comm/imu
-    host_status_topic: /host_comm/status
     joint_states_topic: /host_comm/joint_states
     imu_frame_id: imu_link
     # 输出 IMU 数据使用的目标坐标系名称
@@ -19,10 +18,6 @@ robot_state:
     history_retention_ms: 5000
     imu_timeout_ms: 500
     joint_timeout_ms: 500
-    localization_history_capacity: 64
-    localization_history_retention_ms: 5000
-    localization_timeout_ms: 1000
-    comm_timeout_ms: 1500
     status_period_ms: 500
 
     # 由统一 launch 控制 URDF 机械 TF 发布，修改后重新启动

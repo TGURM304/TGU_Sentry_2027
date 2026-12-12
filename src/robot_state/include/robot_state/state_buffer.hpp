@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -34,7 +33,9 @@ namespace robot_state {
         Vector3State angular_velocity;
         Vector3State linear_acceleration;
 
-        bool valid() const { return angular_velocity.valid || linear_acceleration.valid || orientation.valid; }
+        bool valid() const {
+            return angular_velocity.valid || linear_acceleration.valid || orientation.valid;
+        }
     };
 
     // 本地关节反馈独立采样，与 IMU 分开维护时间戳和历史
@@ -46,23 +47,8 @@ namespace robot_state {
         std::vector<double> velocity;
         std::vector<double> effort;
 
-        bool valid() const { return !name.empty() && name.size() == position.size(); }
-    };
-
-    // 为后续 LIO 输入预留独立状态域，各物理量单独标记有效性
-    struct LocalizationState {
-        std::int64_t stamp_ns{};
-        SteadyClock::time_point received_at{};
-        std::string frame_id;
-        Vector3State position;
-        QuaternionState orientation;
-        Vector3State linear_velocity;
-        Vector3State angular_velocity;
-        bool healthy = false;
-
         bool valid() const {
-            return healthy && (position.valid || orientation.valid ||
-                               linear_velocity.valid || angular_velocity.valid);
+            return !name.empty() && name.size() == position.size();
         }
     };
 
@@ -89,12 +75,12 @@ namespace robot_state {
         InsertResult insert(State state) {
             if (state.stamp_ns <= 0 || state.received_at == SteadyClock::time_point{})
                 return InsertResult::invalid_stamp;
-            std::lock_guard guard(mutex_);
             prune(state.received_at);
             if (!samples_.empty()) {
                 if (state.stamp_ns == samples_.back().stamp_ns) return InsertResult::duplicate;
                 if (state.stamp_ns < samples_.back().stamp_ns) return InsertResult::out_of_order;
-                if (state.received_at < samples_.back().received_at) return InsertResult::out_of_order;
+                if (state.received_at < samples_.back().received_at)
+                    return InsertResult::out_of_order;
             }
             samples_.push_back(std::move(state));
             had_sample_ = true;
@@ -103,37 +89,21 @@ namespace robot_state {
         }
 
         LatestState<State> latest(SteadyClock::time_point now, std::chrono::milliseconds timeout) {
-            std::lock_guard guard(mutex_);
             prune(now);
             if (samples_.empty())
                 return {had_sample_ ? LookupStatus::expired : LookupStatus::missing, std::nullopt};
             if (now - samples_.back().received_at >= timeout)
                 return {LookupStatus::expired, std::nullopt};
-            if (!samples_.back().valid())
-                return {LookupStatus::invalid, std::nullopt};
+            if (!samples_.back().valid()) return {LookupStatus::invalid, std::nullopt};
             return {LookupStatus::valid, samples_.back()};
         }
 
-        std::vector<State> range(std::int64_t from_ns, std::int64_t to_ns,
-                                 SteadyClock::time_point now) {
-            std::lock_guard guard(mutex_);
-            prune(now);
-            std::vector<State> result;
-            if (from_ns > to_ns) return result;
-            for (const auto &sample: samples_)
-                if (sample.stamp_ns >= from_ns && sample.stamp_ns <= to_ns)
-                    result.push_back(sample);
-            return result;
-        }
-
         std::size_t size(SteadyClock::time_point now) {
-            std::lock_guard guard(mutex_);
             prune(now);
             return samples_.size();
         }
 
         void clear() {
-            std::lock_guard guard(mutex_);
             samples_.clear();
             had_sample_ = false;
         }
@@ -148,6 +118,5 @@ namespace robot_state {
         const std::chrono::milliseconds retention_;
         std::deque<State> samples_;
         bool had_sample_ = false;
-        std::mutex mutex_;
     };
-}
+} // namespace robot_state

@@ -40,7 +40,6 @@ namespace auto_aim {
     };
 
     struct DetectorConfig {
-        std::string backend = "neural";
         std::string model_path;
         std::string device = "GPU";
         bool input_rgb = true;
@@ -66,4 +65,4 @@ namespace auto_aim {
     };
 
     std::unique_ptr<Detector> make_detector(const DetectorConfig &config);
-}
+} // namespace auto_aim

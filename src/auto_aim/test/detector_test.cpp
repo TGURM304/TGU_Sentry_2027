@@ -13,9 +13,10 @@ namespace {
     class DetectorTest : public testing::Test {
     protected:
         void SetUp() override {
-            directory = std::filesystem::temp_directory_path() /
-                        ("tgu-detector-test-" + std::to_string(
-                             std::chrono::steady_clock::now().time_since_epoch().count()));
+            directory =
+                    std::filesystem::temp_directory_path() /
+                    ("tgu-detector-test-" +
+                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
             std::filesystem::create_directories(directory);
             config.model_path = (directory / "model.xml").string();
             config.device = "CPU";
@@ -37,12 +38,16 @@ namespace {
             };
         }
 
-        void TearDown() override { std::filesystem::remove_all(directory); }
+        void TearDown() override {
+            std::filesystem::remove_all(directory);
+        }
 
-        void save_model(std::size_t columns = 14, bool channels_first = false, bool read_red = false) {
+        void save_model(std::size_t columns = 14, bool channels_first = false,
+                        bool read_red = false) {
             using namespace ov::opset13;
             auto input = std::make_shared<Parameter>(ov::element::f32, ov::Shape{1, 3, 100, 100});
-            const auto values = Constant::create(ov::element::f32, ov::Shape{1, 3, columns}, predictions);
+            const auto values =
+                    Constant::create(ov::element::f32, ov::Shape{1, 3, columns}, predictions);
             const auto axes = Constant::create(ov::element::i64, ov::Shape{4}, {0, 1, 2, 3});
             const auto zero = Constant::create(ov::element::f32, ov::Shape{}, {0});
             std::shared_ptr<ov::Node> dependency =
@@ -60,8 +65,10 @@ namespace {
                 const auto order = Constant::create(ov::element::i64, ov::Shape{3}, {0, 2, 1});
                 prediction = std::make_shared<Transpose>(output, order);
             }
-            auto model = std::make_shared<ov::Model>(ov::OutputVector{prediction}, ov::ParameterVector{input});
-            ov::pass::Serialize(config.model_path, (directory / "model.bin").string()).run_on_model(model);
+            auto model = std::make_shared<ov::Model>(ov::OutputVector{prediction},
+                                                     ov::ParameterVector{input});
+            ov::pass::Serialize(config.model_path, (directory / "model.bin").string())
+                    .run_on_model(model);
         }
 
         std::filesystem::path directory;
@@ -115,17 +122,15 @@ namespace {
         EXPECT_TRUE(detector->detect(cv::Mat(100, 100, CV_8UC3, cv::Scalar::all(0))).empty());
     }
 
-    TEST_F(DetectorTest, ResolvesConfigurationPathsAndReservesTraditionalBackend) {
+    TEST_F(DetectorTest, ResolvesConfigurationPaths) {
         std::ofstream yaml(directory / "config.yaml");
-        yaml << "backend: neural\nmodel_path: model.xml\ncolors: [blue, red]\n"
+        yaml << "model_path: model.xml\ncolors: [blue, red]\n"
                 "classes:\n  - {label: three, type: small}\n";
         yaml.close();
         const auto loaded = auto_aim::load_detector_config((directory / "config.yaml").string());
         EXPECT_EQ(loaded.model_path, config.model_path);
         ASSERT_EQ(loaded.classes.size(), 1U);
         EXPECT_EQ(loaded.classes[0].type, auto_aim::ArmorType::small);
-        config.backend = "traditional";
-        EXPECT_THROW(auto_aim::make_detector(config), std::runtime_error);
     }
 
     TEST_F(DetectorTest, SupportsTransposedJointClassesAndCenteredPadding) {
@@ -168,7 +173,7 @@ namespace {
 
     TEST_F(DetectorTest, RejectsDegenerateAndNonconvexCorners) {
         config.output.keypoint_order = {0, 1, 2, 3};
-        const std::array<std::array < float, 8>, 6 > invalid_corners{
+        const std::array<std::array<float, 8>, 6> invalid_corners{
                                                      {
                                                          {10, 10, 20, 20, 30, 30, 40, 40},
                                                          {10, 10, 30, 10, 30, 10, 10, 30},
@@ -192,7 +197,7 @@ namespace {
 
     TEST_F(DetectorTest, PreservesValidCornerOrderAcrossRotationAndPerspective) {
         config.output.keypoint_order = {0, 1, 2, 3};
-        const std::array<std::array < float, 8>, 4 > valid_corners{
+        const std::array<std::array<float, 8>, 4> valid_corners{
                                                      {
                                                          {-5, 10, 35, 15, 25, 40, 0, 30},
                                                          {20, 5, 35, 20, 20, 35, 5, 20},
@@ -211,7 +216,8 @@ namespace {
             const auto result = detector->detect(cv::Mat(100, 100, CV_8UC3, cv::Scalar::all(0)));
             ASSERT_EQ(result.size(), 1U);
             for (std::size_t point = 0; point < result[0].corners.size(); ++point)
-                EXPECT_EQ(result[0].corners[point], cv::Point2f(corners[point * 2], corners[point * 2 + 1]));
+                EXPECT_EQ(result[0].corners[point],
+                          cv::Point2f(corners[point * 2], corners[point * 2 + 1]));
         }
     }
 
@@ -223,7 +229,7 @@ namespace {
                 "output:\n  layout: channels_first\n  class_offset: 4\n";
         model_yaml.close();
         std::ofstream runtime_yaml(directory / "runtime.yaml");
-        runtime_yaml << "backend: neural\nmodel_config: profiles/model.yaml\n"
+        runtime_yaml << "model_config: profiles/model.yaml\n"
                 "device: CPU\nconfidence_threshold: 0.6\n";
         runtime_yaml.close();
         const auto loaded = auto_aim::load_detector_config((directory / "runtime.yaml").string());
@@ -233,4 +239,4 @@ namespace {
         EXPECT_TRUE(loaded.output.channels_first);
         EXPECT_EQ(loaded.classes[0].color, "blue");
     }
-}
+} // namespace

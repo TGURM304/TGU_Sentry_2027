@@ -31,7 +31,8 @@ namespace tools {
         return points;
     }
 
-    bool detect_points(const cv::Mat &image, const BoardConfig &board, std::vector<cv::Point2f> &image_points) {
+    bool detect_points(const cv::Mat &image, const BoardConfig &board,
+                       std::vector<cv::Point2f> &image_points) {
         cv::Mat gray;
         cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
         if (board.white_circles) cv::bitwise_not(gray, gray);
@@ -47,12 +48,15 @@ namespace tools {
         parameters.minConvexity = 0.8F;
         parameters.filterByInertia = true;
         parameters.minInertiaRatio = 0.1F;
-        const int grid_flag = board.asymmetric_grid ? cv::CALIB_CB_ASYMMETRIC_GRID : cv::CALIB_CB_SYMMETRIC_GRID;
+        const int grid_flag =
+                board.asymmetric_grid ? cv::CALIB_CB_ASYMMETRIC_GRID : cv::CALIB_CB_SYMMETRIC_GRID;
         const auto detector = cv::SimpleBlobDetector::create(parameters);
         for (const int flags: {grid_flag | cv::CALIB_CB_CLUSTERING, grid_flag}) {
-            if (!cv::findCirclesGrid(gray, {board.columns, board.rows}, image_points, flags, detector)) continue;
+            if (!cv::findCirclesGrid(gray, {board.columns, board.rows}, image_points, flags,
+                                     detector))
+                continue;
             // 检测成功仍可能返回重复圆心，不能将其作为完整网格用于标定
-            std::set<std::pair<float, float> > centers;
+            std::set<std::pair<float, float>> centers;
             for (const auto &point: image_points) centers.emplace(point.x, point.y);
             if (centers.size() == image_points.size() &&
                 centers.size() == static_cast<std::size_t>(board.columns * board.rows))
@@ -63,14 +67,15 @@ namespace tools {
     }
 
     std::optional<PoseEstimate> estimate_pose(const std::vector<cv::Point2f> &image_points,
-                                              const BoardConfig &board, const cv::Matx33d &camera_matrix,
+                                              const BoardConfig &board,
+                                              const cv::Matx33d &camera_matrix,
                                               const cv::Vec<double, 5> &distortion) {
         const auto points = object_points(board);
         if (image_points.size() != points.size()) return std::nullopt;
 
         PoseEstimate pose;
-        if (!cv::solvePnP(points, image_points, camera_matrix, distortion,
-                          pose.rotation_vector, pose.translation_mm, false, cv::SOLVEPNP_ITERATIVE))
+        if (!cv::solvePnP(points, image_points, camera_matrix, distortion, pose.rotation_vector,
+                          pose.translation_mm, false, cv::SOLVEPNP_ITERATIVE))
             return std::nullopt;
 
         cv::Vec3d center_object{};
@@ -83,22 +88,22 @@ namespace tools {
             !std::isfinite(pose.center_mm[1]) || !std::isfinite(pose.center_mm[2]))
             return std::nullopt;
 
-        const float axis_length = static_cast<float>(2 * std::min(board.column_spacing_mm, board.row_spacing_mm));
+        const float axis_length =
+                static_cast<float>(2 * std::min(board.column_spacing_mm, board.row_spacing_mm));
         const cv::Point3f origin(center_object[0], center_object[1], center_object[2]);
         const std::vector<cv::Point3f> axes{
-            origin,
-            origin + cv::Point3f{axis_length, 0, 0},
+            origin, origin + cv::Point3f{axis_length, 0, 0},
             origin + cv::Point3f{0, axis_length, 0},
             origin + cv::Point3f{0, 0, axis_length}
         };
         std::vector<cv::Point2f> projected_axes;
-        cv::projectPoints(axes, pose.rotation_vector, pose.translation_mm,
-                          camera_matrix, distortion, projected_axes);
+        cv::projectPoints(axes, pose.rotation_vector, pose.translation_mm, camera_matrix,
+                          distortion, projected_axes);
         std::copy_n(projected_axes.begin(), pose.axis_pixels.size(), pose.axis_pixels.begin());
 
         std::vector<cv::Point2f> projected_points;
-        cv::projectPoints(points, pose.rotation_vector, pose.translation_mm,
-                          camera_matrix, distortion, projected_points);
+        cv::projectPoints(points, pose.rotation_vector, pose.translation_mm, camera_matrix,
+                          distortion, projected_points);
         pose.reprojection_rms_px = cv::norm(image_points, projected_points, cv::NORM_L2) /
                                    std::sqrt(static_cast<double>(points.size()));
         if (!std::isfinite(pose.reprojection_rms_px)) return std::nullopt;
@@ -110,11 +115,14 @@ namespace tools {
         if (!fs::exists(directory)) return samples;
         std::vector<fs::path> paths;
         for (const auto &entry: fs::directory_iterator(directory)) {
-            if (!entry.is_regular_file() || entry.path().filename().string().ends_with(".tmp.png")) continue;
+            if (!entry.is_regular_file() || entry.path().filename().string().ends_with(".tmp.png"))
+                continue;
             auto extension = entry.path().extension().string();
-            std::transform(extension.begin(), extension.end(), extension.begin(),
-                           [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
-            if (extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".bmp")
+            std::transform(
+                extension.begin(), extension.end(), extension.begin(),
+                [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+            if (extension == ".png" || extension == ".jpg" || extension == ".jpeg" ||
+                extension == ".bmp")
                 paths.push_back(entry.path());
         }
         std::sort(paths.begin(), paths.end());
@@ -137,15 +145,16 @@ namespace tools {
 
     CalibrationResult calibrate(const CalibrationSamples &samples, const BoardConfig &board) {
         if (samples.image_points.size() < static_cast<std::size_t>(board.minimum_views))
-            throw std::runtime_error("至少需要 " + std::to_string(board.minimum_views) + " 张有效标定图片");
+            throw std::runtime_error("至少需要 " + std::to_string(board.minimum_views) +
+                                     " 张有效标定图片");
         const auto points = object_points(board);
-        const std::vector<std::vector<cv::Point3f> > views(samples.image_points.size(), points);
+        const std::vector<std::vector<cv::Point3f>> views(samples.image_points.size(), points);
         CalibrationResult result;
         std::vector<cv::Mat> rotations, translations;
         // 使用五参数 plumb_bob 模型，QR 分解减少多图片标定的求解耗时
         result.rms = cv::calibrateCamera(views, samples.image_points, samples.image_size,
-                                         result.camera_matrix, result.distortion, rotations, translations,
-                                         cv::CALIB_USE_QR);
+                                         result.camera_matrix, result.distortion, rotations,
+                                         translations, cv::CALIB_USE_QR);
         if (!std::isfinite(result.rms) || !cv::checkRange(result.camera_matrix) ||
             !cv::checkRange(result.distortion) || result.camera_matrix.at<double>(0, 0) <= 0 ||
             result.camera_matrix.at<double>(1, 1) <= 0)
@@ -154,8 +163,9 @@ namespace tools {
             std::vector<cv::Point2f> projected;
             cv::projectPoints(points, rotations[index], translations[index], result.camera_matrix,
                               result.distortion, projected);
-            result.view_errors.push_back(cv::norm(samples.image_points[index], projected, cv::NORM_L2) /
-                                         std::sqrt(static_cast<double>(points.size())));
+            result.view_errors.push_back(
+                cv::norm(samples.image_points[index], projected, cv::NORM_L2) /
+                std::sqrt(static_cast<double>(points.size())));
         }
         return result;
     }
@@ -164,12 +174,12 @@ namespace tools {
                                    const CalibrationResult &result) {
         std::ostringstream yaml;
         // 科学计数法确保零和单位元素也解析为 ROS 浮点数组
-        yaml << std::scientific << std::setprecision(17)
-                << "# " << (board.asymmetric_grid ? "交错圆点板 " : "规整圆点板 ")
-                << board.columns << " x " << board.rows
-                << "，水平圆心间距 " << board.column_spacing_mm
-                << " mm，行间垂直间距 " << board.row_spacing_mm << " mm\n"
-                << "# 有效图片 " << samples.image_points.size() << "，总体重投影 RMS " << result.rms << " px\n"
+        yaml << std::scientific << std::setprecision(17) << "# "
+                << (board.asymmetric_grid ? "交错圆点板 " : "规整圆点板 ") << board.columns << " x "
+                << board.rows << "，水平圆心间距 " << board.column_spacing_mm << " mm，行间垂直间距 "
+                << board.row_spacing_mm << " mm\n"
+                << "# 有效图片 " << samples.image_points.size() << "，总体重投影 RMS " << result.rms
+                << " px\n"
                 << "/**:\n  ros__parameters:\n"
                 << "    calibration_width: " << samples.image_size.width << '\n'
                 << "    calibration_height: " << samples.image_size.height << '\n';
@@ -182,8 +192,9 @@ namespace tools {
         write_array("camera_matrix", result.camera_matrix);
         write_array("distortion_coefficients", result.distortion);
         for (std::size_t index = 0; index < samples.paths.size(); ++index)
-            yaml << "# " << samples.paths[index].filename() << " RMS " << result.view_errors[index] << " px\n";
+            yaml << "# " << samples.paths[index].filename() << " RMS " << result.view_errors[index]
+                    << " px\n";
 
         return yaml.str();
     }
-}
+} // namespace tools

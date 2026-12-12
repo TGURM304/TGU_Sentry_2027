@@ -52,4 +52,4 @@ namespace auto_aim {
     private:
         DebugRendererConfig config_;
     };
-}
+} // namespace auto_aim

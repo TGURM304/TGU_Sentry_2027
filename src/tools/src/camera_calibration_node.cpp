@@ -1,4 +1,5 @@
 #include "camera/camera.hpp"
+#include "camera/capture.hpp"
 #include "camera_calibration/calibration.hpp"
 #include "camera_calibration/coverage.hpp"
 
@@ -36,6 +37,13 @@ namespace tools {
     namespace fs = std::filesystem;
     using Clock = std::chrono::steady_clock;
 
+    void add_diagnostic(diagnostic_msgs::msg::DiagnosticStatus &status, std::string key,
+                        std::string value) {
+        auto &item = status.values.emplace_back();
+        item.key = std::move(key);
+        item.value = std::move(value);
+    }
+
     class CameraCalibrationNode final : public rclcpp::Node {
     public:
         CameraCalibrationNode() : Node("camera_calibration") {
@@ -44,7 +52,8 @@ namespace tools {
             descriptor.read_only = true;
             start_camera_ = declare_parameter("start_camera", true, descriptor);
             auto_aim::CameraConfig camera_config;
-            camera_config.serial_number = declare_parameter("serial_number", std::string{}, descriptor);
+            camera_config.serial_number =
+                    declare_parameter("serial_number", std::string{}, descriptor);
             camera_config.exposure_us = declare_parameter("exposure_us", 5000.0, descriptor);
             camera_config.gain = declare_parameter("gain", 1.0, descriptor);
             const double frame_rate = declare_parameter("frame_rate", 165.0, descriptor);
@@ -53,9 +62,10 @@ namespace tools {
             if (quality < -1 || quality > 3)
                 throw std::invalid_argument("bayer_conversion_quality 必须为 -1 或 0 至 3");
             if (quality >= 0) camera_config.bayer_conversion_quality = quality;
-            camera_frame_id_ = declare_parameter("camera_frame_id", std::string("camera_optical_frame"), descriptor);
-            const auto directory = declare_parameter("image_directory", std::string("data/camera_calibration/circles"),
-                                                     descriptor);
+            camera_frame_id_ = declare_parameter("camera_frame_id",
+                                                 std::string("camera_optical_frame"), descriptor);
+            const auto directory = declare_parameter(
+                "image_directory", std::string("data/camera_calibration/circles"), descriptor);
             const int read_ms = declare_parameter("read_timeout_ms", 100, descriptor);
             const int timeout_ms = declare_parameter("frame_timeout_ms", 1000, descriptor);
             const int reconnect_ms = declare_parameter("reconnect_period_ms", 1000, descriptor);
@@ -67,40 +77,49 @@ namespace tools {
             board_.rows = declare_parameter("board_rows", 11, descriptor);
             board_.column_spacing_mm = declare_parameter("column_spacing_mm", 20.0, descriptor);
             board_.row_spacing_mm = declare_parameter("row_spacing_mm", 10.0, descriptor);
-            const auto grid_type = declare_parameter("grid_type", std::string("symmetric"), descriptor);
+            const auto grid_type =
+                    declare_parameter("grid_type", std::string("symmetric"), descriptor);
             if (grid_type != "symmetric" && grid_type != "asymmetric")
                 throw std::invalid_argument("grid_type 只能填写 symmetric 或 asymmetric");
             board_.asymmetric_grid = grid_type == "asymmetric";
-            const auto circle_color = declare_parameter("circle_color", std::string("black"), descriptor);
+            const auto circle_color =
+                    declare_parameter("circle_color", std::string("black"), descriptor);
             if (circle_color != "black" && circle_color != "white")
                 throw std::invalid_argument("circle_color 只能填写 black 或 white");
             board_.white_circles = circle_color == "white";
             board_.minimum_views = declare_parameter("minimum_views", 12, descriptor);
             calibration_width_ = declare_parameter("calibration_width", 0, descriptor);
             calibration_height_ = declare_parameter("calibration_height", 0, descriptor);
-            const auto matrix = declare_parameter("camera_matrix", std::vector<double>{}, descriptor);
-            const auto distortion = declare_parameter("distortion_coefficients", std::vector<double>{}, descriptor);
+            const auto matrix =
+                    declare_parameter("camera_matrix", std::vector<double>{}, descriptor);
+            const auto distortion =
+                    declare_parameter("distortion_coefficients", std::vector<double>{}, descriptor);
             const auto finite = [](const std::vector<double> &values) {
-                return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); });
+                return std::all_of(values.begin(), values.end(),
+                                   [](double value) { return std::isfinite(value); });
             };
             if (calibration_width_ <= 0 || calibration_height_ <= 0 || matrix.size() != 9 ||
                 distortion.size() != 5 || !finite(matrix) || !finite(distortion) ||
                 matrix[0] <= 0 || matrix[4] <= 0 || matrix[8] != 1.0)
-                throw std::invalid_argument("请在标定配置中填写有效的相机分辨率、内参和五个畸变系数");
+                throw std::invalid_argument(
+                    "请在标定配置中填写有效的相机分辨率、内参和五个畸变系数");
             std::copy(matrix.begin(), matrix.end(), camera_matrix_.val);
             std::copy(distortion.begin(), distortion.end(), distortion_.val);
             coverage_target_ = declare_parameter("coverage_views_per_bin", 2, descriptor);
             const double preview_ns = 1e9 / preview_fps;
-            if (camera_frame_id_.empty() || directory.empty() || read_ms <= 0 || timeout_ms < read_ms ||
-                reconnect_ms <= 0 || status_ms <= 0 ||
+            if (camera_frame_id_.empty() || directory.empty() || read_ms <= 0 ||
+                timeout_ms < read_ms || reconnect_ms <= 0 || status_ms <= 0 ||
                 preview_width_ <= 0 || jpeg_quality_ < 1 || jpeg_quality_ > 100 ||
-                board_.columns < 2 || board_.rows < 2 || board_.minimum_views < 3 || coverage_target_ <= 0 ||
-                !std::isfinite(board_.column_spacing_mm) || board_.column_spacing_mm <= 0 ||
-                !std::isfinite(board_.row_spacing_mm) || board_.row_spacing_mm <= 0)
+                board_.columns < 2 || board_.rows < 2 || board_.minimum_views < 3 ||
+                coverage_target_ <= 0 || !std::isfinite(board_.column_spacing_mm) ||
+                board_.column_spacing_mm <= 0 || !std::isfinite(board_.row_spacing_mm) ||
+                board_.row_spacing_mm <= 0)
                 throw std::invalid_argument("请检查标定路径、运行周期和圆点板参数");
-            if (!std::isfinite(preview_fps) || preview_fps <= 0 || !std::isfinite(preview_ns) || preview_ns < 1 ||
+            if (!std::isfinite(preview_fps) || preview_fps <= 0 || !std::isfinite(preview_ns) ||
+                preview_ns < 1 ||
                 preview_ns >= static_cast<double>(std::chrono::nanoseconds::max().count()))
-                throw std::invalid_argument("preview_fps must produce a finite positive timer period");
+                throw std::invalid_argument(
+                    "preview_fps must produce a finite positive timer period");
             image_directory_ = fs::absolute(directory);
             read_timeout_ = std::chrono::milliseconds{read_ms};
             frame_timeout_ = std::chrono::milliseconds{timeout_ms};
@@ -110,17 +129,21 @@ namespace tools {
                 coverage_.add(describe_view(image_points, board_, samples_.image_size));
 
             const auto qos = rclcpp::SensorDataQoS().keep_last(1);
-            preview_publisher_ = create_publisher<sensor_msgs::msg::CompressedImage>("~/image/compressed", qos);
-            pnp_publisher_ = create_publisher<sensor_msgs::msg::CompressedImage>("~/pnp/image/compressed", qos);
-            status_publisher_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("~/status", 5);
+            preview_publisher_ =
+                    create_publisher<sensor_msgs::msg::CompressedImage>("~/image/compressed", qos);
+            pnp_publisher_ =
+                    create_publisher<sensor_msgs::msg::CompressedImage>("~/pnp/image/compressed", qos);
+            status_publisher_ =
+                    create_publisher<diagnostic_msgs::msg::DiagnosticArray>("~/status", 5);
             capture_service_ = create_service<std_srvs::srv::Trigger>(
                 "~/capture", [this](const std_srvs::srv::Trigger::Request::SharedPtr,
                                     std_srvs::srv::Trigger::Response::SharedPtr response) {
                     try {
                         save_sample();
                         response->success = true;
-                        response->message = "已保存 " + std::to_string(samples_.image_size.width) + " x " +
-                                            std::to_string(samples_.image_size.height) + " 无损 PNG，共 " +
+                        response->message = "已保存 " + std::to_string(samples_.image_size.width) +
+                                            " x " + std::to_string(samples_.image_size.height) +
+                                            " 无损 PNG，共 " +
                                             std::to_string(samples_.paths.size()) + " 张";
                     } catch (const std::exception &error) {
                         response->message = error.what();
@@ -135,18 +158,23 @@ namespace tools {
                         complete_calibration();
                         if (calibration_future_.valid())
                             throw std::runtime_error("正在计算标定，请等待当前任务完成");
-                        if (samples_.image_points.size() < static_cast<std::size_t>(board_.minimum_views))
-                            throw std::runtime_error("至少需要 " + std::to_string(board_.minimum_views) +
+                        if (samples_.image_points.size() <
+                            static_cast<std::size_t>(board_.minimum_views))
+                            throw std::runtime_error("至少需要 " +
+                                                     std::to_string(board_.minimum_views) +
                                                      " 张有效标定图片");
                         // 后台任务使用独立快照，后续采图不会改变本次计算的数据
-                        calibration_future_ = std::async(std::launch::async, [samples = samples_, board = board_] {
-                            const auto result = calibrate(samples, board);
-                            return std::make_pair(result.rms, format_calibration(board, samples, result));
-                        });
+                        calibration_future_ =
+                                std::async(std::launch::async, [samples = samples_, board = board_] {
+                                    const auto result = calibrate(samples, board);
+                                    return std::make_pair(result.rms,
+                                                          format_calibration(board, samples, result));
+                                });
                         calibration_rms_.reset();
                         calibration_error_.clear();
                         response->success = true;
-                        response->message = "已开始后台标定，共 " + std::to_string(samples_.paths.size()) +
+                        response->message = "已开始后台标定，共 " +
+                                            std::to_string(samples_.paths.size()) +
                                             " 张图片，完成后通过状态话题和终端输出结果";
                     } catch (const std::exception &error) {
                         response->message = error.what();
@@ -154,10 +182,11 @@ namespace tools {
                     last_action_ = response->message;
                     publish_status();
                 });
-            preview_timer_ = create_wall_timer(std::chrono::nanoseconds{
-                                                   static_cast<std::chrono::nanoseconds::rep>(preview_ns)
-                                               }, [this] { publish_preview(); });
-            status_timer_ = create_wall_timer(std::chrono::milliseconds{status_ms}, [this] { publish_status(); });
+            preview_timer_ = create_wall_timer(
+                std::chrono::nanoseconds{static_cast<std::chrono::nanoseconds::rep>(preview_ns)},
+                [this] { publish_preview(); });
+            status_timer_ = create_wall_timer(std::chrono::milliseconds{status_ms},
+                                              [this] { publish_status(); });
             if (start_camera_) {
                 camera_ = std::make_unique<auto_aim::Camera>(camera_config);
                 capture_worker_ = std::thread([this] { capture(); });
@@ -181,62 +210,47 @@ namespace tools {
         };
 
         void capture() {
-            // 取流、最新帧和当前采图或预览分别持有缓冲区，SDK 只写入空闲缓冲区
-            std::array<std::shared_ptr<Frame>, 3> buffers;
-            for (auto &frame: buffers) frame = std::make_shared<Frame>();
+            auto_aim::CameraCapture<Frame, 3> capture(*camera_, read_timeout_, frame_timeout_,
+                                                      reconnect_period_);
             while (!stopping_ && rclcpp::ok(get_node_base_interface()->get_context())) {
-                try {
-                    camera_->open();
-                    auto last_frame = Clock::now();
+                const auto event = capture.poll();
+                if (event.type == auto_aim::CaptureEventType::idle) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+                    continue;
+                }
+                if (event.type == auto_aim::CaptureEventType::connected) {
+                    std::lock_guard lock(mutex_);
+                    connected_ = true;
+                    connected_at_ = Clock::now();
+                    camera_error_.clear();
+                    RCLCPP_INFO(get_logger(), "USB camera connected");
+                    continue;
+                }
+                if (event.type == auto_aim::CaptureEventType::frame) {
+                    auto frame = event.frame;
+                    auto stamp = now();
+                    if (!get_clock()->ros_time_is_active())
+                        stamp = stamp - rclcpp::Duration::from_nanoseconds(
+                                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        Clock::now() - frame->camera.received_at)
+                                    .count());
+                    frame->header.stamp = stamp;
+                    frame->header.frame_id = camera_frame_id_;
                     {
                         std::lock_guard lock(mutex_);
-                        connected_ = true;
-                        connected_at_ = Clock::now();
-                        camera_error_.clear();
+                        latest_frame_ = std::move(frame);
+                        ++received_frames_;
                     }
-                    RCLCPP_INFO(get_logger(), "USB camera connected");
-                    while (!stopping_ && rclcpp::ok(get_node_base_interface()->get_context())) {
-                        const auto free = std::find_if(buffers.begin(), buffers.end(),
-                                                       [](const auto &frame) { return frame.use_count() == 1; });
-                        if (free == buffers.end()) {
-                            std::this_thread::sleep_for(std::chrono::milliseconds{1});
-                            continue;
-                        }
-                        auto frame = *free;
-                        const auto captured = camera_->read(frame->storage, read_timeout_);
-                        if (!captured) {
-                            if (Clock::now() - last_frame >= frame_timeout_)
-                                throw std::runtime_error("相机取流超时，正在重新连接");
-                            continue;
-                        }
-                        last_frame = captured->received_at;
-                        frame->camera = *captured;
-                        auto stamp = now();
-                        // 与自瞄一致，将 SDK 收帧时刻映射到 ROS 时间
-                        if (!get_clock()->ros_time_is_active())
-                            stamp = stamp - rclcpp::Duration::from_nanoseconds(
-                                        std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                            Clock::now() - captured->received_at).count());
-                        frame->header.stamp = stamp;
-                        frame->header.frame_id = camera_frame_id_;
-                        {
-                            std::lock_guard lock(mutex_);
-                            latest_frame_ = std::move(frame);
-                            ++received_frames_;
-                        }
-                    }
-                } catch (const std::exception &error) {
+                    continue;
+                }
+                if (event.type == auto_aim::CaptureEventType::disconnected) {
                     std::lock_guard lock(mutex_);
                     connected_ = false;
                     latest_frame_.reset();
-                    if (camera_error_ != error.what()) RCLCPP_WARN(get_logger(), "%s", error.what());
-                    camera_error_ = error.what();
+                    if (camera_error_ != event.error)
+                        RCLCPP_WARN(get_logger(), "%s", event.error.c_str());
+                    camera_error_ = event.error;
                 }
-                camera_->close();
-                std::unique_lock lock(mutex_);
-                connected_ = false;
-                latest_frame_.reset();
-                wake_.wait_for(lock, reconnect_period_, [this] { return stopping_.load(); });
             }
         }
 
@@ -245,8 +259,10 @@ namespace tools {
             if (!connected_ || !latest_frame_ ||
                 Clock::now() - latest_frame_->camera.received_at >= frame_timeout_)
                 return {};
-            const auto age = now() - rclcpp::Time(latest_frame_->header.stamp, get_clock()->get_clock_type());
-            if (age.nanoseconds() < 0 || age.nanoseconds() >=
+            const auto age =
+                    now() - rclcpp::Time(latest_frame_->header.stamp, get_clock()->get_clock_type());
+            if (age.nanoseconds() < 0 ||
+                age.nanoseconds() >=
                 std::chrono::duration_cast<std::chrono::nanoseconds>(frame_timeout_).count())
                 return {};
             return latest_frame_;
@@ -259,7 +275,8 @@ namespace tools {
             std::string message;
             if (source_size.empty()) {
                 message = "Waiting for fresh camera images";
-            } else if (source_size.width != calibration_width_ || source_size.height != calibration_height_) {
+            } else if (source_size.width != calibration_width_ ||
+                       source_size.height != calibration_height_) {
                 pnp_error_ = "相机分辨率与标定内参不一致";
                 message = "Calibration resolution mismatch";
             } else if (image_points.empty()) {
@@ -273,7 +290,8 @@ namespace tools {
                         scaled_matrix(0, column) *= scale_x;
                         scaled_matrix(1, column) *= scale_y;
                     }
-                    const auto pose = estimate_pose(image_points, board_, scaled_matrix, distortion_);
+                    const auto pose =
+                            estimate_pose(image_points, board_, scaled_matrix, distortion_);
                     if (!pose) {
                         pnp_error_ = "PnP 位姿解算失败";
                         message = "PnP pose estimation failed";
@@ -289,15 +307,15 @@ namespace tools {
                         pnp_rms_px_ = pose->reprojection_rms_px;
                         pnp_valid_ = true;
                         cv::putText(preview,
-                                    cv::format("Center X %.3f  Y %.3f  Z %.3f m",
-                                               pnp_center_m_[0], pnp_center_m_[1], pnp_center_m_[2]),
-                                    {16, image_height + 32}, cv::FONT_HERSHEY_SIMPLEX,
-                                    0.65, cv::Scalar(235, 235, 235), 2, cv::LINE_AA);
+                                    cv::format("Center X %.3f  Y %.3f  Z %.3f m", pnp_center_m_[0],
+                                               pnp_center_m_[1], pnp_center_m_[2]),
+                                    {16, image_height + 32}, cv::FONT_HERSHEY_SIMPLEX, 0.65,
+                                    cv::Scalar(235, 235, 235), 2, cv::LINE_AA);
                         cv::putText(preview,
                                     cv::format("Range %.3f m  Reprojection RMS %.3f px",
                                                cv::norm(pnp_center_m_), pnp_rms_px_),
-                                    {16, image_height + 64}, cv::FONT_HERSHEY_SIMPLEX,
-                                    0.6, cv::Scalar(235, 235, 235), 2, cv::LINE_AA);
+                                    {16, image_height + 64}, cv::FONT_HERSHEY_SIMPLEX, 0.6,
+                                    cv::Scalar(235, 235, 235), 2, cv::LINE_AA);
                         message = "X red  Y green  Z blue  |  Camera frame";
                     }
                 } catch (const std::exception &error) {
@@ -305,8 +323,9 @@ namespace tools {
                     message = "PnP pose estimation failed";
                 }
             }
-            cv::putText(preview, message, {16, image_height + 94}, cv::FONT_HERSHEY_SIMPLEX,
-                        0.5, pnp_valid_ ? cv::Scalar(120, 210, 120) : cv::Scalar(0, 185, 255), 1, cv::LINE_AA);
+            cv::putText(preview, message, {16, image_height + 94}, cv::FONT_HERSHEY_SIMPLEX, 0.5,
+                        pnp_valid_ ? cv::Scalar(120, 210, 120) : cv::Scalar(0, 185, 255), 1,
+                        cv::LINE_AA);
         }
 
         void publish_preview() {
@@ -328,10 +347,12 @@ namespace tools {
                 if (frame) {
                     message.header = frame->header;
                     const auto &image = frame->camera.image;
-                    const double scale = std::min(1.0, static_cast<double>(preview_width_) / image.cols);
+                    const double scale =
+                            std::min(1.0, static_cast<double>(preview_width_) / image.cols);
                     cv::resize(image, preview, {}, scale, scale);
                     const bool found = detect_points(preview, board_, image_points);
-                    if (found && show_coverage) current = describe_view(image_points, board_, preview.size());
+                    if (found && show_coverage)
+                        current = describe_view(image_points, board_, preview.size());
                     if (!found) image_points.clear();
                 } else {
                     // 输入中断时覆盖旧画面，避免 Foxglove 把缓存当成实时图像
@@ -340,9 +361,11 @@ namespace tools {
                                 cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 180, 255), 2);
                 }
                 if (show_pnp) {
-                    cv::Mat pnp_image(preview.rows + 110, preview.cols, CV_8UC3, cv::Scalar(25, 29, 34));
+                    cv::Mat pnp_image(preview.rows + 110, preview.cols, CV_8UC3,
+                                      cv::Scalar(25, 29, 34));
                     preview.copyTo(pnp_image(cv::Rect(0, 0, preview.cols, preview.rows)));
-                    draw_pose(pnp_image, image_points, frame ? frame->camera.image.size() : cv::Size{}, preview.rows);
+                    draw_pose(pnp_image, image_points,
+                              frame ? frame->camera.image.size() : cv::Size{}, preview.rows);
                     if (pnp_valid_) pnp_frame_at_ = frame->camera.received_at;
                     if (!cv::imencode(".jpg", pnp_image, message.data,
                                       {cv::IMWRITE_JPEG_QUALITY, jpeg_quality_}))
@@ -354,12 +377,13 @@ namespace tools {
                 }
                 if (show_coverage) {
                     if (frame)
-                        cv::drawChessboardCorners(preview, {board_.columns, board_.rows}, image_points,
-                                                  !image_points.empty());
-                    draw_coverage(preview, coverage_, coverage_target_, samples_.paths.size(), board_.minimum_views,
-                                  current);
+                        cv::drawChessboardCorners(preview, {board_.columns, board_.rows},
+                                                  image_points, !image_points.empty());
+                    draw_coverage(preview, coverage_, coverage_target_, samples_.paths.size(),
+                                  board_.minimum_views, current);
                     message.data.clear();
-                    if (!cv::imencode(".jpg", preview, message.data, {cv::IMWRITE_JPEG_QUALITY, jpeg_quality_}))
+                    if (!cv::imencode(".jpg", preview, message.data,
+                                      {cv::IMWRITE_JPEG_QUALITY, jpeg_quality_}))
                         throw std::runtime_error("JPEG preview encoding failed");
                     preview_publisher_->publish(message);
                 }
@@ -385,7 +409,8 @@ namespace tools {
                                                   std::to_string(++sequence_) + ".png");
             const fs::path temporary = path.string() + ".tmp.png";
             try {
-                if (!cv::imwrite(temporary.string(), image)) throw std::runtime_error("图片保存失败 " + path.string());
+                if (!cv::imwrite(temporary.string(), image))
+                    throw std::runtime_error("图片保存失败 " + path.string());
                 fs::rename(temporary, path);
             } catch (...) {
                 std::error_code ignored;
@@ -406,7 +431,8 @@ namespace tools {
             try {
                 const auto [rms, yaml] = calibration_future_.get();
                 calibration_rms_ = rms;
-                last_action_ = "标定完成，RMS " + std::to_string(rms) + " px，详细结果已输出到运行终端";
+                last_action_ =
+                        "标定完成，RMS " + std::to_string(rms) + " px，详细结果已输出到运行终端";
                 std::cout << "\n标定结果\n" << yaml << std::flush;
             } catch (const std::exception &error) {
                 calibration_error_ = error.what();
@@ -440,8 +466,10 @@ namespace tools {
                 received_frames = received_frames_;
             }
             const auto sample_at = Clock::now();
-            const double elapsed = std::chrono::duration<double>(sample_at - frequency_sample_at_).count();
-            const double capture_hz = elapsed > 0 ? (received_frames - frequency_sample_count_) / elapsed : 0.0;
+            const double elapsed =
+                    std::chrono::duration<double>(sample_at - frequency_sample_at_).count();
+            const double capture_hz =
+                    elapsed > 0 ? (received_frames - frequency_sample_count_) / elapsed : 0.0;
             frequency_sample_at_ = sample_at;
             frequency_sample_count_ = received_frames;
             const auto &error = camera_error.empty() ? calibration_error_ : camera_error;
@@ -463,36 +491,35 @@ namespace tools {
                 status.level = status.OK;
                 status.message = "相机图像正常";
             }
-            auto add = [&status](const std::string &key, const std::string &value) {
-                diagnostic_msgs::msg::KeyValue item;
-                item.key = key;
-                item.value = value;
-                status.values.push_back(std::move(item));
-            };
-            add("camera_connected", connected ? "1" : "0");
-            add("received_frames", std::to_string(received_frames));
-            add("camera_fps", std::to_string(capture_hz));
-            add("saved_images", std::to_string(samples_.paths.size()));
-            add("minimum_views", std::to_string(board_.minimum_views));
-            add("data_missing", no_data ? "1" : "0");
-            add("data_stale", stale ? "1" : "0");
-            add("pnp_valid", pnp_valid_ ? "1" : "0");
-            add("pnp_error", pnp_error_);
+            add_diagnostic(status, "camera_connected", connected ? "1" : "0");
+            add_diagnostic(status, "received_frames", std::to_string(received_frames));
+            add_diagnostic(status, "camera_fps", std::to_string(capture_hz));
+            add_diagnostic(status, "saved_images", std::to_string(samples_.paths.size()));
+            add_diagnostic(status, "minimum_views", std::to_string(board_.minimum_views));
+            add_diagnostic(status, "data_missing", no_data ? "1" : "0");
+            add_diagnostic(status, "data_stale", stale ? "1" : "0");
+            add_diagnostic(status, "pnp_valid", pnp_valid_ ? "1" : "0");
+            add_diagnostic(status, "pnp_error", pnp_error_);
             if (pnp_valid_) {
-                add("pnp_center_x_m", std::to_string(pnp_center_m_[0]));
-                add("pnp_center_y_m", std::to_string(pnp_center_m_[1]));
-                add("pnp_center_z_m", std::to_string(pnp_center_m_[2]));
-                add("pnp_reprojection_rms_px", std::to_string(pnp_rms_px_));
+                add_diagnostic(status, "pnp_center_x_m", std::to_string(pnp_center_m_[0]));
+                add_diagnostic(status, "pnp_center_y_m", std::to_string(pnp_center_m_[1]));
+                add_diagnostic(status, "pnp_center_z_m", std::to_string(pnp_center_m_[2]));
+                add_diagnostic(status, "pnp_reprojection_rms_px", std::to_string(pnp_rms_px_));
             }
-            add("last_action", last_action_);
-            add("calibration_running", calibration_future_.valid() ? "1" : "0");
-            add("calibration_error", calibration_error_);
-            if (calibration_rms_) add("calibration_rms", std::to_string(*calibration_rms_));
-            add("image_directory", image_directory_.string());
-            add("coverage_position_percent", std::to_string(coverage_.position_progress(coverage_target_)));
-            add("coverage_size_percent", std::to_string(coverage_.size_progress(coverage_target_)));
-            add("coverage_tilt_percent", std::to_string(coverage_.tilt_progress(coverage_target_)));
-            add("next_capture_hint", coverage_.next_hint(coverage_target_).chinese);
+            add_diagnostic(status, "last_action", last_action_);
+            add_diagnostic(status, "calibration_running", calibration_future_.valid() ? "1" : "0");
+            add_diagnostic(status, "calibration_error", calibration_error_);
+            if (calibration_rms_)
+                add_diagnostic(status, "calibration_rms", std::to_string(*calibration_rms_));
+            add_diagnostic(status, "image_directory", image_directory_.string());
+            add_diagnostic(status, "coverage_position_percent",
+                           std::to_string(coverage_.position_progress(coverage_target_)));
+            add_diagnostic(status, "coverage_size_percent",
+                           std::to_string(coverage_.size_progress(coverage_target_)));
+            add_diagnostic(status, "coverage_tilt_percent",
+                           std::to_string(coverage_.tilt_progress(coverage_target_)));
+            add_diagnostic(status, "next_capture_hint",
+                           coverage_.next_hint(coverage_target_).chinese);
             message.status.push_back(std::move(status));
             status_publisher_->publish(message);
         }
@@ -508,7 +535,7 @@ namespace tools {
         std::string pnp_error_;
         CalibrationSamples samples_;
         CalibrationCoverage coverage_;
-        std::future<std::pair<double, std::string> > calibration_future_;
+        std::future<std::pair<double, std::string>> calibration_future_;
         std::optional<double> calibration_rms_;
         std::string calibration_error_;
         int coverage_target_ = 2;
@@ -529,24 +556,25 @@ namespace tools {
         Clock::time_point frequency_sample_at_ = Clock::now();
         std::size_t sequence_ = 0;
         const std::int64_t session_ = std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+                    std::chrono::system_clock::now().time_since_epoch())
+                .count();
         rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr preview_publisher_;
         rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr pnp_publisher_;
         rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr status_publisher_;
         rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr capture_service_, calibrate_service_;
         rclcpp::TimerBase::SharedPtr preview_timer_, status_timer_;
     };
-}
+} // namespace tools
 
 int main(int argc, char **argv) {
     rclcpp::init(argc, argv);
+    int exit_code = 0;
     try {
         rclcpp::spin(std::make_shared<tools::CameraCalibrationNode>());
     } catch (const std::exception &error) {
         RCLCPP_ERROR(rclcpp::get_logger("camera_calibration"), "%s", error.what());
-        rclcpp::shutdown();
-        return 1;
+        exit_code = 1;
     }
     rclcpp::shutdown();
-    return 0;
+    return exit_code;
 }

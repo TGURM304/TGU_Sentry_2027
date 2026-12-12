@@ -14,8 +14,8 @@ namespace auto_aim {
         void check(int result, const char *operation) {
             if (result == MV_OK) return;
             std::ostringstream message;
-            message << operation << " failed (0x" << std::hex
-                    << static_cast<unsigned int>(result) << ")";
+            message << operation << " failed (0x" << std::hex << static_cast<unsigned int>(result)
+                    << ")";
             throw std::runtime_error(message.str());
         }
 
@@ -79,7 +79,8 @@ namespace auto_aim {
                     config_.serial_number)
                     continue;
                 if (selected) {
-                    throw std::runtime_error("Multiple matching USB cameras, specify a unique serial number");
+                    throw std::runtime_error(
+                        "Multiple matching USB cameras, specify a unique serial number");
                 }
                 selected = device;
             }
@@ -132,20 +133,11 @@ namespace auto_aim {
         return opened_ && MV_CC_IsDeviceConnected(handle_);
     }
 
-    std::optional<CameraFrame> Camera::read(std::chrono::milliseconds timeout) {
-        return read_frame(nullptr, timeout);
-    }
-
-    std::optional<CameraFrame> Camera::read(
-        std::vector<std::uint8_t> &storage, std::chrono::milliseconds timeout) {
-        return read_frame(&storage, timeout);
-    }
-
-    std::optional<CameraFrame> Camera::read_frame(
-        std::vector<std::uint8_t> *storage, std::chrono::milliseconds timeout) {
+    std::optional<CameraFrame> Camera::read(std::vector<std::uint8_t> &storage,
+                                            std::chrono::milliseconds timeout) {
         if (!grabbing_) throw std::logic_error("Camera is not open");
-        if (timeout.count() < 0 ||
-            static_cast<std::uint64_t>(timeout.count()) > std::numeric_limits<unsigned int>::max()) {
+        if (timeout.count() < 0 || static_cast<std::uint64_t>(timeout.count()) >
+            std::numeric_limits<unsigned int>::max()) {
             throw std::invalid_argument("Camera timeout is outside the SDK range");
         }
 
@@ -169,13 +161,9 @@ namespace auto_aim {
         }
 
         CameraFrame output;
-        if (storage) {
-            storage->resize(static_cast<std::size_t>(bytes));
-            output.image = cv::Mat(static_cast<int>(height), static_cast<int>(width),
-                                   CV_8UC3, storage->data());
-        } else {
-            output.image.create(static_cast<int>(height), static_cast<int>(width), CV_8UC3);
-        }
+        storage.resize(static_cast<std::size_t>(bytes));
+        output.image =
+                cv::Mat(static_cast<int>(height), static_cast<int>(width), CV_8UC3, storage.data());
         output.received_at = received_at;
         output.device_timestamp =
                 (static_cast<std::uint64_t>(info.nDevTimeStampHigh) << 32) | info.nDevTimeStampLow;
@@ -191,7 +179,8 @@ namespace auto_aim {
         conversion.pDstBuffer = output.image.data;
         conversion.nDstBufferSize = static_cast<unsigned int>(bytes);
         check(MV_CC_ConvertPixelTypeEx(handle_, &conversion), "MV_CC_ConvertPixelTypeEx");
-        if (conversion.nDstLen != bytes) throw std::runtime_error("Incomplete converted camera frame");
+        if (conversion.nDstLen != bytes)
+            throw std::runtime_error("Incomplete converted camera frame");
 
         const int release_result = MV_CC_FreeImageBuffer(handle_, &buffer.frame);
         buffer.acquired = false;

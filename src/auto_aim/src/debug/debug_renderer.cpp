@@ -19,7 +19,7 @@ namespace auto_aim {
         std::string clip(const std::string &s) {
             return s.size() > 27 ? "..." + s.substr(s.size() - 24) : s.empty() ? "N/A" : s;
         }
-    }
+    } // namespace
 
     std::optional<cv::Vec2d> observation_angles_camera(const cv::Vec3d &position_camera_m) {
         const double x = position_camera_m[0];
@@ -43,10 +43,11 @@ namespace auto_aim {
     void DebugRenderer::render(const cv::Mat &image, const std::vector<ArmorDetection> &detections,
                                const std::vector<ArmorPose> &poses, const DebugSnapshot &snapshot,
                                cv::Mat &canvas) const {
-        const int height = image.empty()
-                               ? config_.image_width * 3 / 4
-                               : std::max(1, static_cast<int>(std::lround(
-                                              static_cast<double>(image.rows) * config_.image_width / image.cols)));
+        const int height =
+                image.empty()
+                    ? config_.image_width * 3 / 4
+                    : std::max(1, static_cast<int>(std::lround(static_cast<double>(image.rows) *
+                                                               config_.image_width / image.cols)));
         canvas.create(height, config_.image_width + config_.panel_width, CV_8UC3);
         canvas.setTo(cv::Scalar(19, 22, 27));
         if (!image.empty() && snapshot.camera_connected && !snapshot.stale) {
@@ -72,16 +73,18 @@ namespace auto_aim {
                 }
                 for (std::size_t i = 0; i < 4; ++i)
                     cv::line(canvas, points[i], points[(i + 1) % 4], color, 2, cv::LINE_AA);
-                cv::putText(canvas, clip(armor.color + " " + armor.label + " " +
-                                         cv::format("%.2f", armor.confidence)), points[0],
-                            cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv::LINE_AA);
+                cv::putText(canvas,
+                            clip(armor.color + " " + armor.label + " " +
+                                 cv::format("%.2f", armor.confidence)),
+                            points[0], cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv::LINE_AA);
             }
             cv::Mat image_canvas = canvas(cv::Rect(0, 0, config_.image_width, height));
             // 前表面 X 为零，背表面沿装甲板局部负 X 延伸
             std::vector<cv::Point3d> geometry(11);
             const cv::Matx33d camera_to_optical(0, -1, 0, 0, 0, -1, 1, 0, 0);
             const std::array<cv::Scalar, 2> axis_colors = {
-                cv::Scalar(0, 255, 0), cv::Scalar(255, 0, 0)
+                cv::Scalar(0, 255, 0),
+                cv::Scalar(255, 0, 0)
             };
             const std::array<const char *, 2> axis_names = {"Y", "Z"};
             const cv::Scalar front_color(0, 190, 255);
@@ -115,25 +118,27 @@ namespace auto_aim {
                 cv::Rodrigues(armor.rotation_vector, rotation_camera);
                 const cv::Matx33d rotation_optical = camera_to_optical * rotation_camera;
                 const cv::Vec3d translation_optical = camera_to_optical * armor.position_camera_m;
-                const bool geometry_in_front = std::all_of(
-                    geometry.begin(), geometry.end(), [&](const cv::Point3d &point) {
-                        const cv::Vec3d optical = rotation_optical *
-                                                  cv::Vec3d(point.x, point.y, point.z) + translation_optical;
-                        return std::isfinite(optical[2]) && optical[2] > 0;
-                    });
+                const bool geometry_in_front =
+                        std::all_of(geometry.begin(), geometry.end(), [&](const cv::Point3d &point) {
+                            const cv::Vec3d optical =
+                                    rotation_optical * cv::Vec3d(point.x, point.y, point.z) +
+                                    translation_optical;
+                            return std::isfinite(optical[2]) && optical[2] > 0;
+                        });
                 if (geometry_in_front) {
                     cv::Vec3d rotation_vector;
                     cv::Rodrigues(rotation_optical, rotation_vector);
                     cv::projectPoints(geometry, rotation_vector, translation_optical,
-                                      config_.camera_matrix, config_.distortion, projected_geometry);
+                                      config_.camera_matrix, config_.distortion,
+                                      projected_geometry);
                     std::array<cv::Point, 11> pixels;
                     bool drawable = true;
                     for (std::size_t i = 0; i < pixels.size(); ++i) {
                         const double x = projected_geometry[i].x * sx;
                         const double y = projected_geometry[i].y * sy;
                         // 跳过极端投影，避免浮点转整数溢出
-                        if (!std::isfinite(x) || !std::isfinite(y) ||
-                            std::abs(x) > 1e6 || std::abs(y) > 1e6) {
+                        if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1e6 ||
+                            std::abs(y) > 1e6) {
                             drawable = false;
                             break;
                         }
@@ -142,25 +147,25 @@ namespace auto_aim {
                     if (drawable) {
                         for (int i = 0; i < 4; ++i) {
                             const int next = (i + 1) % 4;
-                            cv::line(image_canvas, pixels[i + 4], pixels[next + 4],
-                                     back_color, 1, cv::LINE_AA);
-                            cv::line(image_canvas, pixels[i], pixels[i + 4],
-                                     depth_color, 1, cv::LINE_AA);
+                            cv::line(image_canvas, pixels[i + 4], pixels[next + 4], back_color, 1,
+                                     cv::LINE_AA);
+                            cv::line(image_canvas, pixels[i], pixels[i + 4], depth_color, 1,
+                                     cv::LINE_AA);
                         }
                         for (int i = 0; i < 4; ++i)
-                            cv::line(image_canvas, pixels[i], pixels[(i + 1) % 4],
-                                     front_color, 2, cv::LINE_AA);
+                            cv::line(image_canvas, pixels[i], pixels[(i + 1) % 4], front_color, 2,
+                                     cv::LINE_AA);
                         for (std::size_t i = 0; i < axis_colors.size(); ++i) {
-                            cv::arrowedLine(image_canvas, pixels[8], pixels[i + 9],
-                                            axis_colors[i], 2, cv::LINE_AA, 0, 0.2);
+                            cv::arrowedLine(image_canvas, pixels[8], pixels[i + 9], axis_colors[i],
+                                            2, cv::LINE_AA, 0, 0.2);
                             cv::putText(image_canvas, axis_names[i],
-                                        pixels[i + 9] + cv::Point(4, -4),
-                                        cv::FONT_HERSHEY_SIMPLEX, 0.5, axis_colors[i], 1, cv::LINE_AA);
+                                        pixels[i + 9] + cv::Point(4, -4), cv::FONT_HERSHEY_SIMPLEX,
+                                        0.5, axis_colors[i], 1, cv::LINE_AA);
                         }
                         const cv::Scalar outward_color(0, 0, 255);
                         const int marker_radius = std::max(3, cvRound(6 * sx));
-                        cv::circle(image_canvas, pixels[8], marker_radius, outward_color,
-                                   1, cv::LINE_AA);
+                        cv::circle(image_canvas, pixels[8], marker_radius, outward_color, 1,
+                                   cv::LINE_AA);
                         cv::circle(image_canvas, pixels[8], std::max(1, marker_radius / 3),
                                    outward_color, -1, cv::LINE_AA);
                         cv::putText(image_canvas, "X OUT",
@@ -169,27 +174,31 @@ namespace auto_aim {
                     }
                 }
                 for (const auto &point: armor.projected_corners)
-                    cv::circle(canvas, {
-                                   static_cast<int>(point.x * sx),
-                                   static_cast<int>(point.y * sy)
-                               }, 3, {255, 255, 255}, -1, cv::LINE_AA);
+                    cv::circle(canvas,
+                               {static_cast<int>(point.x * sx), static_cast<int>(point.y * sy)}, 3,
+                               {255, 255, 255}, -1, cv::LINE_AA);
                 const auto anchor = armor.detection.corners[3];
-                std::string pose_label = cv::format("X %.2f Y %.2f Z %.2f m RMS %.1f px",
-                                                    armor.position_camera_m[0], armor.position_camera_m[1],
-                                                    armor.position_camera_m[2], armor.reprojection_rms_px);
+                std::string pose_label =
+                        cv::format("X %.2f Y %.2f Z %.2f m RMS %.1f px", armor.position_camera_m[0],
+                                   armor.position_camera_m[1], armor.position_camera_m[2],
+                                   armor.reprojection_rms_px);
                 if (armor.yaw_camera_rad)
-                    pose_label += cv::format(" Face yaw %.1f deg", *armor.yaw_camera_rad * 180 / CV_PI);
-                cv::putText(canvas, pose_label,
-                            {static_cast<int>(anchor.x * sx), static_cast<int>((anchor.y + 24) * sy)},
-                            cv::FONT_HERSHEY_SIMPLEX, 0.45, {255, 255, 255}, 1, cv::LINE_AA);
+                    pose_label +=
+                            cv::format(" Face yaw %.1f deg", *armor.yaw_camera_rad * 180 / CV_PI);
+                cv::putText(
+                    canvas, pose_label,
+                    {static_cast<int>(anchor.x * sx), static_cast<int>((anchor.y + 24) * sy)},
+                    cv::FONT_HERSHEY_SIMPLEX, 0.45, {255, 255, 255}, 1, cv::LINE_AA);
             }
         } else {
-            cv::putText(canvas, !snapshot.camera_connected
-                                    ? "CAMERA DISCONNECTED"
-                                    : snapshot.stale
-                                          ? "IMAGE STALE"
-                                          : "NO IMAGE", {36, height / 2},
-                        cv::FONT_HERSHEY_SIMPLEX, 1.0, {80, 170, 255}, 2, cv::LINE_AA);
+            cv::putText(canvas,
+                        !snapshot.camera_connected
+                            ? "CAMERA DISCONNECTED"
+                            : snapshot.stale
+                                  ? "IMAGE STALE"
+                                  : "NO IMAGE",
+                        {36, height / 2}, cv::FONT_HERSHEY_SIMPLEX, 1.0, {80, 170, 255}, 2,
+                        cv::LINE_AA);
         }
         const int left = config_.image_width + 14;
         int y = 24;
@@ -198,14 +207,14 @@ namespace auto_aim {
         auto title = [&](const char *name) {
             y += 8;
             if (y <= height - 6)
-                cv::putText(canvas, name, {left, y},
-                            cv::FONT_HERSHEY_SIMPLEX, font + 0.10, {245, 195, 100}, 1, cv::LINE_AA);
+                cv::putText(canvas, name, {left, y}, cv::FONT_HERSHEY_SIMPLEX, font + 0.10,
+                            {245, 195, 100}, 1, cv::LINE_AA);
             y += row_height;
         };
         auto row = [&](const char *name, const std::string &data) {
             if (y <= height - 6) {
-                cv::putText(canvas, name, {left, y}, cv::FONT_HERSHEY_SIMPLEX,
-                            font, {170, 180, 190}, 1, cv::LINE_AA);
+                cv::putText(canvas, name, {left, y}, cv::FONT_HERSHEY_SIMPLEX, font,
+                            {170, 180, 190}, 1, cv::LINE_AA);
                 cv::putText(canvas, clip(data), {left + config_.panel_width / 3, y},
                             cv::FONT_HERSHEY_SIMPLEX, font, {235, 240, 245}, 1, cv::LINE_AA);
             }
@@ -220,15 +229,16 @@ namespace auto_aim {
             row("Error", snapshot.current_error);
         }
         title("OBSERVATION @ FRAME TIME");
-        row("Track", snapshot.selected_track_id
-                         ? std::to_string(*snapshot.selected_track_id) : "N/A");
+        row("Track",
+            snapshot.selected_track_id ? std::to_string(*snapshot.selected_track_id) : "N/A");
         row("Observed", !snapshot.selected_observed
-                            ? "N/A" : *snapshot.selected_observed ? "YES" : "NO");
+                            ? "N/A"
+                            : *snapshot.selected_observed
+                                  ? "YES"
+                                  : "NO");
         const auto &angles = snapshot.observed_yaw_pitch_rad;
-        row("Yaw +left", angles
-                             ? cv::format("%+.1f deg", (*angles)[0] * 180 / CV_PI) : "N/A");
-        row("Pitch +up", angles
-                              ? cv::format("%+.1f deg", (*angles)[1] * 180 / CV_PI) : "N/A");
+        row("Yaw +left", angles ? cv::format("%+.1f deg", (*angles)[0] * 180 / CV_PI) : "N/A");
+        row("Pitch +up", angles ? cv::format("%+.1f deg", (*angles)[1] * 180 / CV_PI) : "N/A");
         row("Frame", "camera X forward");
         row("Stamp", snapshot.image_timestamp);
         if (config_.show_performance) {
@@ -250,7 +260,8 @@ namespace auto_aim {
             row("Sequence", snapshot.sequence ? std::to_string(*snapshot.sequence) : "N/A");
             row("Timestamp", snapshot.image_timestamp);
             row("Time source", snapshot.timestamp_source);
-            row("Connection", snapshot.connection_id ? std::to_string(*snapshot.connection_id) : "N/A");
+            row("Connection",
+                snapshot.connection_id ? std::to_string(*snapshot.connection_id) : "N/A");
         }
         if (config_.show_diagnostics) {
             title("DIAGNOSTICS");
@@ -261,4 +272,4 @@ namespace auto_aim {
             row("Last error", snapshot.last_error);
         }
     }
-}
+} // namespace auto_aim

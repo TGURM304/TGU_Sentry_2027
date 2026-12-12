@@ -20,7 +20,7 @@ namespace auto_aim {
         double max_reprojection_rms_ratio = 0.02;
     };
 
-    struct AlternativePose {
+    struct PoseEstimate {
         cv::Vec3d position_camera_m;
         cv::Vec3d rotation_vector;
         std::array<cv::Point2f, 4> projected_corners;
@@ -28,13 +28,11 @@ namespace auto_aim {
         std::optional<double> yaw_camera_rad;
     };
 
-    struct ArmorPose {
+    struct AlternativePose : PoseEstimate {
+    };
+
+    struct ArmorPose : PoseEstimate {
         ArmorDetection detection;
-        cv::Vec3d position_camera_m;
-        cv::Vec3d rotation_vector;
-        std::array<cv::Point2f, 4> projected_corners;
-        double reprojection_rms_px = 0;
-        std::optional<double> yaw_camera_rad;
         std::optional<AlternativePose> alternative;
     };
 
@@ -45,12 +43,12 @@ namespace auto_aim {
         explicit PoseSolver(PoseSolverConfig config);
 
         // 仅使用图像角点和相机标定，在相机机体系求解装甲板位置与朝向
-        std::vector<ArmorPose> solve(
-            const std::vector<ArmorDetection> &detections, cv::Size image_size) const;
+        std::vector<ArmorPose> solve(const std::vector<ArmorDetection> &detections,
+                                     cv::Size image_size) const;
 
     private:
         PoseSolverConfig config_;
         std::vector<cv::Point3f> small_points_;
         std::vector<cv::Point3f> big_points_;
     };
-}
+} // namespace auto_aim

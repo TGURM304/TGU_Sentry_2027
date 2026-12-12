@@ -1,5 +1,3 @@
-# neural/traditional , 当前traditional为预留通道，当前选择该通道会提示尚未实现
-backend: neural
 # 更换模型时选择对应配置，路径以此文件所在目录为基准
 model_config: detector_models/yolov5.yaml
 device: GPU

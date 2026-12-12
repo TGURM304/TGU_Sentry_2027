@@ -21,10 +21,10 @@ namespace auto_aim {
             throw std::invalid_argument("Invalid detector thresholds or empty class mappings");
 
         const auto &layout = config_.output;
-        if (layout.keypoint_offset < 0 || layout.class_offset < 0 ||
-            layout.color_offset < -1 || layout.score_offset < -1)
+        if (layout.keypoint_offset < 0 || layout.class_offset < 0 || layout.color_offset < -1 ||
+            layout.score_offset < -1)
             throw std::invalid_argument("Invalid output field offsets");
-        std::array < bool, 4 > seen{};
+        std::array<bool, 4> seen{};
         for (const int index: layout.keypoint_order) {
             if (index < 0 || index >= 4 || seen[index])
                 throw std::invalid_argument("keypoint_order must be a permutation of 0,1,2,3");
@@ -38,12 +38,15 @@ namespace auto_aim {
             throw std::invalid_argument("Detector requires one static input and one static output");
         const auto input_shape = network->input().get_shape();
         const auto output_shape = network->output().get_shape();
-        const std::size_t expected_columns = std::max({
-            static_cast<std::size_t>(layout.keypoint_offset) + 8,
-            static_cast<std::size_t>(layout.class_offset) + config_.classes.size(),
-            layout.color_offset < 0 ? 0 : static_cast<std::size_t>(layout.color_offset) + config_.colors.size(),
-            layout.score_offset < 0 ? 0 : static_cast<std::size_t>(layout.score_offset) + 1
-        });
+        const std::size_t expected_columns = std::max(
+            {
+                static_cast<std::size_t>(layout.keypoint_offset) + 8,
+                static_cast<std::size_t>(layout.class_offset) + config_.classes.size(),
+                layout.color_offset < 0
+                    ? 0
+                    : static_cast<std::size_t>(layout.color_offset) + config_.colors.size(),
+                layout.score_offset < 0 ? 0 : static_cast<std::size_t>(layout.score_offset) + 1
+            });
         const std::array<std::pair<std::size_t, std::size_t>, 4> fields{
             {
                 {static_cast<std::size_t>(layout.keypoint_offset), 8},
@@ -69,18 +72,21 @@ namespace auto_aim {
         if (input_shape.size() != 4 || input_shape[0] != 1 || input_shape[1] != 3 ||
             input_shape[2] == 0 || input_shape[3] == 0 ||
             input_shape[2] > std::numeric_limits<int>::max() ||
-            input_shape[3] > std::numeric_limits<int>::max() ||
-            output_shape.size() != 3 || output_shape[0] != 1 ||
-            output_shape[1] == 0 || output_shape[2] == 0 ||
+            input_shape[3] > std::numeric_limits<int>::max() || output_shape.size() != 3 ||
+            output_shape[0] != 1 || output_shape[1] == 0 || output_shape[2] == 0 ||
             output_shape[layout.channels_first ? 1 : 2] != expected_columns ||
             output_shape[1] > std::numeric_limits<int>::max() ||
             output_shape[2] > std::numeric_limits<int>::max())
-            throw std::invalid_argument("Model shapes do not match the configured input/output layout");
+            throw std::invalid_argument(
+                "Model shapes do not match the configured input/output layout");
         input_size_ = {static_cast<int>(input_shape[3]), static_cast<int>(input_shape[2])};
 
         ov::preprocess::PrePostProcessor preprocessing(network);
-        preprocessing.input().tensor().set_element_type(ov::element::u8)
-                .set_layout("NHWC").set_color_format(ov::preprocess::ColorFormat::BGR)
+        preprocessing.input()
+                .tensor()
+                .set_element_type(ov::element::u8)
+                .set_layout("NHWC")
+                .set_color_format(ov::preprocess::ColorFormat::BGR)
                 .set_shape({1, input_size_.height, input_size_.width, 3});
         preprocessing.input().model().set_layout("NCHW");
         auto &steps = preprocessing.input().preprocess();
@@ -88,8 +94,9 @@ namespace auto_aim {
         if (config_.input_rgb) steps.convert_color(ov::preprocess::ColorFormat::RGB);
         steps.scale(1.0F / config_.input_scale);
         preprocessing.output().tensor().set_element_type(ov::element::f32);
-        model_ = core_.compile_model(preprocessing.build(), config_.device,
-                                     ov::hint::performance_mode(ov::hint::PerformanceMode::LATENCY));
+        model_ =
+                core_.compile_model(preprocessing.build(), config_.device,
+                                    ov::hint::performance_mode(ov::hint::PerformanceMode::LATENCY));
         request_ = model_.create_infer_request();
         input_ = request_.get_input_tensor();
         resized_ = cv::Mat(input_size_, CV_8UC3, input_.data<std::uint8_t>());
@@ -108,36 +115,38 @@ namespace auto_aim {
         resized_.setTo(cv::Scalar::all(config_.padding_value));
         cv::resize(image, resized_(cv::Rect(pad_x, pad_y, width, height)), {width, height});
         request_.infer();
-        return decode_output(request_.get_output_tensor(),
-                             static_cast<double>(width) / image.cols,
+        return decode_output(request_.get_output_tensor(), static_cast<double>(width) / image.cols,
                              static_cast<double>(height) / image.rows, pad_x, pad_y);
     }
 
-    std::vector<ArmorDetection> NeuralDetector::decode_output(
-        ov::Tensor output, double scale_x, double scale_y, int pad_x, int pad_y) {
+    std::vector<ArmorDetection> NeuralDetector::decode_output(ov::Tensor output, double scale_x,
+                                                              double scale_y, int pad_x,
+                                                              int pad_y) {
         const auto shape = output.get_shape();
         const auto &layout = config_.output;
-        cv::Mat predictions(static_cast<int>(shape[1]), static_cast<int>(shape[2]),
-                            CV_32F, output.data<float>());
+        cv::Mat predictions(static_cast<int>(shape[1]), static_cast<int>(shape[2]), CV_32F,
+                            output.data<float>());
         if (layout.channels_first) {
             cv::transpose(predictions, output_rows_);
             predictions = output_rows_;
         }
-        const float raw_threshold = layout.score_sigmoid
-                                        ? std::log(config_.confidence_threshold / (1 - config_.confidence_threshold))
-                                        : config_.confidence_threshold;
+        const float raw_threshold =
+                layout.score_sigmoid
+                    ? std::log(config_.confidence_threshold / (1 - config_.confidence_threshold))
+                    : config_.confidence_threshold;
         std::vector<ArmorDetection> candidates;
         std::vector<cv::Rect2d> boxes;
         std::vector<float> scores;
         for (int row = 0; row < predictions.rows; ++row) {
             const auto *prediction = predictions.ptr<float>(row);
-            if (layout.score_offset >= 0 &&
-                (!std::isfinite(prediction[layout.score_offset]) ||
-                 prediction[layout.score_offset] < raw_threshold))
+            if (layout.score_offset >= 0 && (!std::isfinite(prediction[layout.score_offset]) ||
+                                             prediction[layout.score_offset] < raw_threshold))
                 continue;
             const auto *class_scores = prediction + layout.class_offset;
-            const auto *best_class = std::max_element(class_scores, class_scores + config_.classes.size());
-            const float score = layout.score_offset < 0 ? *best_class : prediction[layout.score_offset];
+            const auto *best_class =
+                    std::max_element(class_scores, class_scores + config_.classes.size());
+            const float score =
+                    layout.score_offset < 0 ? *best_class : prediction[layout.score_offset];
             if (!std::isfinite(score) || score < raw_threshold) continue;
             if (!std::all_of(prediction, prediction + predictions.cols,
                              [](float value) { return std::isfinite(value); }))
@@ -148,8 +157,9 @@ namespace auto_aim {
             detection.color = armor_class.color;
             if (layout.color_offset >= 0) {
                 const auto *colors = prediction + layout.color_offset;
-                detection.color = config_.colors[
-                    std::max_element(colors, colors + config_.colors.size()) - colors];
+                detection.color =
+                        config_
+                        .colors[std::max_element(colors, colors + config_.colors.size()) - colors];
             }
             detection.label = armor_class.label;
             detection.type = armor_class.type;
@@ -186,4 +196,4 @@ namespace auto_aim {
         for (const int index: kept) result.push_back(std::move(candidates[index]));
         return result;
     }
-}
+} // namespace auto_aim

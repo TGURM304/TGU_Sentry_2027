@@ -15,8 +15,8 @@ namespace auto_aim {
         std::vector<ArmorDetection> detect(const cv::Mat &bgr_image) override;
 
     private:
-        std::vector<ArmorDetection> decode_output(
-            ov::Tensor output, double scale_x, double scale_y, int pad_x, int pad_y);
+        std::vector<ArmorDetection> decode_output(ov::Tensor output, double scale_x, double scale_y,
+                                                  int pad_x, int pad_y);
 
         DetectorConfig config_;
         ov::Core core_;
@@ -27,4 +27,4 @@ namespace auto_aim {
         cv::Mat output_rows_;
         cv::Size input_size_;
     };
-}
+} // namespace auto_aim

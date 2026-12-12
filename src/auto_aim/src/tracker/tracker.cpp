@@ -1,4 +1,5 @@
 #include "tracker/tracker.hpp"
+#include "solver/armor_geometry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,12 +16,6 @@ namespace auto_aim {
             double distance_squared;
         };
 
-        bool valid_position(const ArmorPose &armor) {
-            const auto &position = armor.position_camera_m;
-            return std::isfinite(position[0]) && std::isfinite(position[1]) &&
-                   std::isfinite(position[2]) && position[0] > 0;
-        }
-
         double squared_distance(const cv::Vec3d &left, const cv::Vec3d &right) {
             const auto difference = left - right;
             return difference.dot(difference);
@@ -31,8 +26,7 @@ namespace auto_aim {
             cv::Rodrigues(left, first);
             cv::Rodrigues(right, second);
             const cv::Matx33d difference = first.t() * second;
-            const double cosine = (difference(0, 0) + difference(1, 1) +
-                                   difference(2, 2) - 1) / 2;
+            const double cosine = (difference(0, 0) + difference(1, 1) + difference(2, 2) - 1) / 2;
             return std::acos(std::clamp(cosine, -1.0, 1.0));
         }
 
@@ -45,7 +39,7 @@ namespace auto_aim {
                    std::all_of(std::begin(transform.position_imu_camera_m.val),
                                std::end(transform.position_imu_camera_m.val), finite);
         }
-    }
+    } // namespace
 
     Tracker::Tracker(TrackerConfig config) : config_(config) {
         if (!std::isfinite(config_.max_match_distance_m) || config_.max_match_distance_m <= 0 ||
@@ -54,8 +48,8 @@ namespace auto_aim {
             config_.position_gain > 1 || !std::isfinite(config_.velocity_gain) ||
             config_.velocity_gain < 0 || config_.velocity_gain > 1 ||
             !std::isfinite(config_.switch_margin_m) || config_.switch_margin_m < 0 ||
-            config_.switch_hold.count() <= 0 ||
-            !std::isfinite(config_.max_angular_rate_radps) || config_.max_angular_rate_radps <= 0)
+            config_.switch_hold.count() <= 0 || !std::isfinite(config_.max_angular_rate_radps) ||
+            config_.max_angular_rate_radps <= 0)
             throw std::invalid_argument("Invalid tracker thresholds or filter gains");
     }
 
@@ -90,8 +84,7 @@ namespace auto_aim {
     }
 
     TrackerResult Tracker::update(const std::vector<ArmorPose> &armors,
-                                  TrackerClock::time_point captured_at,
-                                  std::uint64_t connection_id,
+                                  TrackerClock::time_point captured_at, std::uint64_t connection_id,
                                   const TrackerFrameTransform &transform) {
         if (!finite_transform(transform))
             throw std::invalid_argument("Tracker transform must contain finite values");
@@ -115,7 +108,8 @@ namespace auto_aim {
             return captured_at - track.target.last_observed_at >= config_.lost_timeout;
         });
         for (auto &track: tracks_) {
-            const double elapsed = std::chrono::duration<double>(captured_at - track.last_updated_at).count();
+            const double elapsed =
+                    std::chrono::duration<double>(captured_at - track.last_updated_at).count();
             track.position_reference_m += track.velocity_reference_mps * elapsed;
             track.last_updated_at = captured_at;
             track.matched = false;
@@ -126,10 +120,10 @@ namespace auto_aim {
         std::vector<bool> armor_matched(armors.size(), false);
         std::vector<cv::Vec3d> observations_reference(armors.size());
         std::vector<MatchCandidate> candidates;
-        const double max_distance_squared = config_.max_match_distance_m * config_.max_match_distance_m;
+        const double max_distance_squared =
+                config_.max_match_distance_m * config_.max_match_distance_m;
         for (std::size_t armor_index = 0; armor_index < armors.size(); ++armor_index) {
             const auto &armor = armors[armor_index];
-            if (!valid_position(armor)) continue;
             observations_reference[armor_index] = to_reference(armor.position_camera_m);
             for (std::size_t track_index = 0; track_index < tracks_.size(); ++track_index) {
                 const auto &track = tracks_[track_index];
@@ -137,8 +131,8 @@ namespace auto_aim {
                 if (armor.detection.label != previous.detection.label ||
                     armor.detection.color != previous.detection.color)
                     continue;
-                const double distance_squared = squared_distance(observations_reference[armor_index],
-                                                                 track.position_reference_m);
+                const double distance_squared = squared_distance(
+                    observations_reference[armor_index], track.position_reference_m);
                 if (distance_squared <= max_distance_squared)
                     candidates.push_back({track_index, armor_index, distance_squared});
             }
@@ -157,35 +151,29 @@ namespace auto_aim {
             armor_matched[candidate.armor_index] = true;
             ArmorPose observed = armors[candidate.armor_index];
             if (observed.alternative &&
-                observed.alternative->reprojection_rms_px <=
-                observed.reprojection_rms_px + 1.0 &&
+                observed.alternative->reprojection_rms_px <= observed.reprojection_rms_px + 1.0 &&
                 rotation_difference(track.target.last_armor.rotation_vector,
                                     observed.alternative->rotation_vector) <
                 rotation_difference(track.target.last_armor.rotation_vector,
                                     observed.rotation_vector)) {
-                const auto alternative = *observed.alternative;
-                observed.position_camera_m = alternative.position_camera_m;
-                observed.rotation_vector = alternative.rotation_vector;
-                observed.projected_corners = alternative.projected_corners;
-                observed.reprojection_rms_px = alternative.reprojection_rms_px;
-                observed.yaw_camera_rad = alternative.yaw_camera_rad;
+                static_cast<PoseEstimate &>(observed) = *observed.alternative;
             }
             observed.alternative.reset();
-            const auto residual = to_reference(observed.position_camera_m) -
-                                  track.position_reference_m;
-            const double since_observation = std::chrono::duration<double>(
-                captured_at - track.target.last_observed_at).count();
+            const auto residual =
+                    to_reference(observed.position_camera_m) - track.position_reference_m;
+            const double since_observation =
+                    std::chrono::duration<double>(captured_at - track.target.last_observed_at).count();
             track.position_reference_m += config_.position_gain * residual;
             if (since_observation > 0)
-                track.velocity_reference_mps += config_.velocity_gain / since_observation * residual;
+                track.velocity_reference_mps +=
+                        config_.velocity_gain / since_observation * residual;
             cv::Matx33d previous_rotation, observed_rotation;
             cv::Rodrigues(track.target.last_armor.rotation_vector, previous_rotation);
             cv::Rodrigues(observed.rotation_vector, observed_rotation);
             cv::Vec3d relative_rotation;
             cv::Rodrigues(previous_rotation.t() * observed_rotation, relative_rotation);
             const double angle = cv::norm(relative_rotation);
-            const double limit = config_.max_angular_rate_radps *
-                                 std::max(0.0, since_observation);
+            const double limit = config_.max_angular_rate_radps * std::max(0.0, since_observation);
             if (angle > limit) {
                 cv::Matx33d step;
                 cv::Rodrigues(relative_rotation * (limit / angle), step);
@@ -193,11 +181,7 @@ namespace auto_aim {
                 cv::Rodrigues(observed_rotation, observed.rotation_vector);
             }
             if (observed.yaw_camera_rad || track.target.last_armor.yaw_camera_rad) {
-                const cv::Vec3d outward = observed_rotation * cv::Vec3d(1, 0, 0);
-                if (std::hypot(outward[0], outward[1]) > 0.1)
-                    observed.yaw_camera_rad = std::atan2(outward[1], outward[0]);
-                else
-                    observed.yaw_camera_rad.reset();
+                observed.yaw_camera_rad = face_yaw_camera(observed_rotation);
             }
             track.target.last_armor = std::move(observed);
             track.target.last_observed_at = captured_at;
@@ -214,7 +198,7 @@ namespace auto_aim {
             return false;
         });
         for (std::size_t index = 0; index < armors.size(); ++index) {
-            if (armor_matched[index] || !valid_position(armors[index])) continue;
+            if (armor_matched[index]) continue;
             Track track;
             track.target.track_id = next_track_id_++;
             track.target.last_armor = armors[index];
@@ -231,26 +215,25 @@ namespace auto_aim {
 
         for (auto &track: tracks_) {
             track.target.filtered_position_camera_m = to_camera(track.position_reference_m);
-            track.target.velocity_camera_mps = rotation_reference_camera.t() *
-                                               track.velocity_reference_mps;
+            track.target.velocity_camera_mps =
+                    rotation_reference_camera.t() * track.velocity_reference_mps;
         }
 
-        const auto selected = std::find_if(tracks_.begin(), tracks_.end(), [this](const Track &track) {
-            return selected_track_id_ && track.target.track_id == *selected_track_id_;
-        });
+        const auto selected =
+                std::find_if(tracks_.begin(), tracks_.end(), [this](const Track &track) {
+                    return selected_track_id_ && track.target.track_id == *selected_track_id_;
+                });
         if (selected == tracks_.end()) selected_track_id_.reset();
-        const auto best = std::min_element(tracks_.begin(), tracks_.end(),
-                                           [](const Track &left, const Track &right) {
-                                               const bool left_available =
-                                                       left.target.observed &&
-                                                       left.target.state == TrackState::tracking;
-                                               const bool right_available =
-                                                       right.target.observed &&
-                                                       right.target.state == TrackState::tracking;
-                                               if (left_available != right_available) return left_available;
-                                               return left.target.filtered_position_camera_m[0] <
-                                                      right.target.filtered_position_camera_m[0];
-                                           });
+        const auto best = std::min_element(
+            tracks_.begin(), tracks_.end(), [](const Track &left, const Track &right) {
+                const bool left_available =
+                        left.target.observed && left.target.state == TrackState::tracking;
+                const bool right_available =
+                        right.target.observed && right.target.state == TrackState::tracking;
+                if (left_available != right_available) return left_available;
+                return left.target.filtered_position_camera_m[0] <
+                       right.target.filtered_position_camera_m[0];
+            });
         if (best != tracks_.end() && best->target.observed &&
             best->target.state == TrackState::tracking) {
             if (!selected_track_id_) {
@@ -285,4 +268,4 @@ namespace auto_aim {
         result.selected_track_id = selected_track_id_;
         return result;
     }
-}
+} // namespace auto_aim

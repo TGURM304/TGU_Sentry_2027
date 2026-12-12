@@ -35,7 +35,7 @@ flowchart TB
         host_connection["/host_comm/connection<br/>interfaces/ConnectionState"]
         host_status["/host_comm/status<br/>diagnostic_msgs/DiagnosticArray"]
         motion_rx["接收 /motion_control/request<br/>检查会话、时效和数据"]
-        chassis_packet["构造 ChassisCommand<br/>GimbalCommand 机械目标角草案语义待确认<br/>云台请求记录为协议未支持"]
+        chassis_packet["构造 ChassisCommand<br/>云台请求记录为协议未支持"]
         usb_tx_off["实际 USB 运动发送禁用"]
     end
 
@@ -56,7 +56,6 @@ flowchart TB
         capture["相机采集线程<br/>主机收帧时刻映射 ROS 时间<br/>设备计数独立、连接代次、缓冲区"]
         latest["最新帧交换<br/>处理线程只取当前帧"]
         inference["Detector 神经网络通道<br/>OpenVINO 推理与后处理"]
-        traditional["传统视觉通道预留"]
         pnp["PoseSolver<br/>灯条四角点 + 内参 + 装甲板尺寸<br/>平面 PnP、解选择与重投影检查"]
         armor_topic["/auto_aim/armors<br/>interfaces/ArmorPoseArray"]
         tracker["Tracker<br/>同类一对一关联、生命周期<br/>位置速度滤波、目标锁定与切换"]
@@ -73,7 +72,6 @@ flowchart TB
         gimbal_input["/motion_control/gimbal_delta<br/>interfaces/GimbalAngleRequest<br/>独立人工请求，base_link 参考时刻空间相对角"]
         validate["校验坐标系、数值和时间戳<br/>分别缓存最新底盘与云台请求"]
         lifecycle["100 Hz 周期处理<br/>过期清理、乱序拒绝、会话变化清理"]
-        limits["读取 URDF 关节类型与范围<br/>用于机械结构描述和诊断"]
         motion_request["/motion_control/request<br/>interfaces/MotionRequest<br/>有效位、到期时间、会话号"]
         motion_status["/motion_control/status<br/>diagnostic_msgs/DiagnosticArray"]
     end
@@ -110,7 +108,6 @@ flowchart TB
     shared_msgs -. "定义消息类型" .-> host_connection
     shared_msgs -. "定义消息类型" .-> gimbal_input
     shared_msgs -. "定义消息类型" .-> motion_request
-    config_aim -. "传统通道预留" .-> traditional
     config_aim -.-> inference
     config_aim -.-> camera_sdk
     config_aim -.-> pnp
@@ -122,7 +119,6 @@ flowchart TB
     config_cal -.-> circles
     model_files -.-> inference
     urdf -.-> rsp
-    urdf -.-> limits
 
     stm32 -->|"USB CDC 遥测"| serial_rx
     serial_rx --> packet_rx
@@ -132,7 +128,6 @@ flowchart TB
     packet_rx --> host_joints
     host_imu --> imu_state --> robot_imu
     host_joints --> joint_state --> joint_topic
-    host_status --> state_status
     imu_state --> state_status
     joint_state --> state_status
     urdf --> description

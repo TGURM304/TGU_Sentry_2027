@@ -1,22 +1,13 @@
 #pragma once
 
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
 
 namespace motion_control {
-    using Clock = std::chrono::steady_clock;
-    using TimePoint = Clock::time_point;
+    using TimePoint = std::chrono::steady_clock::time_point;
     using Milliseconds = std::chrono::milliseconds;
-
-    struct JointLimit {
-        std::string name;
-        bool continuous = false;
-        double lower_rad = 0.0;
-        double upper_rad = 0.0;
-    };
 
     struct VelocityRequest {
         double forward_mps = 0.0;
@@ -42,4 +33,4 @@ namespace motion_control {
         std::optional<VelocityRequest> chassis_request;
         std::optional<GimbalRequest> gimbal_request;
     };
-}
+} // namespace motion_control

@@ -26,20 +26,6 @@ namespace host_packets {
         float pitch_relative_angle{}; // pitch 的关节角，rad
     };
 
-    struct GimbalCommand {
-        static constexpr std::uint16_t ID = 0x201;
-
-        // 待确认协议草案，字段为机械目标角，与空间相对角请求及下位机 IMU 姿态闭环语义尚未统一
-        // 当前不由 MotionRequest 编码此报文，实际发送保持禁用
-        std::uint32_t sequence{};
-        std::uint16_t valid_for_ms{}; // 接收后剩余有效时间，0 预留为清除请求
-        std::uint8_t valid_axes{}; // bit0 大 yaw，bit1 小 yaw，bit2 pitch
-
-        float big_yaw_target_angle{}; // chassis_joint 关节角，rad
-        float small_yaw_target_angle{}; // small_yaw_joint 关节角，rad
-        float pitch_target_angle{}; // pitch_joint 关节角，rad
-    };
-
     struct ChassisCommand {
         static constexpr std::uint16_t ID = 0x202;
 
@@ -52,6 +38,7 @@ namespace host_packets {
 
 #pragma pack(pop)
 
-    static_assert(sizeof(GimbalCommand) == 19);
+    static_assert(sizeof(Imu) == 44);
+    static_assert(sizeof(GimbalState) == 16);
     static_assert(sizeof(ChassisCommand) == 18);
-}
+} // namespace host_packets

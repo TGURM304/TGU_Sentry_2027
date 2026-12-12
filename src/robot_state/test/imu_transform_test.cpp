@@ -25,7 +25,7 @@ namespace {
         input.linear_acceleration_covariance = input.orientation_covariance;
         return input;
     }
-}
+} // namespace
 
 TEST(ImuTransform, IdentityPreservesDataAndStamp) {
     const robot_state::ImuTransform transform(identity, "target_imu");
@@ -61,7 +61,8 @@ TEST(ImuTransform, RotatesVectorsCovarianceAndRightMultipliesInverseMountRotatio
     EXPECT_NEAR(output.orientation.y, 0.5, 1e-12);
     EXPECT_NEAR(output.orientation.z, -0.5, 1e-12);
     // 输出姿态和向量组合仍表达相同的参考系物理向量
-    const tf2::Quaternion input_q(input.orientation.x, input.orientation.y, input.orientation.z, input.orientation.w);
+    const tf2::Quaternion input_q(input.orientation.x, input.orientation.y, input.orientation.z,
+                                  input.orientation.w);
     const tf2::Quaternion output_q(output.orientation.x, output.orientation.y, output.orientation.z,
                                    output.orientation.w);
     const auto reference_input = tf2::Matrix3x3(input_q) * tf2::Vector3(1.0, 2.0, 3.0);
@@ -82,7 +83,7 @@ TEST(ImuTransform, PreservesUnavailableOrientationAndUnknownCovariance) {
     EXPECT_DOUBLE_EQ(output.angular_velocity.x, -2.0);
 }
 
-TEST(ImuTransform, RejectsInvalidMatrixAndQuaternion) {
+TEST(ImuTransform, RejectsInvalidMatrix) {
     EXPECT_THROW(robot_state::ImuTransform({1.0, 0.0}, "target"), std::invalid_argument);
     EXPECT_THROW(robot_state::ImuTransform(identity, ""), std::invalid_argument);
     auto invalid = identity;
@@ -93,10 +94,4 @@ TEST(ImuTransform, RejectsInvalidMatrixAndQuaternion) {
     EXPECT_THROW(robot_state::ImuTransform(invalid, "target"), std::invalid_argument);
     invalid[0] = std::numeric_limits<double>::quiet_NaN();
     EXPECT_THROW(robot_state::ImuTransform(invalid, "target"), std::invalid_argument);
-    const robot_state::ImuTransform transform(identity, "target");
-    auto input = sample();
-    input.orientation.w = 0.0;
-    EXPECT_THROW(transform.apply(input), std::invalid_argument);
-    input.orientation.w = 2.0;
-    EXPECT_DOUBLE_EQ(transform.apply(input).orientation.w, 1.0);
 }

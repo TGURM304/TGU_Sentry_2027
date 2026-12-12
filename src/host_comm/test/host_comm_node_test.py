@@ -323,30 +323,12 @@ class HostCommNodeTest(unittest.TestCase):
         self.wait_connected()
         first_session = self.connection.session_id
 
-        description = (
-            '<robot name="test">'
-            '<link name="base_link"/><link name="chassis"/>'
-            '<link name="small_yaw"/><link name="pitch"/>'
-            '<joint name="chassis_joint" type="continuous">'
-            '<parent link="base_link"/><child link="chassis"/></joint>'
-            '<joint name="small_yaw_joint" type="continuous">'
-            '<parent link="base_link"/><child link="small_yaw"/></joint>'
-            '<joint name="pitch_joint" type="revolute">'
-            '<parent link="small_yaw"/><child link="pitch"/>'
-            '<limit lower="-0.35" upper="0.65" effort="1" velocity="1"/>'
-            '</joint></robot>'
-        )
-        parameters = Path(self.directory.name) / 'motion_control.yaml'
-        parameters.write_text(
-            'motion_control:\n  ros__parameters:\n    robot_description: >-\n'
-            f'      {description}\n', encoding='utf-8')
         executable = Path(get_package_prefix('motion_control')) / (
             'lib/motion_control/motion_control_node')
         log = tempfile.TemporaryFile(mode='w+')
         self.addCleanup(log.close)
         motion = subprocess.Popen(
-            [str(executable), '--ros-args', '--params-file', str(parameters),
-             '-p', 'status_period_ms:=50'],
+            [str(executable), '--ros-args', '-p', 'status_period_ms:=50'],
             stdout=log, stderr=subprocess.STDOUT,
             env=dict(os.environ, ROS_LOG_DIR=self.directory.name))
         self.addCleanup(self.stop_node, motion)

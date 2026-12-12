@@ -17,7 +17,7 @@ install(TARGETS robot_state_buffer EXPORT export_robot_state_buffer)
 install(DIRECTORY include/ DESTINATION include)
 ament_export_targets(export_robot_state_buffer HAS_LIBRARY_TARGET)
 
-add_library(robot_state_imu_transform src/imu_transform.cpp)
+add_library(robot_state_imu_transform STATIC src/imu_transform.cpp)
 target_compile_features(robot_state_imu_transform PUBLIC cxx_std_20)
 target_compile_options(robot_state_imu_transform PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(robot_state_imu_transform PUBLIC
