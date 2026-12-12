@@ -258,7 +258,6 @@ namespace auto_aim {
                                     std::to_string(snapshot.image_height)
                                   : "N/A");
             row("Sequence", snapshot.sequence ? std::to_string(*snapshot.sequence) : "N/A");
-            row("Timestamp", snapshot.image_timestamp);
             row("Time source", snapshot.timestamp_source);
             row("Connection",
                 snapshot.connection_id ? std::to_string(*snapshot.connection_id) : "N/A");
