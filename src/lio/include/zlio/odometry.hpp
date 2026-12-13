@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "zlio/config.hpp"
@@ -53,7 +54,9 @@ namespace zlio {
         void addScan(Scan scan);
 
         /// 处理已具备时间覆盖的观测并按需排空尾段。
-        std::vector<FrameResult> processAvailable(bool flush = false);
+        std::vector<FrameResult> processAvailable(bool flush = false, Time earliest = 0);
+        bool degraded() const { return degraded_; }
+        const char *failure() const { return failure_.c_str(); }
 
         /// 返回是否已完成初始化。
         bool initialized() const { return initialized_; }
@@ -78,7 +81,8 @@ namespace zlio {
         void predictTo(Time time);
 
         /// 处理单个观测端点并提交估计结果。
-        FrameResult process(Time end);
+        FrameResult process(Time end, Time earliest);
+        void hold(const Estimate &previous, Time end);
 
         Config config_;
         Input input_;
@@ -90,6 +94,12 @@ namespace zlio {
         VoxelMap map_;
         PlaneLinearizer linearizer_;
         bool initialized_ = false;
+        bool degraded_ = false;
+        std::optional<Estimate> anchor_;
+        std::string failure_;
+        double return_rate_ = 0;
+        unsigned confirmations_ = 0;
+        Time confirmation_begin_ = 0;
         double output_resolution_ = 0;
         Time initialization_time_ = 0;
         Vec3 gravity_;

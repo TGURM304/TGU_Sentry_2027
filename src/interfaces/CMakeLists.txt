@@ -9,6 +9,7 @@ find_package(builtin_interfaces REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
         "msg/ConnectionState.msg"
+        "msg/LioStatus.msg"
         "msg/GimbalAngleRequest.msg"
         "msg/MotionRequest.msg"
         "msg/ArmorPose.msg"
@@ -16,6 +17,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
         "msg/TrackedTarget.msg"
         "msg/TrackedTargetArray.msg"
         "msg/AimSolution.msg"
+        "srv/SaveMap.srv"
         DEPENDENCIES std_msgs geometry_msgs builtin_interfaces)
 
 ament_export_dependencies(rosidl_default_runtime)

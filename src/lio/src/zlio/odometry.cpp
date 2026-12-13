@@ -84,6 +84,11 @@ namespace zlio {
         trajectory_ = Trajectory();
         sampler_ = AdaptiveSampler(config_.sampling);
         filter_ = std::move(next_filter);
+        degraded_ = false;
+        anchor_.reset();
+        failure_.clear();
+        return_rate_ = 0;
+        confirmations_ = 0;
         initialization_time_ = state.time;
         return true;
     }
@@ -164,9 +169,34 @@ namespace zlio {
         }
     }
 
-    /// 处理一个观测端点并按融合状态提交后验。
-    FrameResult Odometry::process(Time end) {
+    // 只借用校正前的惯性轨迹预测朝向，位置和偏置始终取最后可信后验
+    void Odometry::hold(const Estimate &previous, Time end) {
+        if (!anchor_) anchor_ = previous;
+        State state = anchor_->state;
+        const Time limit = nanoseconds(config_.tracking.imu_rotation_timeout_s);
+        if (limit > 0) {
+            const Time until = std::min(end, state.time + limit);
+            // 完全无回波时没有执行常规观测预测
+            if (filter_.state().time < until) predictTo(until);
+            state.pose.rotation = previous.state.pose.rotation;
+            for (const auto &segment : trajectory_) {
+                if (segment.end().time < until) continue;
+                if (segment.start().time <= until)
+                    state.pose.rotation = segment.at(until).rotation;
+                break;
+            }
+        }
+        state.time = end;
+        state.velocity.setZero();
+        filter_.reset(state, anchor_->covariance);
+        trajectory_ = Trajectory();
+        initialization_time_ = end;
+        degraded_ = true;
+    }
+
+    FrameResult Odometry::process(Time end, Time earliest) {
         const Time observation_begin = input_.consumed();
+        const Estimate previous = filter_.estimate();
         predictTo(end);
         const Time begin =
                 std::max({
@@ -179,7 +209,8 @@ namespace zlio {
         UpdateResult update;
         Linearization last_observation;
         State last_linearization;
-        const Pose predicted_pose = filter_.state().pose;
+        const Estimate prediction = filter_.estimate();
+        const Pose &predicted_pose = prediction.state.pose;
         // 每个有界观测区间只融合一次，不用点数替代几何信息判断。
         {
             linearizer_.beginUpdate(sampled.update.size());
@@ -192,7 +223,43 @@ namespace zlio {
                 },
                 config_.maximum_iterations, config_.convergence_tolerance);
         }
-        if (update.accepted) {
+        // 末轮检查通过前，滤波器中的校正只是候选，不能进入轨迹或体素地图
+        const auto &candidate = filter_.state().pose;
+        // 用采样前的新回波速率识别大面积遮挡，退化期间不降低基准
+        const double rate = sampled.new_returns / seconds(end - observation_begin);
+        const double ratio = return_rate_ > 0 ? rate / return_rate_ : 1.;
+        const double distance = (candidate.position - predicted_pose.position).norm();
+        const double angle = candidate.rotation.angularDistance(predicted_pose.rotation);
+        const char *reason = nullptr;
+        if (end < earliest) reason = "观测超时";
+        else if (!(rate > 0)) reason = "无新增回波";
+        else if (!update.accepted) reason = "滤波更新失败";
+        else if (!std::isfinite(distance + angle)) reason = "位姿非有限";
+        const bool hard = reason || last_observation.count < 35 || ratio < 0.03;
+        const auto &t = config_.tracking;
+        if (!reason && ratio < (degraded_ ? t.recovery_return_ratio : t.minimum_return_ratio))
+            reason = "有效回波骤降";
+        if (!reason && (distance >= t.max_translation_m || angle >= t.max_rotation_rad))
+            reason = "位姿校正过大";
+        if (!reason)
+            reason = linearizer_.rejection(sampled.update, last_observation,
+                                           last_linearization.pose.position, degraded_);
+        const bool good = !reason;
+        if (!good) {
+            confirmations_ = 0;
+        } else if (degraded_) {
+            if (confirmations_++ == 0) confirmation_begin_ = end;
+            if (confirmations_ >= static_cast<unsigned>(t.recovery_frames) &&
+                end - confirmation_begin_ >= nanoseconds(t.recovery_duration_s))
+                degraded_ = false;
+        }
+        const bool accepted = good && !degraded_;
+        if (accepted) {
+            anchor_.reset();
+            failure_.clear();
+            // 限制短时间片内密集回波对基准的影响
+            return_rate_ = return_rate_ > 0
+                ? 0.95 * return_rate_ + 0.05 * std::min(rate, 2 * return_rate_) : rate;
             Pose correction;
             correction.rotation = filter_.state().pose.rotation * predicted_pose.rotation.conjugate();
             correction.position =
@@ -200,12 +267,22 @@ namespace zlio {
 
             trajectory_.correct(input_.consumed(), correction);
             observations_->commit(&correction);
+            map_.insert(sampled.merge, filter_.estimate());
+        } else if (!hard && !degraded_ && !anchor_) {
+            // 单次弱约束只保留惯性预测供下次匹配，不发布、不写图
+            anchor_ = previous;
+            filter_.reset(prediction.state, prediction.covariance);
+            initialization_time_ = end;
         } else {
-            observations_->commit(nullptr);
+            if (reason && !degraded_) {
+                failure_ = std::string(reason) + "，匹配点 " + std::to_string(last_observation.count)
+                    + "，回波比 " + std::to_string(ratio) + "，校正 " + std::to_string(distance)
+                    + " m / " + std::to_string(angle) + " rad";
+            }
+            hold(previous, end);
         }
-        map_.insert(sampled.merge, filter_.estimate());
         double next_interval = config_.window.maximum_interval;
-        if (last_observation.count > 0 && update.accepted) {
+        if (accepted) {
             const Mat15 chart = priorErrorJacobian(filter_.state(), last_linearization);
             const Mat6 info =
                     (chart.transpose() * last_observation.information * chart).topLeftCorner<6, 6>();
@@ -219,18 +296,27 @@ namespace zlio {
         result.estimate = filter_.estimate();
         result.angular_velocity = input_.imus().at(end).angular_velocity;
         result.begin = observation_begin;
-        result.cloud = std::move(sampled.output);
+        if (accepted) result.cloud = std::move(sampled.output);
         result.matches = last_observation.count;
-        result.lidar_updated = update.accepted;
+        result.lidar_updated = accepted;
         return result;
     }
 
     /// 依次处理已到齐的观测时间片。
-    std::vector<FrameResult> Odometry::processAvailable(bool flush) {
+    std::vector<FrameResult> Odometry::processAvailable(bool flush, Time earliest) {
         std::vector<FrameResult> results;
-        if (initialized_)
-            while (auto end = input_.nextEnd(flush))
-                results.push_back(process(*end));
+        if (!initialized_) return results;
+        while (auto end = input_.nextEnd(flush))
+            results.push_back(process(*end, earliest));
+        // 全部回波被量程过滤时没有观测端点，不能让惯性积分跨越整个盲区
+        const Time newest = input_.imus().samples().back().time;
+        if (newest - input_.consumed() > nanoseconds(3 * config_.window.maximum_interval)) {
+            failure_ = "回波中断";
+            confirmations_ = 0;
+            const Estimate previous = filter_.estimate();
+            hold(previous, newest);
+            input_.restartTracking(newest);
+        }
         return results;
     }
 } // namespace zlio

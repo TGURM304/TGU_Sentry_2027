@@ -4,6 +4,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/int64.hpp>
 #include <tf2_ros/static_transform_broadcaster.hpp>
 #include <tf2_ros/transform_broadcaster.hpp>
 
@@ -28,6 +29,7 @@ public:
             throw std::invalid_argument("Invalid timeout or cloud resolution");
         frames_.body = declare_parameter("imu_frame", "lidar_imu_link");
         lidar_frame_ = declare_parameter("lidar_frame", "lidar_link");
+        epoch_pub_ = create_publisher<std_msgs::msg::Int64>("~/epoch", rclcpp::QoS(1).transient_local());
         reset();
         publishExtrinsic();
         odom_pub_ = create_publisher<Odom>("~/odometry", 5);
@@ -56,6 +58,10 @@ public:
 private:
     void reset() {
         last_stamp_ = 0;
+        // 以本次前端重建时刻标识里程计原点，防止后端拼接不同会话
+        std_msgs::msg::Int64 epoch;
+        epoch.data = now().nanoseconds();
+        epoch_pub_->publish(epoch);
         odometry_ = std::make_unique<zlio::Odometry>(config_);
         odometry_->setOutputResolution(resolution_);
     }
@@ -84,7 +90,7 @@ private:
 
     void report() {
         Flag flag;
-        flag.data = fresh(last_stamp_);
+        flag.data = !odometry_->degraded() && fresh(last_stamp_);
         valid_pub_->publish(flag);
     }
 
@@ -105,7 +111,20 @@ private:
                 RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000, "ZLIO: %s",
                                      odometry_->initializationStatus().reason.c_str());
             // 由核心判断 IMU 是否已覆盖整段点云
-            for (const auto &result: odometry_->processAvailable()) {
+            const bool was_degraded = odometry_->degraded();
+            const auto frames = odometry_->processAvailable(false, now().nanoseconds() -
+                                                                  zlio::nanoseconds(timeout_));
+            if (odometry_->degraded()) {
+                last_stamp_ = 0;
+                if (!was_degraded) {
+                    report();
+                    RCLCPP_WARN(get_logger(), "激光观测退化：%s，冻结地图并等待连续匹配",
+                                odometry_->failure());
+                }
+                return;
+            }
+            if (was_degraded) RCLCPP_INFO(get_logger(), "连续匹配通过，恢复激光里程计");
+            for (const auto &result: frames) {
                 if (!result.lidar_updated || !fresh(result.estimate.state.time)) {
                     last_stamp_ = 0;
                     report();
@@ -149,6 +168,7 @@ private:
     rclcpp::Publisher<Odom>::SharedPtr odom_pub_;
     rclcpp::Publisher<Cloud>::SharedPtr cloud_pub_;
     rclcpp::Publisher<Flag>::SharedPtr valid_pub_;
+    rclcpp::Publisher<std_msgs::msg::Int64>::SharedPtr epoch_pub_;
     rclcpp::TimerBase::SharedPtr watchdog_;
 };
 

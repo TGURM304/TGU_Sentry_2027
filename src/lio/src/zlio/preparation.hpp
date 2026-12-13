@@ -77,6 +77,7 @@ namespace zlio {
     public:
         /// 物化后的观测由前端独占；采样器只返回索引，不复制完整观测。
         struct SampledCloud {
+            std::size_t new_returns = 0;
             std::vector<Observation> update, merge;
             std::vector<Vec3> output;
         };
@@ -219,6 +220,7 @@ namespace zlio {
             const auto indices = sampler.sampleIndices(
                 prepared_geometry.sampled, seconds(reference.time - timing.consumed), timing.consumed);
             SampledCloud result;
+            result.new_returns = prepared_geometry.sampled.size() - prepared_geometry.first_new;
             materialize(prepared_geometry, indices, result);
             if (output_resolution_ > 0) {
                 std::unordered_set<VoxelKey, VoxelHash> cells;

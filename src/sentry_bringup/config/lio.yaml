@@ -14,6 +14,18 @@ lio:
     timeout_s: 0.5
     cloud_resolution: 0.1  # 去畸变点云体素边长，单位米
     algorithm:
+      tracking:
+        # 有效回波速率相对正常基准的比例，低于门槛的观测不入图
+        minimum_return_ratio: 0.30
+        recovery_return_ratio: 0.45
+        # 相对 IMU 预测的单次校正上限，不是运动速度限制
+        max_translation_m: 0.15
+        max_rotation_rad: 0.10
+        # 连续通过的观测次数和持续时间需同时满足
+        recovery_frames: 3
+        recovery_duration_s: 0.15
+        # 从最后可信位姿起，仅为恢复匹配累计 IMU 旋转，单位秒，0 关闭
+        imu_rotation_timeout_s: 8.0
       # 近距离场景保留更多跨帧平面，单位米
       initialization:
         sample_size: 0.05
@@ -28,3 +40,12 @@ lio:
         body_from_lidar:
           rotation_xyzw: [ 0.0, 0.0, 0.0, 1.0 ]
           translation: [ -0.011, -0.02329, 0.04412 ]
+
+backend:
+  ros__parameters:
+    map_publish_period: 2.0  # 全局地图发布周期，单位秒
+    keyframe_distance: 0.3  # 关键帧平移阈值，单位米
+    keyframe_angle: 10.0  # 关键帧旋转阈值，单位度
+    loop_enabled: true
+    loop_min_interval: 15.0  # 回环两端最小时间间隔，单位秒
+    map_resolution: 0.1  # 全局地图体素边长，单位米

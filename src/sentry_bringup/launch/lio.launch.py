@@ -14,12 +14,14 @@ from launch_ros.actions import Node
 def generate_launch_description():
     share = Path(get_package_share_directory('sentry_bringup'))
     config = share / 'config' / 'lio.yaml'
-    driver = yaml.safe_load(config.read_text(encoding='utf-8'))['mid360_driver_node']['ros__parameters']
+    params = yaml.safe_load(config.read_text(encoding='utf-8'))
+    driver = params['mid360_driver_node']['ros__parameters']
     if driver['is_topic_name_with_lidar_ip']:
         raise ValueError('基础 LIO 仅支持单雷达固定话题')
     inputs = {key: driver[key] for key in ('lidar_topic', 'imu_topic', 'lidar_frame', 'imu_frame')}
     return LaunchDescription([
         DeclareLaunchArgument('driver', default_value='true'),
+        DeclareLaunchArgument('backend', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
         Node(
             package='mid360_driver', executable='mid360_driver_node',
@@ -47,5 +49,13 @@ def generate_launch_description():
             package='lio', executable='lio_node', output='screen',
             parameters=[str(config), inputs, {'config_file': str(config)}],
             on_exit=Shutdown(reason='激光惯性里程计已退出'),
+        ),
+        Node(
+            package='lio', executable='backend_node', output='screen',
+            condition=IfCondition(LaunchConfiguration('backend')),
+            parameters=[str(config), {
+                'imu_frame': driver['imu_frame'],
+                'timeout_s': params['lio']['ros__parameters']['timeout_s'],
+            }],
         ),
     ])

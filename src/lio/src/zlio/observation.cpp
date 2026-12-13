@@ -5,6 +5,8 @@
 #include "zlio/observation.hpp"
 
 #include <cmath>
+#include <bitset>
+#include <numbers>
 #include <stdexcept>
 
 #include "covariance.hpp"
@@ -70,20 +72,6 @@ namespace zlio {
             constraint.covariance = match->parameter_covariance;
         }
 
-        /// 按输入顺序执行点面关联并归并共享平面信息。
-        Linearization linearizeSequential(const std::vector<Observation> &points,
-                                          const PointPlaneMatcher &matcher,
-                                          std::vector<VoxelMap::QueryCache> &query_cache,
-                                          SharedPlaneAccumulator &accumulator) {
-            accumulator.reset(points.size());
-            for (std::size_t i = 0; i < points.size(); ++i) {
-                PlaneRow row;
-                matcher.match(points[i], query_cache[i], row);
-                if (row.covariance)
-                    accumulator.add(row, [&] { return matcher.jacobian(points[i], row); });
-            }
-            return accumulator.finish();
-        }
     } // namespace
 
     struct PlaneLinearizer::Impl {
@@ -121,19 +109,20 @@ namespace zlio {
             throw std::logic_error(
                 "point-to-plane workspace size does not match the observation point count");
         const PointPlaneMatcher matcher(map, state, association_covariance);
-        if (impl_->threads == 1 || points.size() < 512)
-            return linearizeSequential(points, matcher, impl_->queries, impl_->accumulator);
-        if (!impl_->executor)
-            impl_->executor = std::make_unique<BatchExecutor>(2);
         impl_->rows.resize(points.size());
         const auto calculate = [&](std::size_t begin, std::size_t end) {
             for (std::size_t i = begin; i < end; ++i)
                 matcher.match(points[i], impl_->queries[i], impl_->rows[i]);
         };
-        const std::size_t middle = points.size() / 2;
-        impl_->executor->run(2, [&](std::size_t partition) {
-            calculate(partition == 0 ? 0 : middle, partition == 0 ? middle : points.size());
-        });
+        if (impl_->threads == 1 || points.size() < 512) {
+            calculate(0, points.size());
+        } else {
+            if (!impl_->executor) impl_->executor = std::make_unique<BatchExecutor>(2);
+            const std::size_t middle = points.size() / 2;
+            impl_->executor->run(2, [&](std::size_t partition) {
+                calculate(partition == 0 ? 0 : middle, partition == 0 ? middle : points.size());
+            });
+        }
         impl_->accumulator.reset(points.size());
         // 按输入顺序归并并行计算的点面观测。
         for (std::size_t i = 0; i < points.size(); ++i)
@@ -141,5 +130,46 @@ namespace zlio {
                 impl_->accumulator.add(impl_->rows[i],
                                        [&] { return matcher.jacobian(points[i], impl_->rows[i]); });
         return impl_->accumulator.finish();
+    }
+
+    // 提取上游 registration_quality 和 pose_conditioning 的覆盖、残差及分块均衡判据
+    const char *PlaneLinearizer::rejection(const std::vector<Observation> &points,
+                                   const Linearization &observation, const Vec3 &origin,
+                                   bool recovering) const {
+        const auto count = observation.count;
+        if (points.size() != impl_->rows.size() || count < (recovering ? 60u : 35u))
+            return "匹配点不足";
+        if (count < points.size() * (recovering ? 0.10 : 0.05)) return "匹配率低";
+        std::bitset<36> sectors;
+        double squared = 0;
+        for (size_t i = 0; i < points.size(); ++i) {
+            const auto &row = impl_->rows[i];
+            if (!row.covariance) continue;
+            const auto &p = points[i].point;
+            const double angle = std::atan2(p.y(), p.x());
+            sectors.set(std::clamp(int(18 * (angle / std::numbers::pi + 1)), 0, 35));
+            squared += row.residual * row.residual;
+        }
+        const double limit = recovering ? 0.08 : 0.12;
+        if (sectors.count() < (recovering ? 10u : 6u)) return "视角覆盖不足";
+        if (!(squared <= count * limit * limit)) return "点面残差过大";
+
+        // 左扰动的旋转中心移回机体，避免离 odom 原点越远条件数越差
+        Mat6 chart = Mat6::Identity();
+        chart.topRightCorner<3, 3>() = skew(origin);
+        const Mat6 h = chart.transpose() * observation.information.topLeftCorner<6, 6>() * chart;
+        if (!h.allFinite()) return "信息矩阵异常";
+        Vec6 scale;
+        for (int offset : {0, 3}) {
+            const double norm = h.block<3, 3>(offset, offset).norm();
+            if (!(norm > 0)) return "缺少位姿约束";
+            scale.segment<3>(offset).setConstant(1 / std::sqrt(norm));
+        }
+        const Mat6 balanced = scale.asDiagonal() * h * scale.asDiagonal();
+        Eigen::SelfAdjointEigenSolver<Mat6> solver(balanced, Eigen::EigenvaluesOnly);
+        if (solver.info() != Eigen::Success) return "特征分解失败";
+        const auto &v = solver.eigenvalues();
+        return v.allFinite() && v[0] > v[5] * (recovering ? 1e-5 : 1e-6)
+                   ? nullptr : "几何约束不足";
     }
 } // namespace zlio

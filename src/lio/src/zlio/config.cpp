@@ -397,7 +397,7 @@ namespace zlio {
         try {
             const auto file = YAML::LoadFile(path);
             const auto root = file["lio"] ? file["lio"]["ros__parameters"]["algorithm"] : file;
-            checkKeys(root, {"sensor", "initialization", "filter", "map", "sampling", "window"});
+            checkKeys(root, {"sensor", "initialization", "filter", "map", "sampling", "window", "tracking"});
             require(root, "sensor", "sensor");
             Config config;
             readSensor(root["sensor"], config);
@@ -406,6 +406,19 @@ namespace zlio {
             readMap(root["map"], config.map);
             readSampling(root["sampling"], config.sampling);
             readWindow(root["window"], config.window);
+            if (const auto node = root["tracking"]) {
+                checkKeys(node, {"minimum_return_ratio", "recovery_return_ratio", "max_translation_m",
+                                 "max_rotation_rad", "recovery_frames", "recovery_duration_s",
+                                 "imu_rotation_timeout_s"});
+                auto &t = config.tracking;
+                read(node, "minimum_return_ratio", t.minimum_return_ratio);
+                read(node, "recovery_return_ratio", t.recovery_return_ratio);
+                read(node, "max_translation_m", t.max_translation_m);
+                read(node, "max_rotation_rad", t.max_rotation_rad);
+                read(node, "recovery_frames", t.recovery_frames);
+                read(node, "recovery_duration_s", t.recovery_duration_s);
+                read(node, "imu_rotation_timeout_s", t.imu_rotation_timeout_s);
+            }
             return normalizeConfig(std::move(config));
         } catch (const YAML::BadFile &) {
             std::throw_with_nested(std::runtime_error("could not read configuration file: " + path));
@@ -435,6 +448,15 @@ namespace zlio {
         validateMap(config.map);
         validateSampling(config.sampling);
         validateWindow(config.window);
+        const auto &t = config.tracking;
+        if (!(.03 <= t.minimum_return_ratio && t.minimum_return_ratio <= t.recovery_return_ratio &&
+              t.recovery_return_ratio <= 1 && t.recovery_frames >= 2 &&
+              t.recovery_duration_s > 0 && t.recovery_duration_s <= 60))
+            throw std::invalid_argument("invalid tracking return ratios or recovery settings");
+        positive(t.max_translation_m, "tracking.max_translation_m");
+        positive(t.max_rotation_rad, "tracking.max_rotation_rad");
+        if (!(t.imu_rotation_timeout_s >= 0 && t.imu_rotation_timeout_s <= 60))
+            throw std::invalid_argument("tracking.imu_rotation_timeout_s must be in [0, 60]");
         validateInitialization(config.initialization);
         validateStartupOptimization(config.initialization.optimization);
     }

@@ -182,7 +182,18 @@ namespace zlio {
     };
 
     /// 汇集传感器与各算法阶段的配置。
+    struct TrackingConfig {
+        double minimum_return_ratio = .30;
+        double recovery_return_ratio = .45;
+        double max_translation_m = .15;
+        double max_rotation_rad = .10;
+        int recovery_frames = 3;
+        double recovery_duration_s = .15;
+        double imu_rotation_timeout_s = 8.;
+    };
+
     struct Config {
+        TrackingConfig tracking;
         /// 将雷达坐标转换到 IMU 坐标的刚性外参。
         Pose body_from_lidar;
         /// 固定重力模长，m/s²。

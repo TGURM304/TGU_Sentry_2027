@@ -1,0 +1,5 @@
+# 机器人端新建的地图目录，使用绝对路径
+string directory
+---
+bool success
+string message

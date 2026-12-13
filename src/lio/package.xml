@@ -8,6 +8,8 @@
     <license>GPL-2.0-only</license>
     <buildtool_depend>ament_cmake</buildtool_depend>
     <depend>rclcpp</depend>
+    <depend>interfaces</depend>
+    <depend>message_filters</depend>
     <depend>builtin_interfaces</depend>
     <depend>geometry_msgs</depend>
     <depend>nav_msgs</depend>
@@ -15,6 +17,8 @@
     <depend>std_msgs</depend>
     <depend>tf2_ros</depend>
     <depend>eigen</depend>
+    <depend>gtsam</depend>
+    <test_depend>ament_cmake_gtest</test_depend>
     <depend>yaml-cpp</depend>
     <build_depend>libnanoflann-dev</build_depend>
     <export>

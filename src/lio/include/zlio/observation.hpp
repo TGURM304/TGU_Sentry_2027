@@ -31,6 +31,10 @@ namespace zlio {
         Linearization linearize(const std::vector<Observation> &points, const VoxelMap &map,
                                 const State &state, const Mat15 &association_covariance);
 
+        // 只检查末轮激光约束，不用 IMU 先验填补不可观方向
+        const char *rejection(const std::vector<Observation> &points, const Linearization &observation,
+                      const Vec3 &origin, bool recovering) const;
+
     private:
         struct Impl;
         std::unique_ptr<Impl> impl_;
