@@ -9,6 +9,7 @@
 #define ASIO_NO_DEPRECATED
 #include <asio.hpp>
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <unordered_map>
 #include <vector>
@@ -34,8 +35,17 @@ namespace mid360_driver {
         std::size_t operator()(const asio::ip::address &addr) const noexcept;
     };
 
+    struct DeviceClock {
+        int64_t offset = 0;
+        int64_t latest = 0;
+        int64_t map(int64_t device, int64_t host);
+    };
+
     class Mid360Driver {
     private:
+        // 两路接收协程运行在同一个 IO 线程，每台雷达共用一个时钟
+        std::unordered_map<asio::ip::address, DeviceClock, IpAddressHasher> clocks;
+        double packet_time(const asio::ip::address &ip, uint64_t stamp, bool synced);
         std::atomic<bool> is_running = true;
         asio::ip::address host_ip;
         asio::ip::udp::socket receive_pointcloud_socket;

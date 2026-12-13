@@ -6,6 +6,7 @@
 
 #define _USE_MATH_DEFINES
 #include "mid360_driver.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 
@@ -97,6 +98,27 @@ namespace mid360_driver {
         }
     }
 
+    int64_t DeviceClock::map(int64_t device, int64_t host) {
+        const int64_t delta = device - latest;
+        if (latest == 0 || delta < -500000000 || delta > 500000000) {
+            offset = host - device;
+            latest = device;
+        } else if (device > latest) {
+            // 限制时钟校准速率为 100 ppm，避免网络抖动改变包间采样顺序
+            const int64_t limit = delta / 10000;
+            offset += std::clamp(host - device - offset, -limit, limit);
+            latest = device;
+        }
+        return device + offset;
+    }
+
+    double Mid360Driver::packet_time(const asio::ip::address &ip, uint64_t stamp, bool synced) {
+        if (synced) return static_cast<double>(stamp) * 1e-9;
+        const auto host = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        return static_cast<double>(stamp && stamp <= INT64_MAX ? clocks[ip].map(stamp, host) : host) * 1e-9;
+    }
+
     static double get_point_timestamp(double packet_timestamp, uint16_t time_interval, uint16_t dot_num,
                                       std::size_t point_index) {
         if (dot_num <= 1) [[unlikely]] {
@@ -150,13 +172,8 @@ namespace mid360_driver {
                 continue;
             }
             const auto &header = *reinterpret_cast<const DataHeader *>(buffer);
-            double header_timestamp;
-            if (header.time_type == TimestampType::kTimestampTypeNoSync) {
-                header_timestamp = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).
-                        count();
-            } else {
-                header_timestamp = static_cast<double>(header.timestamp) * 1e-9;
-            }
+            const double header_timestamp = packet_time(sender_endpoint.address(), header.timestamp,
+                                                        header.time_type != kTimestampTypeNoSync);
             points.clear();
             if (header.data_type == DataType::kLivoxLidarCartesianCoordinateHighData) {
                 if (header.dot_num > (received - sizeof(DataHeader)) / sizeof(CartesianHighPoint)) {
@@ -240,13 +257,8 @@ namespace mid360_driver {
             if (header.data_type != DataType::kLivoxLidarImuData) {
                 continue;
             }
-            double header_timestamp;
-            if (header.time_type == TimestampType::kTimestampTypeNoSync) {
-                header_timestamp = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).
-                        count();
-            } else {
-                header_timestamp = static_cast<double>(header.timestamp) * 1e-9;
-            }
+            const double header_timestamp = packet_time(sender_endpoint.address(), header.timestamp,
+                                                        header.time_type != kTimestampTypeNoSync);
             const auto &raw_imu = *reinterpret_cast<const Imu *>(buffer + sizeof(DataHeader));
             ImuMsg imu_msg;
             imu_msg.timestamp = header_timestamp;
