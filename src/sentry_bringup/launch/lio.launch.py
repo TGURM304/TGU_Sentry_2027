@@ -5,9 +5,8 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Shutdown
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, Shutdown
 from launch.conditions import IfCondition
-from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -22,10 +21,27 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('driver', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(str(share / 'launch' / 'mid360.launch.py')),
-            launch_arguments={'foxglove': LaunchConfiguration('foxglove')}.items(),
+        Node(
+            package='mid360_driver', executable='mid360_driver_node',
+            parameters=[str(config)], output='screen',
             condition=IfCondition(LaunchConfiguration('driver')),
+            on_exit=Shutdown(reason='MID-360 驱动已退出'),
+        ),
+        GroupAction(
+            condition=IfCondition(LaunchConfiguration('foxglove')),
+            actions=[
+                # 仅向 Bridge 提供上位机时间，不占用全局 /clock
+                ExecuteProcess(cmd=[
+                    'ros2', 'topic', 'pub', '/foxglove/clock', 'rosgraph_msgs/msg/Clock',
+                    '{clock: now}', '--rate', '100', '--print', '0',
+                    '--qos-depth', '1', '--qos-reliability', 'best_effort',
+                ]),
+                Node(
+                    package='foxglove_bridge', executable='foxglove_bridge', output='screen',
+                    parameters=[{'use_sim_time': True}],
+                    remappings=[('/clock', '/foxglove/clock')],
+                ),
+            ],
         ),
         Node(
             package='lio', executable='lio_node', output='screen',

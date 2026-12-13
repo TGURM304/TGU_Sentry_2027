@@ -46,7 +46,7 @@ public:
                 });
             });
         cloud_sub_ = create_subscription<Cloud>(
-            declare_parameter("lidar_topic", "/livox/lidar"), rclcpp::SensorDataQoS(),
+            declare_parameter("lidar_topic", "/livox/lidar"), rclcpp::SensorDataQoS().keep_last(25),
             [this](const Cloud &msg) {
                 receive(msg.header, lidar_frame_, [&] { odometry_->addScan(decoder_.decode(msg)); });
             });
@@ -91,9 +91,19 @@ private:
     template<class Add>
     void receive(const std_msgs::msg::Header &header, const std::string &frame, Add add) {
         try {
-            if (header.frame_id != frame || !fresh(zlio::ros::messageTime(header.stamp)))
-                throw std::runtime_error("Unexpected frame or stale sensor timestamp");
+            if (header.frame_id != frame)
+                throw std::runtime_error("Unexpected sensor frame: " + header.frame_id);
+            // 初始化期间允许处理积压的原始测量，输出仍按实时阈值检查
+            const double age = now().seconds() - zlio::ros::messageTime(header.stamp) * 1e-9;
+            if (age < -timeout_ || age > std::max(2.5, timeout_))
+                throw std::runtime_error(frame + " timestamp age (s): " + std::to_string(age));
+            const bool ready = odometry_->initialized();
             add();
+            if (!ready && odometry_->initialized())
+                RCLCPP_INFO(get_logger(), "ZLIO initialized");
+            else if (!ready && frame == lidar_frame_)
+                RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000, "ZLIO: %s",
+                                     odometry_->initializationStatus().reason.c_str());
             // 由核心判断 IMU 是否已覆盖整段点云
             for (const auto &result: odometry_->processAvailable()) {
                 if (!result.lidar_updated || !fresh(result.estimate.state.time)) {

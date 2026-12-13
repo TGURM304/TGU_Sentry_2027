@@ -14,6 +14,12 @@ lio:
     timeout_s: 0.5
     cloud_resolution: 0.1  # 去畸变点云体素边长，单位米
     algorithm:
+      # 近距离场景保留更多跨帧平面，单位米
+      initialization:
+        sample_size: 0.05
+        fallback_sample_size: 0.025
+        optimization:
+          voxel_size: 0.4
       sensor:
         gravity: 9.81
         minimum_range: 0.5
