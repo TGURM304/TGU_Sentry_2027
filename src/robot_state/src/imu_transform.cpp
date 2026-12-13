@@ -19,7 +19,7 @@ namespace robot_state {
             const tf2::Matrix3x3 covariance(input[0], input[1], input[2], input[3], input[4],
                                             input[5], input[6], input[7], input[8]);
             const auto transformed = rotation * covariance * rotation.transpose();
-            std::array<double, 9> output{};
+            std::array < double, 9 > output{};
             for (int row = 0; row < 3; ++row)
                 for (int column = 0; column < 3; ++column)
                     output[row * 3 + column] = transformed[row][column];

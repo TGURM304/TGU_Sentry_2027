@@ -1,0 +1,24 @@
+mid360_driver_node:
+  ros__parameters:
+    # 本机接收地址，单雷达默认监听全部网卡
+    host_ip: "0.0.0.0"
+    lidar_publish_time_interval: 0.1  # 点云聚合周期，单位秒
+    lidar_topic: /livox/lidar
+    lidar_frame: lidar_link
+    imu_topic: /livox/imu
+    imu_frame: lidar_imu_link
+    is_topic_name_with_lidar_ip: false
+
+lio:
+  ros__parameters:
+    timeout_s: 0.5
+    cloud_resolution: 0.1  # 去畸变点云体素边长，单位米
+    algorithm:
+      sensor:
+        gravity: 9.81
+        minimum_range: 0.5
+        maximum_range: 100.0
+        # MID-360 雷达系到内置 IMU 系，平移单位米
+        body_from_lidar:
+          rotation_xyzw: [ 0.0, 0.0, 0.0, 1.0 ]
+          translation: [ -0.011, -0.02329, 0.04412 ]

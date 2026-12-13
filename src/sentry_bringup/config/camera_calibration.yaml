@@ -1,15 +1,15 @@
 # 独立相机标定工具配置
 common:
-  use_sim_time: false
+  use_sim_time: false  # 使用 ROS 仿真时钟
   camera_frame_id: camera_optical_frame
-  nodes:
+  nodes: # 节点启动开关
     camera_calibration_node: true
     foxglove_bridge: true
 
-# 首次标定无需预填内参，已有内参可填写以便启动后立即验证 PnP
+# 首次标定可留空内参，填入后可验证 PnP
 camera:
-  serial_number: ""
-  calibration_width: 0
+  serial_number: ""  # 留空自动选择相机
+  calibration_width: 0  # 标定分辨率，单位 px
   calibration_height: 0
   camera_matrix: [ ]
   distortion_coefficients: [ ]
@@ -17,26 +17,26 @@ camera:
 camera_calibration:
   # 相对工作区根目录保存图片
   image_directory: data/camera_calibration/circles
-  read_timeout_ms: 100
-  frame_timeout_ms: 1000
-  reconnect_period_ms: 1000
-  status_period_ms: 1000
-  preview_fps: 30.0
+  read_timeout_ms: 100  # 单次取帧超时
+  frame_timeout_ms: 1000  # 图像过期时间
+  reconnect_period_ms: 1000  # 重连间隔
+  status_period_ms: 1000  # 诊断发布周期
+  preview_fps: 30.0  # 预览帧率上限
   exposure_us: 10000.0
   gain: 10.0
-  frame_rate: 165.0
+  frame_rate: 165.0  # 期望采集帧率，单位 Hz
   bayer_conversion_quality: 3
-  grid_type: symmetric
-  board_columns: 7
+  grid_type: symmetric  # symmetric 规则网格，asymmetric 交错网格
+  board_columns: 7  # 每行圆点数
   board_rows: 7
   circle_color: black
-  column_spacing_mm: 20.0
-  row_spacing_mm: 20.0
-  minimum_views: 12
-  coverage_views_per_bin: 2
-  preview_width: 960
+  column_spacing_mm: 20.0  # 同一行的圆心间距
+  row_spacing_mm: 20.0  # 相邻行的垂直距离
+  minimum_views: 12  # 标定所需的最少有效图像数
+  coverage_views_per_bin: 2  # 每个分区所需的样本数
+  preview_width: 960  # 预览宽度，单位 px
   jpeg_quality: 70
 
 foxglove:
-  # 标定入口沿用其原有的 Bridge 能力范围
+  # 标定工具的桥接功能
   calibration_capabilities: [ clientPublish, parameters, parametersSubscribe, services, connectionGraph, assets ]

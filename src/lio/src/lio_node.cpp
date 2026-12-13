@@ -1,0 +1,149 @@
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/imu.hpp>
+#include <std_msgs/msg/bool.hpp>
+#include <tf2_ros/static_transform_broadcaster.hpp>
+#include <tf2_ros/transform_broadcaster.hpp>
+
+#include "ros/conversion.hpp"
+#include "zlio/odometry.hpp"
+
+using namespace std::chrono_literals;
+using Cloud = sensor_msgs::msg::PointCloud2;
+using Imu = sensor_msgs::msg::Imu;
+using Odom = nav_msgs::msg::Odometry;
+using Flag = std_msgs::msg::Bool;
+using Transform = geometry_msgs::msg::TransformStamped;
+
+class LioNode final : public rclcpp::Node {
+public:
+    LioNode() : Node("lio") {
+        config_ = zlio::loadConfig(declare_parameter<std::string>("config_file", ""));
+        timeout_ = declare_parameter("timeout_s", 0.5);
+        resolution_ = declare_parameter("cloud_resolution", 0.1);
+        if (!std::isfinite(timeout_) || timeout_ <= 0 ||
+            !std::isfinite(resolution_) || resolution_ < 0.0001)
+            throw std::invalid_argument("Invalid timeout or cloud resolution");
+        frames_.body = declare_parameter("imu_frame", "lidar_imu_link");
+        lidar_frame_ = declare_parameter("lidar_frame", "lidar_link");
+        reset();
+        publishExtrinsic();
+        odom_pub_ = create_publisher<Odom>("~/odometry", 5);
+        cloud_pub_ = create_publisher<Cloud>("~/cloud", rclcpp::SensorDataQoS());
+        valid_pub_ = create_publisher<Flag>("~/valid", 1);
+        imu_sub_ = create_subscription<Imu>(
+            declare_parameter("imu_topic", "/livox/imu"), rclcpp::SensorDataQoS().keep_last(500),
+            [this](const Imu &msg) {
+                receive(msg.header, frames_.body, [&] {
+                    const auto &w = msg.angular_velocity;
+                    const auto &a = msg.linear_acceleration;
+                    odometry_->addImu({
+                        zlio::ros::messageTime(msg.header.stamp),
+                        {w.x, w.y, w.z}, {a.x, a.y, a.z}
+                    });
+                });
+            });
+        cloud_sub_ = create_subscription<Cloud>(
+            declare_parameter("lidar_topic", "/livox/lidar"), rclcpp::SensorDataQoS(),
+            [this](const Cloud &msg) {
+                receive(msg.header, lidar_frame_, [&] { odometry_->addScan(decoder_.decode(msg)); });
+            });
+        watchdog_ = create_wall_timer(50ms, [this] { report(); });
+    }
+
+private:
+    void reset() {
+        last_stamp_ = 0;
+        odometry_ = std::make_unique<zlio::Odometry>(config_);
+        odometry_->setOutputResolution(resolution_);
+    }
+
+    void publishExtrinsic() {
+        const auto &pose = config_.body_from_lidar;
+        Transform tf;
+        tf.header.stamp = now();
+        tf.header.frame_id = frames_.body;
+        tf.child_frame_id = lidar_frame_;
+        auto &p = tf.transform.translation;
+        p.x = pose.position.x();
+        p.y = pose.position.y();
+        p.z = pose.position.z();
+        auto &q = tf.transform.rotation;
+        q.x = pose.rotation.x();
+        q.y = pose.rotation.y();
+        q.z = pose.rotation.z();
+        q.w = pose.rotation.w();
+        fixed_tf_.sendTransform(tf);
+    }
+
+    bool fresh(zlio::Time stamp) const {
+        return stamp > 0 && std::abs(now().seconds() - stamp * 1e-9) < timeout_;
+    }
+
+    void report() {
+        Flag flag;
+        flag.data = fresh(last_stamp_);
+        valid_pub_->publish(flag);
+    }
+
+    template<class Add>
+    void receive(const std_msgs::msg::Header &header, const std::string &frame, Add add) {
+        try {
+            if (header.frame_id != frame || !fresh(zlio::ros::messageTime(header.stamp)))
+                throw std::runtime_error("Unexpected frame or stale sensor timestamp");
+            add();
+            // 由核心判断 IMU 是否已覆盖整段点云
+            for (const auto &result: odometry_->processAvailable()) {
+                if (!result.lidar_updated || !fresh(result.estimate.state.time)) {
+                    last_stamp_ = 0;
+                    report();
+                    continue;
+                }
+                auto odom = zlio::ros::makeOdometryMessage(
+                    result.estimate, result.angular_velocity, frames_, config_.noise.gyro_sample_variance);
+                odom_pub_->publish(odom);
+                if (cloud_pub_->get_subscription_count())
+                    cloud_pub_->publish(zlio::ros::makePointCloudMessage(
+                        result.cloud, odom.header, frames_.body));
+                Transform tf;
+                tf.header = odom.header;
+                tf.child_frame_id = frames_.body;
+                tf.transform.translation.x = odom.pose.pose.position.x;
+                tf.transform.translation.y = odom.pose.pose.position.y;
+                tf.transform.translation.z = odom.pose.pose.position.z;
+                tf.transform.rotation = odom.pose.pose.orientation;
+                dynamic_tf_.sendTransform(tf);
+                last_stamp_ = result.estimate.state.time;
+            }
+        } catch (const std::exception &error) {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "%s", error.what());
+            reset();
+            report();
+        }
+    }
+
+    zlio::Config config_;
+    std::unique_ptr<zlio::Odometry> odometry_;
+    // MID-360 驱动逐点时间为绝对秒，加速度已经换算为米每二次方秒
+    zlio::ros::PointCloudDecoder decoder_{{"timestamp", 1.0, true}};
+    zlio::ros::OutputFrames frames_;
+    std::string lidar_frame_;
+    double timeout_, resolution_;
+    zlio::Time last_stamp_ = 0;
+    tf2_ros::TransformBroadcaster dynamic_tf_{*this};
+    tf2_ros::StaticTransformBroadcaster fixed_tf_{*this};
+    rclcpp::Subscription<Imu>::SharedPtr imu_sub_;
+    rclcpp::Subscription<Cloud>::SharedPtr cloud_sub_;
+    rclcpp::Publisher<Odom>::SharedPtr odom_pub_;
+    rclcpp::Publisher<Cloud>::SharedPtr cloud_pub_;
+    rclcpp::Publisher<Flag>::SharedPtr valid_pub_;
+    rclcpp::TimerBase::SharedPtr watchdog_;
+};
+
+int main(int argc, char **argv) {
+    rclcpp::init(argc, argv);
+    rclcpp::spin(std::make_shared<LioNode>());
+    rclcpp::shutdown();
+}

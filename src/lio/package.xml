@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<package format="3">
+    <name>lio</name>
+    <version>0.1.0</version>
+    <description>MID-360 激光惯性里程计</description>
+    <maintainer email="interweave@qq.com">Interweave</maintainer>
+    <author>mozihe</author>
+    <license>GPL-2.0-only</license>
+    <buildtool_depend>ament_cmake</buildtool_depend>
+    <depend>rclcpp</depend>
+    <depend>builtin_interfaces</depend>
+    <depend>geometry_msgs</depend>
+    <depend>nav_msgs</depend>
+    <depend>sensor_msgs</depend>
+    <depend>std_msgs</depend>
+    <depend>tf2_ros</depend>
+    <depend>eigen</depend>
+    <depend>yaml-cpp</depend>
+    <build_depend>libnanoflann-dev</build_depend>
+    <export>
+        <build_type>ament_cmake</build_type>
+    </export>
+</package>

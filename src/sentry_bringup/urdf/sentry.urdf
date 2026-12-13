@@ -1,90 +1,191 @@
 <?xml version="1.0" encoding="utf-8"?>
 <robot name="tgu_sentry_2027">
-    <!-- 整车运动学与外形草稿，长度单位 m，角度单位 rad -->
-    <!-- 所有尺寸、安装位置、机构零位和编码器方向均待实测修正 -->
-    <!-- 采用普通 URDF，直接修改各 joint 的 origin、axis、limit 及 visual 的 geometry -->
-    <!-- base_link 为大 Yaw 运动基准，X 向前、Y 向左、Z 向上 -->
-    <!-- 底盘宽长暂定 0.50 x 0.62，仅保留整体外形和相对大 Yaw 的旋转 -->
-    <!-- 大 Yaw 原点暂定在底盘中心上方 0.20 -->
-    <!-- 此文件只描述机械关系，全局定位的 map、odom 关系由后续定位模块提供 -->
-
+    <!-- PlanB 总装可视化外廓 长度单位 m base_link 位于总装 x=71 y=25 z=96 mm -->
     <material name="chassis_gray">
-        <color rgba="0.18 0.21 0.25 1"/>
+        <color rgba="0.28 0.33 0.37 1"/>
     </material>
-    <material name="platform_blue">
-        <color rgba="0.12 0.42 0.70 1"/>
+    <material name="big_yaw_blue">
+        <color rgba="0.28 0.49 0.55 1"/>
     </material>
-    <material name="joint_orange">
-        <color rgba="0.95 0.48 0.12 1"/>
+    <material name="small_yaw_dark">
+        <color rgba="0.17 0.22 0.25 1"/>
+    </material>
+    <material name="bracket_silver">
+        <color rgba="0.47 0.54 0.60 1"/>
+    </material>
+    <material name="pitch_cover">
+        <color rgba="0.38 0.43 0.48 1"/>
+    </material>
+    <material name="tire_black">
+        <color rgba="0.08 0.09 0.10 1"/>
     </material>
 
-    <!-- 大 Yaw 平台原点暂放在旋转轴中心 -->
     <link name="base_link">
-        <visual>
+        <!-- 内接于弹仓外框 282 mm 宽度 高度取 78 mm 至 242 mm -->
+        <visual name="big_yaw_envelope">
+            <origin xyz="0 0 0.064" rpy="0 0 0"/>
             <geometry>
-                <cylinder radius="0.16" length="0.06"/>
+                <cylinder radius="0.141" length="0.164"/>
             </geometry>
-            <material name="platform_blue"/>
+            <material name="big_yaw_blue"/>
+        </visual>
+        <!-- GM6020 定子固定在大 Yaw 侧 -->
+        <visual name="small_yaw_motor_stator">
+            <origin xyz="0 0 0.140" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.047" length="0.045"/>
+            </geometry>
+            <material name="small_yaw_dark"/>
         </visual>
     </link>
 
-    <!-- 根为大 Yaw 时，底盘相对大 Yaw 的运动与大 Yaw 相对底盘的转角相反 -->
-    <!-- 暂用负 Z 轴，使 chassis_joint 正值对应大 Yaw 相对底盘的正转角，编码器符号待确认 -->
-    <joint name="chassis_joint" type="continuous">
-        <parent link="base_link"/>
-        <child link="chassis"/>
-        <origin xyz="0 0 -0.20" rpy="0 0 0"/>
-        <axis xyz="0 0 -1"/>
-    </joint>
     <link name="chassis">
-        <visual>
+        <!-- 圆角矩形外廓为 560 x 520 mm 四角半径 60 mm -->
+        <visual name="chassis_center_x">
+            <origin xyz="0 0 0.100" rpy="0 0 0"/>
             <geometry>
-                <box size="0.62 0.50 0.10"/>
+                <box size="0.440 0.520 0.063"/>
             </geometry>
             <material name="chassis_gray"/>
         </visual>
-        <visual>
-            <origin xyz="0 0 0.10"/>
+        <visual name="chassis_center_y">
+            <origin xyz="0 0 0.100" rpy="0 0 0"/>
             <geometry>
-                <cylinder radius="0.07" length="0.20"/>
+                <box size="0.560 0.400 0.063"/>
             </geometry>
-            <material name="joint_orange"/>
+            <material name="chassis_gray"/>
+        </visual>
+        <visual name="chassis_corner_front_left">
+            <origin xyz="0.220 0.200 0.100" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.060" length="0.063"/>
+            </geometry>
+            <material name="chassis_gray"/>
+        </visual>
+        <visual name="chassis_corner_front_right">
+            <origin xyz="0.220 -0.200 0.100" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.060" length="0.063"/>
+            </geometry>
+            <material name="chassis_gray"/>
+        </visual>
+        <visual name="chassis_corner_rear_left">
+            <origin xyz="-0.220 0.200 0.100" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.060" length="0.063"/>
+            </geometry>
+            <material name="chassis_gray"/>
+        </visual>
+        <visual name="chassis_corner_rear_right">
+            <origin xyz="-0.220 -0.200 0.100" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.060" length="0.063"/>
+            </geometry>
+            <material name="chassis_gray"/>
+        </visual>
+        <!-- 四组舵轮中心取自总装 平面坐标约为正负 170 mm -->
+        <visual name="wheel_mount_front_left">
+            <origin xyz="0.170 0.170 0.063" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.041" length="0.050"/>
+            </geometry>
+            <material name="bracket_silver"/>
+        </visual>
+        <visual name="wheel_front_left">
+            <origin xyz="0.170 0.170 0.015" rpy="1.570796327 0 0.785398163"/>
+            <geometry>
+                <cylinder radius="0.058" length="0.038"/>
+            </geometry>
+            <material name="tire_black"/>
+        </visual>
+        <visual name="wheel_mount_front_right">
+            <origin xyz="0.170 -0.170 0.063" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.041" length="0.050"/>
+            </geometry>
+            <material name="bracket_silver"/>
+        </visual>
+        <visual name="wheel_front_right">
+            <origin xyz="0.170 -0.170 0.015" rpy="1.570796327 0 -0.785398163"/>
+            <geometry>
+                <cylinder radius="0.058" length="0.038"/>
+            </geometry>
+            <material name="tire_black"/>
+        </visual>
+        <visual name="wheel_mount_rear_left">
+            <origin xyz="-0.170 0.170 0.063" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.041" length="0.050"/>
+            </geometry>
+            <material name="bracket_silver"/>
+        </visual>
+        <visual name="wheel_rear_left">
+            <origin xyz="-0.170 0.170 0.015" rpy="1.570796327 0 -0.785398163"/>
+            <geometry>
+                <cylinder radius="0.058" length="0.038"/>
+            </geometry>
+            <material name="tire_black"/>
+        </visual>
+        <visual name="wheel_mount_rear_right">
+            <origin xyz="-0.170 -0.170 0.063" rpy="0 0 0"/>
+            <geometry>
+                <cylinder radius="0.041" length="0.050"/>
+            </geometry>
+            <material name="bracket_silver"/>
+        </visual>
+        <visual name="wheel_rear_right">
+            <origin xyz="-0.170 -0.170 0.015" rpy="1.570796327 0 0.785398163"/>
+            <geometry>
+                <cylinder radius="0.058" length="0.038"/>
+            </geometry>
+            <material name="tire_black"/>
         </visual>
     </link>
 
-    <!-- 小 Yaw 零位暂与大 Yaw 正前方一致，实际范围待机械结构确认 -->
-    <joint name="small_yaw_joint" type="continuous">
+    <link name="small_yaw">
+        <!-- 小 Yaw 原点位于 GM6020 电机轴心 -->
+        <visual name="small_yaw_housing">
+            <origin xyz="0.005 0 0.077" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.090 0.082 0.110"/>
+            </geometry>
+            <material name="small_yaw_dark"/>
+        </visual>
+    </link>
+
+    <link name="pitch">
+        <visual name="pitch_housing">
+            <origin xyz="0.055 -0.011 0.005" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.185 0.125 0.070"/>
+            </geometry>
+            <material name="pitch_cover"/>
+        </visual>
+    </link>
+
+    <joint name="chassis_joint" type="continuous">
+        <parent link="base_link"/>
+        <child link="chassis"/>
+        <origin xyz="0 0 -0.17" rpy="0 0 0"/>
+        <axis xyz="0 0 -1"/>
+        <!-- 动力学参数仅供外观预览 -->
+        <limit effort="1" velocity="1"/>
+    </joint>
+    <joint name="small_yaw_joint" type="revolute">
         <parent link="base_link"/>
         <child link="small_yaw"/>
-        <origin xyz="0 0 0.075" rpy="0 0 0"/>
+        <!-- 总装 GM6020 轴心为 x=71 mm y=25 mm z=236 mm -->
+        <!-- 零位与底盘 +X 前向一致 -->
+        <origin xyz="0 0 0.140" rpy="0 0 0"/>
         <axis xyz="0 0 1"/>
+        <limit lower="-0.872664626" upper="0.872664626" effort="1" velocity="1"/>
     </joint>
-    <link name="small_yaw">
-        <visual>
-            <origin xyz="0 0 0.055"/>
-            <geometry>
-                <box size="0.14 0.18 0.11"/>
-            </geometry>
-            <material name="platform_blue"/>
-        </visual>
-    </link>
-
-    <!-- Pitch 正角暂定抬头，限位、力矩和速度为草稿值 -->
     <joint name="pitch_joint" type="revolute">
         <parent link="small_yaw"/>
         <child link="pitch"/>
-        <origin xyz="0.04 0 0.12" rpy="0 0 0"/>
+        <!-- Pitch 轴向及临时限位沿用 sentry.urdf 草稿 -->
+        <origin xyz="0.005 0 0.107" rpy="0 0 0"/>
         <axis xyz="0 -1 0"/>
-        <limit lower="-0.35" upper="0.65" effort="1.0" velocity="1.0"/>
+        <limit lower="-0.35" upper="0.65" effort="1" velocity="1"/>
     </joint>
-    <link name="pitch">
-        <visual>
-            <origin xyz="0.04 0 0"/>
-            <geometry>
-                <box size="0.18 0.14 0.06"/>
-            </geometry>
-            <material name="joint_orange"/>
-        </visual>
-    </link>
-
 </robot>
