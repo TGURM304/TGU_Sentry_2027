@@ -100,6 +100,67 @@ namespace {
         }
     }
 
+    TEST(Tracking, BoundedMotionDuringOcclusion) {
+        for (bool resume : {false, true}) {
+            Config config;
+            config.tracking.imu_translation_timeout_s = .8;
+            Odometry odom(config);
+            odom.setOutputResolution(.1);
+            // 前四秒静止，随后加速到每秒一米，遮挡半秒后已超过单次校正上限
+            auto position = [](double t) { return t < .2 ? 2.5 * t * t : t - .1; };
+            for (int i = 1; i <= 540; ++i) {
+                const Time time = 1000000000 + i * 10000000LL;
+                odom.addImu({time, Vec3::Zero(), Vec3(i > 400 && i <= 420 ? 5. : 0., 0, config.gravity)});
+                if (i % 10 == 0) {
+                    const bool hidden = i > 400 && (!resume || i <= 450);
+                    auto scan = room(time, hidden ? View::Covered : View::Room);
+                    if (!hidden && i > 400)
+                        for (auto &p : scan)
+                            p.position.x() -= position(seconds(p.time - 5000000000LL));
+                    odom.addScan(std::move(scan));
+                }
+                const auto frames = odom.processAvailable();
+                if (i == 400) ASSERT_TRUE(odom.initialized());
+                if (i == 450) ASSERT_TRUE(odom.degraded());
+                if (i > 400 && (!resume || i <= 470))
+                    for (const auto &f : frames) {
+                        EXPECT_FALSE(f.lidar_updated);
+                        EXPECT_TRUE(f.cloud.empty());
+                    }
+            }
+            EXPECT_EQ(odom.degraded(), !resume) << odom.failure();
+            EXPECT_NEAR(odom.estimate().state.pose.position.x(), position(resume ? 1.4 : .8), .04);
+            EXPECT_NEAR(odom.estimate().state.velocity.x(), resume ? 1. : 0., .05);
+        }
+    }
+
+    TEST(Tracking, RejectAlternatingRecoveryOffsets) {
+        Config config;
+        config.window.maximum_interval = .1;
+        config.tracking.imu_translation_timeout_s = .8;
+        Odometry odom(config);
+        odom.setOutputResolution(.1);
+        for (int i = 1; i <= 520; ++i) {
+            const Time time = 1000000000 + i * 10000000LL;
+            odom.addImu({time, Vec3::Zero(), Vec3(0, 0, config.gravity)});
+            if (i % 10 == 0) {
+                auto scan = room(time, i > 400 && i <= 420 ? View::Sparse : View::Room);
+                if (i > 420 && i <= 460)
+                    for (auto &p : scan) p.position.x() += i % 20 ? .08 : -.08;
+                odom.addScan(std::move(scan));
+            }
+            const auto frames = odom.processAvailable();
+            if (i == 420) ASSERT_TRUE(odom.degraded());
+            if (i > 420 && i <= 460)
+                for (const auto &f : frames) {
+                    EXPECT_FALSE(f.lidar_updated);
+                    EXPECT_TRUE(f.cloud.empty());
+                }
+        }
+        EXPECT_FALSE(odom.degraded());
+        EXPECT_LT(odom.estimate().state.pose.position.norm(), .01);
+    }
+
     TEST(Tracking, FreezeAndConfirmAgainstOriginalMap) {
         Config config;
         Odometry odom(config);

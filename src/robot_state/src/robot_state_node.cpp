@@ -1,5 +1,6 @@
 #include "robot_state/state_buffer.hpp"
 #include "robot_state/imu_transform.hpp"
+#include "localization.hpp"
 
 #include <chrono>
 #include <algorithm>
@@ -47,6 +48,10 @@ namespace robot_state {
         RobotStateNode() : Node("robot_state") {
             rcl_interfaces::msg::ParameterDescriptor startup_only;
             startup_only.read_only = true;
+            if (declare_parameter("localization_only", false, startup_only)) {
+                localization_ = std::make_unique<Localization>(*this);
+                return;
+            }
             const auto imu_topic =
                     declare_parameter("imu_topic", std::string("/host_comm/imu"), startup_only);
             const auto joint_topic = declare_parameter(
@@ -350,6 +355,7 @@ namespace robot_state {
             status_publisher_->publish(message);
         }
 
+        std::unique_ptr<Localization> localization_;
         std::string imu_frame_id_, imu_target_frame_id_, last_invalid_reason_;
         std::unique_ptr<ImuTransform> imu_transform_;
         std::unique_ptr<StateBuffer<LocalState> > history_;

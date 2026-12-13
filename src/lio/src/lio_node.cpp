@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <set>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -33,10 +34,19 @@ public:
             throw std::invalid_argument("Invalid timeout or cloud resolution");
         frames_.body = declare_parameter("imu_frame", "lidar_imu_link");
         lidar_frame_ = declare_parameter("lidar_frame", "lidar_link");
+        base_frame_ = declare_parameter("base_frame_id", "base_link");
+        const std::set<std::string> ids{"map", frames_.world, base_frame_, frames_.body, lidar_frame_};
+        if (ids.size() != 5 || ids.contains("") || base_frame_.front() == '/')
+            throw std::invalid_argument("invalid or duplicate LIO frame IDs");
+        mount_ = zlio::ros::mountingPose(
+            declare_parameter<std::vector<double>>("base_from_imu.translation", {0., 0., 0.}),
+            declare_parameter<std::vector<double>>("base_from_imu.rotation_xyzw", {0., 0., 0., 1.}));
         epoch_pub_ = create_publisher<std_msgs::msg::Int64>("~/epoch", rclcpp::QoS(1).transient_local());
         reset();
-        publishExtrinsic();
+        publishExtrinsic(base_frame_, frames_.body, mount_);
+        publishExtrinsic(frames_.body, lidar_frame_, config_.body_from_lidar);
         odom_pub_ = create_publisher<Odom>("~/odometry", 5);
+        base_odom_pub_ = create_publisher<Odom>("~/base_odometry", 5);
         cloud_pub_ = create_publisher<Cloud>("~/cloud", rclcpp::SensorDataQoS());
         valid_pub_ = create_publisher<Flag>("~/valid", 1);
         imu_sub_ = create_subscription<Imu>(
@@ -70,12 +80,11 @@ private:
         odometry_->setOutputResolution(resolution_);
     }
 
-    void publishExtrinsic() {
-        const auto &pose = config_.body_from_lidar;
+    void publishExtrinsic(const std::string &parent, const std::string &child, const zlio::Pose &pose) {
         Transform tf;
         tf.header.stamp = now();
-        tf.header.frame_id = frames_.body;
-        tf.child_frame_id = lidar_frame_;
+        tf.header.frame_id = parent;
+        tf.child_frame_id = child;
         auto &p = tf.transform.translation;
         p.x = pose.position.x();
         p.y = pose.position.y();
@@ -141,16 +150,18 @@ private:
                 auto odom = zlio::ros::makeOdometryMessage(
                     result.estimate, result.angular_velocity, frames_, config_.noise.gyro_sample_variance);
                 odom_pub_->publish(odom);
+                const auto base = zlio::ros::baseOdometry(odom, mount_, base_frame_);
+                base_odom_pub_->publish(base);
                 if (cloud_pub_->get_subscription_count())
                     cloud_pub_->publish(zlio::ros::makePointCloudMessage(
                         result.cloud, odom.header, frames_.body));
                 Transform tf;
                 tf.header = odom.header;
-                tf.child_frame_id = frames_.body;
-                tf.transform.translation.x = odom.pose.pose.position.x;
-                tf.transform.translation.y = odom.pose.pose.position.y;
-                tf.transform.translation.z = odom.pose.pose.position.z;
-                tf.transform.rotation = odom.pose.pose.orientation;
+                tf.child_frame_id = base_frame_;
+                tf.transform.translation.x = base.pose.pose.position.x;
+                tf.transform.translation.y = base.pose.pose.position.y;
+                tf.transform.translation.z = base.pose.pose.position.z;
+                tf.transform.rotation = base.pose.pose.orientation;
                 dynamic_tf_.sendTransform(tf);
                 last_stamp_ = result.estimate.state.time;
             }
@@ -166,7 +177,8 @@ private:
     // MID-360 驱动逐点时间为绝对秒，加速度已经换算为米每二次方秒
     zlio::ros::PointCloudDecoder decoder_{{"timestamp", 1.0, true}};
     zlio::ros::OutputFrames frames_;
-    std::string lidar_frame_;
+    std::string lidar_frame_, base_frame_;
+    zlio::Pose mount_;
     double timeout_, resolution_;
     zlio::Time last_stamp_ = 0;
     zlio::Time imu_delay_ = 0;
@@ -174,7 +186,7 @@ private:
     tf2_ros::StaticTransformBroadcaster fixed_tf_{*this};
     rclcpp::Subscription<Imu>::SharedPtr imu_sub_;
     rclcpp::Subscription<Cloud>::SharedPtr cloud_sub_;
-    rclcpp::Publisher<Odom>::SharedPtr odom_pub_;
+    rclcpp::Publisher<Odom>::SharedPtr odom_pub_, base_odom_pub_;
     rclcpp::Publisher<Cloud>::SharedPtr cloud_pub_;
     rclcpp::Publisher<Flag>::SharedPtr valid_pub_;
     rclcpp::Publisher<std_msgs::msg::Int64>::SharedPtr epoch_pub_;

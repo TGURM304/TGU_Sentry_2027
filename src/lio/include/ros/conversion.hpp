@@ -28,6 +28,11 @@ namespace zlio::ros {
         std::string world = "odom", body = "imu";
     };
 
+    Pose mountingPose(const std::vector<double> &translation, const std::vector<double> &xyzw);
+    geometry_msgs::msg::Pose basePose(const geometry_msgs::msg::Pose &imu, const Pose &base_from_imu);
+    nav_msgs::msg::Odometry baseOdometry(const nav_msgs::msg::Odometry &imu,
+                                        const Pose &base_from_imu, const std::string &base_frame);
+
     /// 按明确字段格式解码 PointCloud2 回波。
     class PointCloudDecoder {
     public:

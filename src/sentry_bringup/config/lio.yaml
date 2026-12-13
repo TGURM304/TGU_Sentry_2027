@@ -9,11 +9,22 @@ mid360_driver_node:
     imu_frame: lidar_imu_link
     is_topic_name_with_lidar_ip: false
 
+robot_model:
+  ros__parameters:
+    enabled: true  # 独立测试时显示现有 URDF，活动关节使用零位预览
+
 lio:
   ros__parameters:
     timeout_s: 0.5
     imu_delay_ms: 6.5  # IMU 时间戳相对点云的滞后量，正值将 IMU 采样时间前移，单位毫秒
     cloud_resolution: 0.1  # 去畸变点云体素边长，单位米
+    # 仅供独立 LIO 测试，安装外参为估计值，固定轴 RPY 分别为 +45、0、180 度
+    base_frame_id: base_link
+    base_from_imu:
+#      translation: [-0.1046, 0.1307, 0.2409]  # IMU 原点在大 Yaw 系中的 xyz，单位米
+#      rotation_xyzw: [0.0, 0.382683432365, 0.923879532511, 0.0]  # 将 IMU 系向量旋转到大 Yaw 系
+       translation: [0., 0., 0.]  # IMU 原点在大 Yaw 系中的 xyz，单位米
+       rotation_xyzw: [0., 0., 0., 1.0]  # 将 IMU 系向量旋转到大 Yaw 系
     algorithm:
       tracking:
         # 有效回波速率相对正常基准的比例，低于门槛的观测不入图
@@ -41,6 +52,22 @@ lio:
         body_from_lidar:
           rotation_xyzw: [ 0.0, 0.0, 0.0, 1.0 ]
           translation: [ -0.011, -0.02329, 0.04412 ]
+
+robot_state:
+  ros__parameters:
+    # 独立建图时不接入下位机 IMU、关节反馈或机械 TF
+    localization_only: true
+    publish_tf: false
+    odometry_topic: /lio/base_odometry
+    pose_topic: /lio/base_pose
+    lio_valid_topic: /lio/valid
+    lio_status_topic: /lio/status
+    status_period_ms: 50
+    localization_timeout_ms: 500
+    history_capacity: 256
+    history_retention_ms: 5000
+    odom_frame_id: odom
+    map_frame_id: map
 
 backend:
   ros__parameters:

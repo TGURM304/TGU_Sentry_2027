@@ -84,7 +84,7 @@ namespace zlio {
 
         /// 处理单个观测端点并提交估计结果。
         FrameResult process(Time end, Time earliest);
-        void hold(const Estimate &previous, Time end);
+        void hold(const Estimate &previous, const Estimate &prediction);
 
         Config config_;
         Input input_;
@@ -102,6 +102,7 @@ namespace zlio {
         double return_rate_ = 0;
         unsigned confirmations_ = 0;
         Time confirmation_begin_ = 0;
+        Pose first_correction_;
         double output_resolution_ = 0;
         Time initialization_time_ = 0;
         Vec3 gravity_;

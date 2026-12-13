@@ -32,6 +32,9 @@ class BackendNode final : public rclcpp::Node {
 public:
     BackendNode() : Node("backend"), map_(positive("map_resolution", 0.1)) {
         body_ = declare_parameter("imu_frame", "lidar_imu_link");
+        mount_ = zlio::ros::mountingPose(
+            declare_parameter<std::vector<double>>("base_from_imu.translation", {0., 0., 0.}),
+            declare_parameter<std::vector<double>>("base_from_imu.rotation_xyzw", {0., 0., 0., 1.}));
         timeout_ = positive("timeout_s", 0.5);
         distance_ = positive("keyframe_distance", 0.3);
         loop_enabled_ = declare_parameter("loop_enabled", true);
@@ -40,6 +43,7 @@ public:
         if (angle_ > std::numbers::pi) throw std::invalid_argument("关键帧角度不能超过 180 度");
 
         pose_pub_ = create_publisher<Pose>("/lio/pose", 5);
+        base_pose_pub_ = create_publisher<Pose>("/lio/base_pose", 5);
         status_pub_ = create_publisher<Status>("/lio/status", 1);
         map_pub_ = create_publisher<Cloud>("/lio/map", rclcpp::QoS(1).transient_local());
         epoch_sub_ = create_subscription<Epoch>("/lio/epoch", rclcpp::QoS(1).transient_local(),
@@ -178,6 +182,8 @@ private:
         tf.transform.rotation.w = correction.rotation.w();
         tf_.sendTransform(tf);
         pose_pub_->publish(pose);
+        pose.pose = zlio::ros::basePose(pose.pose, mount_);
+        base_pose_pub_->publish(pose);
     }
 
     // 前端 makePointCloudMessage 固定输出单行小端浮点 XYZ
@@ -281,7 +287,7 @@ private:
     backend::LoopClosure loops_;
     bool loop_enabled_;
     double loop_interval_;
-    zlio::Pose correction_;
+    zlio::Pose correction_, mount_;
     std::string body_, stop_reason_;
     double timeout_, distance_, angle_;
     zlio::Time last_ = 0, epoch_ = 0, heartbeat_ = 0;
@@ -294,7 +300,7 @@ private:
     std::atomic<bool> stopped_{false};
     uint32_t count_ = 0, loop_count_ = 0;
     tf2_ros::TransformBroadcaster tf_{*this};
-    rclcpp::Publisher<Pose>::SharedPtr pose_pub_;
+    rclcpp::Publisher<Pose>::SharedPtr pose_pub_, base_pose_pub_;
     rclcpp::Publisher<Cloud>::SharedPtr map_pub_;
     rclcpp::Publisher<Status>::SharedPtr status_pub_;
     rclcpp::Subscription<Epoch>::SharedPtr epoch_sub_;

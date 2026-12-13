@@ -9,13 +9,17 @@ import unittest
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+from geometry_msgs.msg import PoseStamped
+from interfaces.msg import LioStatus
+from nav_msgs.msg import Odometry
+from std_msgs.msg import Bool
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
 
 EXECUTABLE = os.environ['ROBOT_STATE_TEST_EXECUTABLE']
 
 
-class RobotStateNodeTest(unittest.TestCase):
+class NodeFixture(unittest.TestCase):
     node_parameters = []
 
     def setUp(self):
@@ -46,9 +50,6 @@ class RobotStateNodeTest(unittest.TestCase):
         ], stdout=self.log, stderr=subprocess.STDOUT,
             env=dict(os.environ, ROS_LOG_DIR=self.directory.name))
         self.addCleanup(self.stop_process)
-        self.wait(lambda: len(self.report) == 2 and
-                          self.imu_pub.get_subscription_count() == 1 and
-                          self.joint_pub.get_subscription_count() == 1)
 
     def stop_process(self):
         if self.process.poll() is None:
@@ -83,6 +84,62 @@ class RobotStateNodeTest(unittest.TestCase):
         message.linear_acceleration.z = 9.8
         self.imu_pub.publish(message)
         return message
+
+class LocalizationTest(NodeFixture):
+    node_parameters = ['-p', 'localization_only:=true']
+
+    def test_localization_gates(self):
+        flag = self.node.create_publisher(Bool, '/lio/valid', 1)
+        status = self.node.create_publisher(LioStatus, '/lio/status', 1)
+        odom = self.node.create_publisher(Odometry, '/lio/base_odometry', 5)
+        pose = self.node.create_publisher(PoseStamped, '/lio/base_pose', 5)
+        states, poses, odoms, valid = [], [], [], []
+        self.node.create_subscription(LioStatus, '/robot_state/localization_status', states.append, 1)
+        self.node.create_subscription(Bool, '/robot_state/localization_valid', valid.append, 1)
+        self.node.create_subscription(PoseStamped, '/robot_state/pose', poses.append, 5)
+        self.node.create_subscription(Odometry, '/robot_state/odometry', odoms.append, 5)
+        self.wait(lambda: states and valid and all(
+            pub.get_subscription_count() for pub in (flag, status, odom, pose)))
+        self.assertFalse(valid[-1].data)
+        self.assertEqual(self.imu_pub.get_subscription_count(), 0)
+        for count in (1, 2):
+            flag.publish(Bool(data=True))
+            s = LioStatus(state=LioStatus.MAPPING, odometry_valid=True, global_valid=True,
+                          keyframe_count=count)
+            s.header.frame_id = 'map'
+            s.header.stamp = self.node.get_clock().now().to_msg()
+            status.publish(s)
+            self.wait(lambda: states[-1].keyframe_count == count)
+            o = Odometry(child_frame_id='base_link')
+            o.header.frame_id = 'odom'
+            o.header.stamp = self.node.get_clock().now().to_msg()
+            o.twist.twist.linear.x = 1.25
+            odom.publish(o)
+            self.wait(lambda: len(odoms) == count)
+            self.assertEqual(odoms[-1], o)
+            p = PoseStamped()
+            p.header.frame_id = 'map'
+            p.header.stamp = o.header.stamp
+            pose.publish(p)
+            self.wait(lambda: len(poses) == count and valid[-1].data)
+            self.assertEqual(poses[-1], p)
+            if count == 1:
+                s.header.stamp = self.node.get_clock().now().to_msg()
+                s.global_valid = False
+                s.state = LioStatus.DEGRADED
+                status.publish(s)
+                self.wait(lambda: not valid[-1].data and states[-1].odometry_valid)
+                flag.publish(Bool(data=False))
+                self.wait(lambda: not states[-1].odometry_valid)
+        self.wait(lambda: not valid[-1].data and not states[-1].odometry_valid)
+
+
+class RobotStateNodeTest(NodeFixture):
+    def setUp(self):
+        super().setUp()
+        self.wait(lambda: len(self.report) == 2 and
+                          self.imu_pub.get_subscription_count() == 1 and
+                          self.joint_pub.get_subscription_count() == 1)
 
     def test_invalid_timestamp_keeps_node_alive(self):
         for seconds, nanoseconds in [(-1, 0), (1, 1000000000)]:

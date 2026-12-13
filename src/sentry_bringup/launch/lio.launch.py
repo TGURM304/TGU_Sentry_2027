@@ -1,6 +1,7 @@
 """启动 MID-360 激光惯性里程计"""
 
 from pathlib import Path
+from xml.etree import ElementTree
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
@@ -9,6 +10,26 @@ from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, S
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def model_preview(share):
+    description = (share / 'urdf' / 'sentry.urdf').read_text(encoding='utf-8')
+    joints = [joint.attrib['name'] for joint in ElementTree.fromstring(description).findall('joint')
+              if joint.attrib['type'] != 'fixed']
+    topic = '/robot_model_preview/joint_states'
+    message = yaml.safe_dump({'header': 'auto', 'name': joints, 'position': [0.0] * len(joints)})
+    return [
+        Node(
+            package='robot_state_publisher', executable='robot_state_publisher',
+            parameters=[{'robot_description': ParameterValue(description, value_type=str)}],
+            remappings=[('joint_states', topic)], output='screen',
+        ),
+        ExecuteProcess(cmd=[
+            'ros2', 'topic', 'pub', topic, 'sensor_msgs/msg/JointState', message,
+            '--rate', '10', '--print', '0', '--node-name', 'robot_model_preview_joints',
+        ]),
+    ]
 
 
 def generate_launch_description():
@@ -22,7 +43,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('driver', default_value='true'),
         DeclareLaunchArgument('backend', default_value='true'),
+        DeclareLaunchArgument('robot_state', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
+        *(model_preview(share) if params['robot_model']['ros__parameters']['enabled'] else []),
         Node(
             package='mid360_driver', executable='mid360_driver_node',
             parameters=[str(config)], output='screen',
@@ -51,10 +74,16 @@ def generate_launch_description():
             on_exit=Shutdown(reason='激光惯性里程计已退出'),
         ),
         Node(
+            package='robot_state', executable='robot_state_node', output='screen',
+            condition=IfCondition(LaunchConfiguration('robot_state')),
+            parameters=[str(config), {'base_frame_id': params['lio']['ros__parameters']['base_frame_id']}],
+        ),
+        Node(
             package='lio', executable='backend_node', output='screen',
             condition=IfCondition(LaunchConfiguration('backend')),
             parameters=[str(config), {
                 'imu_frame': driver['imu_frame'],
+                'base_from_imu': params['lio']['ros__parameters']['base_from_imu'],
                 'timeout_s': params['lio']['ros__parameters']['timeout_s'],
             }],
         ),

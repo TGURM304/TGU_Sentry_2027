@@ -190,6 +190,7 @@ namespace zlio {
         int recovery_frames = 3;
         double recovery_duration_s = .15;
         double imu_rotation_timeout_s = 8.;
+        double imu_translation_timeout_s = 0.;
     };
 
     struct Config {

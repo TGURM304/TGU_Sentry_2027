@@ -409,7 +409,7 @@ namespace zlio {
             if (const auto node = root["tracking"]) {
                 checkKeys(node, {"minimum_return_ratio", "recovery_return_ratio", "max_translation_m",
                                  "max_rotation_rad", "recovery_frames", "recovery_duration_s",
-                                 "imu_rotation_timeout_s"});
+                                 "imu_rotation_timeout_s", "imu_translation_timeout_s"});
                 auto &t = config.tracking;
                 read(node, "minimum_return_ratio", t.minimum_return_ratio);
                 read(node, "recovery_return_ratio", t.recovery_return_ratio);
@@ -418,6 +418,7 @@ namespace zlio {
                 read(node, "recovery_frames", t.recovery_frames);
                 read(node, "recovery_duration_s", t.recovery_duration_s);
                 read(node, "imu_rotation_timeout_s", t.imu_rotation_timeout_s);
+                read(node, "imu_translation_timeout_s", t.imu_translation_timeout_s);
             }
             return normalizeConfig(std::move(config));
         } catch (const YAML::BadFile &) {
@@ -457,6 +458,8 @@ namespace zlio {
         positive(t.max_rotation_rad, "tracking.max_rotation_rad");
         if (!(t.imu_rotation_timeout_s >= 0 && t.imu_rotation_timeout_s <= 60))
             throw std::invalid_argument("tracking.imu_rotation_timeout_s must be in [0, 60]");
+        if (!(t.imu_translation_timeout_s >= 0 && t.imu_translation_timeout_s <= 2))
+            throw std::invalid_argument("tracking.imu_translation_timeout_s must be in [0, 2]");
         validateInitialization(config.initialization);
         validateStartupOptimization(config.initialization.optimization);
     }

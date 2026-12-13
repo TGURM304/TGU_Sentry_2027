@@ -14,6 +14,69 @@
 #include "zlio/state.hpp"
 
 namespace zlio::ros {
+    Pose mountingPose(const std::vector<double> &translation, const std::vector<double> &xyzw) {
+        if (translation.size() != 3 || xyzw.size() != 4)
+            throw std::invalid_argument("base_from_imu requires xyz and xyzw");
+        Pose pose{{xyzw[3], xyzw[0], xyzw[1], xyzw[2]},
+                  {translation[0], translation[1], translation[2]}};
+        const double norm = pose.rotation.norm();
+        if (!pose.position.allFinite() || !std::isfinite(norm) || norm < 1e-9)
+            throw std::invalid_argument("invalid base_from_imu");
+        pose.rotation.normalize();
+        return pose;
+    }
+
+    geometry_msgs::msg::Pose basePose(const geometry_msgs::msg::Pose &imu, const Pose &mount) {
+        const auto &q = imu.orientation;
+        const auto rotation = Eigen::Quaterniond(q.w, q.x, q.y, q.z) * mount.rotation.conjugate();
+        const Vec3 offset = rotation * mount.position;
+        auto base = imu;
+        base.position.x -= offset.x();
+        base.position.y -= offset.y();
+        base.position.z -= offset.z();
+        base.orientation.x = rotation.x();
+        base.orientation.y = rotation.y();
+        base.orientation.z = rotation.z();
+        base.orientation.w = rotation.w();
+        return base;
+    }
+
+    nav_msgs::msg::Odometry baseOdometry(const nav_msgs::msg::Odometry &imu,
+                                        const Pose &mount, const std::string &base_frame) {
+        auto base = imu;
+        base.child_frame_id = base_frame;
+        base.pose.pose = basePose(imu.pose.pose, mount);
+        const auto &q = base.pose.pose.orientation;
+        const Vec3 offset = Eigen::Quaterniond(q.w, q.x, q.y, q.z) * mount.position;
+        // 位姿误差在世界系，速度在子坐标系，分别传播完整的 6x6 协方差
+        Mat6 pose_j = Mat6::Identity();
+        pose_j.topRightCorner<3, 3>() = skew(offset);
+        Mat6 twist_j = Mat6::Zero();
+        const Mat3 r = mount.rotation.toRotationMatrix();
+        twist_j.topLeftCorner<3, 3>() = r;
+        twist_j.bottomRightCorner<3, 3>() = r;
+        // v_base = R * v_imu - omega_base x p_base_imu
+        twist_j.topRightCorner<3, 3>() = skew(mount.position) * r;
+        const auto &v = imu.twist.twist.linear;
+        const auto &w = imu.twist.twist.angular;
+        const Vec6 twist = twist_j * Vec6(v.x, v.y, v.z, w.x, w.y, w.z);
+        auto &out = base.twist.twist;
+        out.linear.x = twist[0];
+        out.linear.y = twist[1];
+        out.linear.z = twist[2];
+        out.angular.x = twist[3];
+        out.angular.y = twist[4];
+        out.angular.z = twist[5];
+        using Rows = Eigen::Matrix<double, 6, 6, Eigen::RowMajor>;
+        auto propagate = [](const Mat6 &j, const auto &src, auto &dst) {
+            Eigen::Map<Rows> result(dst.data());
+            result = j * Eigen::Map<const Rows>(src.data()) * j.transpose();
+        };
+        propagate(pose_j, imu.pose.covariance, base.pose.covariance);
+        propagate(twist_j, imu.twist.covariance, base.twist.covariance);
+        return base;
+    }
+
     /// 将整数纳秒规范为 ROS 秒和非负纳秒，秒字段越界时拒绝。
     builtin_interfaces::msg::Time makeTimeMessage(Time time) {
         constexpr Time kNanosecondsPerSecond = 1000000000LL;

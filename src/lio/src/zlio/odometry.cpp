@@ -169,26 +169,29 @@ namespace zlio {
         }
     }
 
-    // 只借用校正前的惯性轨迹预测朝向，位置和偏置始终取最后可信后验
-    void Odometry::hold(const Estimate &previous, Time end) {
+    // 只保留校正前的惯性预测，候选匹配不能反馈到下一次恢复搜索
+    void Odometry::hold(const Estimate &previous, const Estimate &prediction) {
         if (!anchor_) anchor_ = previous;
-        State state = anchor_->state;
-        const Time limit = nanoseconds(config_.tracking.imu_rotation_timeout_s);
-        if (limit > 0) {
-            const Time until = std::min(end, state.time + limit);
-            // 完全无回波时没有执行常规观测预测
-            if (filter_.state().time < until) predictTo(until);
-            state.pose.rotation = previous.state.pose.rotation;
-            for (const auto &segment : trajectory_) {
-                if (segment.end().time < until) continue;
-                if (segment.start().time <= until)
-                    state.pose.rotation = segment.at(until).rotation;
-                break;
-            }
+        const auto &t = config_.tracking;
+        const Time start = anchor_->state.time;
+        const Time rotation_end = start + nanoseconds(t.imu_rotation_timeout_s);
+        const Time motion_end = std::min(rotation_end, start + nanoseconds(t.imu_translation_timeout_s));
+        State state = prediction.state;
+        const Time end = state.time;
+        auto poseAtLimit = [&](Time limit) -> Pose {
+            if (limit == start) return anchor_->state.pose;
+            if (limit <= previous.state.time) return previous.state.pose;
+            for (const auto &segment : trajectory_)
+                if (segment.start().time <= limit && limit <= segment.end().time)
+                    return segment.at(limit);
+            throw std::logic_error("missing inertial trajectory at recovery limit");
+        };
+        if (end > rotation_end) state.pose.rotation = poseAtLimit(rotation_end).rotation;
+        if (end > motion_end) {
+            state.pose.position = poseAtLimit(motion_end).position;
+            state.velocity.setZero();
         }
-        state.time = end;
-        state.velocity.setZero();
-        filter_.reset(state, anchor_->covariance);
+        filter_.reset(state, end <= motion_end ? prediction.covariance : previous.covariance);
         trajectory_ = Trajectory();
         initialization_time_ = end;
         degraded_ = true;
@@ -245,6 +248,15 @@ namespace zlio {
         if (!reason)
             reason = linearizer_.rejection(sampled.update, last_observation,
                                            last_linearization.pose.position, degraded_, result.plane_rms);
+        // 同一恢复窗口内比较相对惯性预测的偏差，避免把真实运动当成跳变
+        if (!reason && degraded_) {
+            const Pose delta{candidate.rotation * predicted_pose.rotation.conjugate(),
+                             candidate.position - predicted_pose.position};
+            if (!confirmations_) first_correction_ = delta;
+            else if ((delta.position - first_correction_.position).norm() >= .5 * t.max_translation_m ||
+                     delta.rotation.angularDistance(first_correction_.rotation) >= .5 * t.max_rotation_rad)
+                reason = "恢复校正不一致";
+        }
         const bool good = !reason;
         if (!good) {
             confirmations_ = 0;
@@ -280,7 +292,7 @@ namespace zlio {
                     + "，回波比 " + std::to_string(ratio) + "，校正 " + std::to_string(distance)
                     + " m / " + std::to_string(angle) + " rad";
             }
-            hold(previous, end);
+            hold(previous, prediction);
         }
         double next_interval = config_.window.maximum_interval;
         if (accepted) {
@@ -315,7 +327,9 @@ namespace zlio {
             failure_ = "回波中断";
             confirmations_ = 0;
             const Estimate previous = filter_.estimate();
-            hold(previous, newest);
+            predictTo(newest);
+            const Estimate prediction = filter_.estimate();
+            hold(previous, prediction);
             input_.restartTracking(newest);
         }
         return results;
