@@ -241,9 +241,10 @@ namespace zlio {
             reason = "有效回波骤降";
         if (!reason && (distance >= t.max_translation_m || angle >= t.max_rotation_rad))
             reason = "位姿校正过大";
+        FrameResult result;
         if (!reason)
             reason = linearizer_.rejection(sampled.update, last_observation,
-                                           last_linearization.pose.position, degraded_);
+                                           last_linearization.pose.position, degraded_, result.plane_rms);
         const bool good = !reason;
         if (!good) {
             confirmations_ = 0;
@@ -292,7 +293,7 @@ namespace zlio {
         input_.advance(end, next_interval);
         const Time oldest = end - nanoseconds(config_.window.maximum_interval);
         trajectory_.discardBefore(oldest);
-        FrameResult result;
+        result.rotation_correction = angle;
         result.estimate = filter_.estimate();
         result.angular_velocity = input_.imus().at(end).angular_velocity;
         result.begin = observation_begin;

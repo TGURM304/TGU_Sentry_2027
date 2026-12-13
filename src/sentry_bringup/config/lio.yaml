@@ -12,6 +12,7 @@ mid360_driver_node:
 lio:
   ros__parameters:
     timeout_s: 0.5
+    imu_delay_ms: 6.5  # IMU 时间戳相对点云的滞后量，正值将 IMU 采样时间前移，单位毫秒
     cloud_resolution: 0.1  # 去畸变点云体素边长，单位米
     algorithm:
       tracking:

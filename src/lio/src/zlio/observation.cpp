@@ -135,7 +135,7 @@ namespace zlio {
     // 提取上游 registration_quality 和 pose_conditioning 的覆盖、残差及分块均衡判据
     const char *PlaneLinearizer::rejection(const std::vector<Observation> &points,
                                    const Linearization &observation, const Vec3 &origin,
-                                   bool recovering) const {
+                                   bool recovering, double &rms) const {
         const auto count = observation.count;
         if (points.size() != impl_->rows.size() || count < (recovering ? 60u : 35u))
             return "匹配点不足";
@@ -150,6 +150,7 @@ namespace zlio {
             sectors.set(std::clamp(int(18 * (angle / std::numbers::pi + 1)), 0, 35));
             squared += row.residual * row.residual;
         }
+        rms = std::sqrt(squared / count);
         const double limit = recovering ? 0.08 : 0.12;
         if (sectors.count() < (recovering ? 10u : 6u)) return "视角覆盖不足";
         if (!(squared <= count * limit * limit)) return "点面残差过大";

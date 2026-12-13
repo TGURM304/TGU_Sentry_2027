@@ -33,7 +33,7 @@ namespace zlio {
 
         // 只检查末轮激光约束，不用 IMU 先验填补不可观方向
         const char *rejection(const std::vector<Observation> &points, const Linearization &observation,
-                      const Vec3 &origin, bool recovering) const;
+                      const Vec3 &origin, bool recovering, double &rms) const;
 
     private:
         struct Impl;

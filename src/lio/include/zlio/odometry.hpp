@@ -28,6 +28,8 @@ namespace zlio {
         Time begin = 0;
         std::vector<Vec3> cloud; // 本次新增回波，已去畸变至 estimate 的 IMU 坐标系。
         std::size_t matches = 0;
+        double rotation_correction = 0;
+        double plane_rms = -1; // 未进入点面质量检查时无残差
         bool lidar_updated = false;
     };
 

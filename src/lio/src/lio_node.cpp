@@ -23,6 +23,10 @@ public:
     LioNode() : Node("lio") {
         config_ = zlio::loadConfig(declare_parameter<std::string>("config_file", ""));
         timeout_ = declare_parameter("timeout_s", 0.5);
+        const double delay = declare_parameter("imu_delay_ms", 0.0);
+        if (!std::isfinite(delay) || std::abs(delay) > 100.)
+            throw std::invalid_argument("imu_delay_ms must be in [-100, 100]");
+        imu_delay_ = std::llround(delay * 1e6);
         resolution_ = declare_parameter("cloud_resolution", 0.1);
         if (!std::isfinite(timeout_) || timeout_ <= 0 ||
             !std::isfinite(resolution_) || resolution_ < 0.0001)
@@ -42,7 +46,7 @@ public:
                     const auto &w = msg.angular_velocity;
                     const auto &a = msg.linear_acceleration;
                     odometry_->addImu({
-                        zlio::ros::messageTime(msg.header.stamp),
+                        zlio::ros::messageTime(msg.header.stamp) - imu_delay_,
                         {w.x, w.y, w.z}, {a.x, a.y, a.z}
                     });
                 });
@@ -114,6 +118,10 @@ private:
             const bool was_degraded = odometry_->degraded();
             const auto frames = odometry_->processAvailable(false, now().nanoseconds() -
                                                                   zlio::nanoseconds(timeout_));
+            for (const auto &f : frames)
+                RCLCPP_DEBUG(get_logger(), "tracking %.6f %.4f %.6f %.6f %zu %d",
+                             zlio::seconds(f.estimate.state.time), f.angular_velocity.norm(),
+                             f.rotation_correction, f.plane_rms, f.matches, int(f.lidar_updated));
             if (odometry_->degraded()) {
                 last_stamp_ = 0;
                 if (!was_degraded) {
@@ -161,6 +169,7 @@ private:
     std::string lidar_frame_;
     double timeout_, resolution_;
     zlio::Time last_stamp_ = 0;
+    zlio::Time imu_delay_ = 0;
     tf2_ros::TransformBroadcaster dynamic_tf_{*this};
     tf2_ros::StaticTransformBroadcaster fixed_tf_{*this};
     rclcpp::Subscription<Imu>::SharedPtr imu_sub_;
