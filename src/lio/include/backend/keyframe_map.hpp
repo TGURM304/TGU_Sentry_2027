@@ -24,13 +24,15 @@ namespace backend {
 
     class KeyframeMap {
     public:
-        explicit KeyframeMap(double resolution) : inverse_leaf_(1.0f / resolution) {}
+        explicit KeyframeMap(double resolution, int min_hits = 1, int clear_misses = 3,
+                             double ray_range = 0, zlio::Vec3 origin = zlio::Vec3::Zero());
         void add(Keyframe frame);
+        void observe(Keyframe frame);
         void rebuild(const std::vector<zlio::Pose> &poses);
         std::vector<zlio::Vec3> centroids() const;
         MapSnapshot snapshot() const;
-        size_t size() const { return frames_.size(); }
-        const Keyframe &operator[](size_t index) const { return frames_.at(index); }
+        size_t size() const { return keys_.size(); }
+        const Keyframe &operator[](size_t index) const { return frames_.at(keys_.at(index)); }
         zlio::Time stamp() const { return frames_.back().stamp; }
 
     private:
@@ -41,11 +43,19 @@ namespace backend {
         struct Moment {
             zlio::Vec3 sum = zlio::Vec3::Zero();
             size_t count = 0;
+            size_t last_seen = 0;
+            int hits = 0, misses = 0;
         };
         float inverse_leaf_;
+        int min_hits_, clear_misses_;
+        double ray_cells_;
+        zlio::Vec3 origin_;
         std::vector<Keyframe> frames_;
+        std::vector<size_t> keys_;
         using Grid = std::unordered_map<Key, Moment, Hash>;
-        void project(Grid &grid, const Keyframe &frame, const zlio::Pose &pose) const;
+        static Key keyOf(const zlio::Vec3 &cell);
+        void project(Grid &grid, const Keyframe &frame, const zlio::Pose &pose, size_t id) const;
+        void clearRay(Grid &grid, const zlio::Vec3 &start, const zlio::Vec3 &end, size_t id) const;
         Grid voxels_;
     };
 } // namespace backend

@@ -83,6 +83,7 @@ def generate_launch_description():
             condition=IfCondition(LaunchConfiguration('backend')),
             parameters=[str(config), {
                 'imu_frame': driver['imu_frame'],
+                'lidar_origin': params['lio']['ros__parameters']['algorithm']['sensor']['body_from_lidar']['translation'],
                 'base_from_imu': params['lio']['ros__parameters']['base_from_imu'],
                 'timeout_s': params['lio']['ros__parameters']['timeout_s'],
             }],

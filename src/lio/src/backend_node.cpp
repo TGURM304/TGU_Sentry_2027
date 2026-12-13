@@ -11,6 +11,7 @@
 #include <message_filters/subscriber.hpp>
 #include <message_filters/time_synchronizer.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/int64.hpp>
 #include <tf2_ros/transform_broadcaster.hpp>
@@ -30,13 +31,19 @@ using SaveMap = interfaces::srv::SaveMap;
 
 class BackendNode final : public rclcpp::Node {
 public:
-    BackendNode() : Node("backend"), map_(positive("map_resolution", 0.1)) {
+    BackendNode() : Node("backend"),
+        map_(positive("map_resolution", 0.1), declare_parameter<int>("map_min_hits", 2),
+             declare_parameter<int>("map_clear_misses", 3), declare_parameter("raycast_range", 8.0),
+             lidarOrigin()) {
         body_ = declare_parameter("imu_frame", "lidar_imu_link");
         mount_ = zlio::ros::mountingPose(
             declare_parameter<std::vector<double>>("base_from_imu.translation", {0., 0., 0.}),
             declare_parameter<std::vector<double>>("base_from_imu.rotation_xyzw", {0., 0., 0., 1.}));
         timeout_ = positive("timeout_s", 0.5);
         distance_ = positive("keyframe_distance", 0.3);
+        observation_interval_ = declare_parameter("map_observation_interval", 0.5);
+        if (!std::isfinite(observation_interval_) || observation_interval_ < 0)
+            throw std::invalid_argument("地图观测周期不能为负或非有限值");
         loop_enabled_ = declare_parameter("loop_enabled", true);
         loop_interval_ = positive("loop_min_interval", 15.0);
         angle_ = positive("keyframe_angle", 10.0) * std::numbers::pi / 180.0;
@@ -78,7 +85,14 @@ private:
     struct Pending {
         zlio::Pose pose;
         Cloud::ConstSharedPtr cloud;
+        bool keyframe;
     };
+
+    zlio::Vec3 lidarOrigin() {
+        const auto xyz = declare_parameter<std::vector<double>>("lidar_origin", {0., 0., 0.});
+        if (xyz.size() != 3) throw std::invalid_argument("雷达光心需要三个坐标");
+        return {xyz[0], xyz[1], xyz[2]};
+    }
 
     double positive(const std::string &name, double fallback) {
         const double value = declare_parameter(name, fallback);
@@ -149,10 +163,14 @@ private:
             if (stopped_) return;
             tracking_ = true;
             correction = correction_;
-            if (!anchor_ || backend::shouldCreateKeyframe(*anchor_, body, distance_, angle_)) {
+            const bool keyframe = !anchor_ || backend::shouldCreateKeyframe(*anchor_, body, distance_, angle_);
+            const bool due = observation_interval_ > 0 &&
+                             zlio::seconds(stamp - last_observation_) >= observation_interval_;
+            if (keyframe || (due && queue_.empty())) {
                 if (queue_.size() >= 5) return;
-                queue_.push_back({body, cloud});
-                anchor_ = body;
+                queue_.push_back({body, cloud, keyframe});
+                last_observation_ = stamp;
+                if (keyframe) anchor_ = body;
             }
         }
         last_ = stamp;
@@ -223,6 +241,11 @@ private:
                 if (stopped_ || !tracking_) return;
             }
             map_complete_ = false;
+            if (!frame.keyframe) {
+                map_.observe(std::move(key));
+                map_complete_ = true;
+                return;
+            }
             key.map_pose = graph_.append(key.odom_pose);
             map_.add(std::move(key));
             if (loop_enabled_ && loops_.update(map_, graph_, loop_interval_)) {
@@ -247,7 +270,17 @@ private:
         try {
             std_msgs::msg::Header header;
             header.stamp = zlio::ros::makeTimeMessage(map_.stamp());
-            auto cloud = zlio::ros::makePointCloudMessage(map_.centroids(), header, "map");
+            const auto points = map_.centroids();
+            Cloud cloud;
+            if (points.empty()) {
+                // 尚无稳定体素或旧点全部清除时，避免在空缓冲区上构造迭代器
+                cloud.header = header;
+                cloud.header.frame_id = "map";
+                cloud.height = 1;
+                sensor_msgs::PointCloud2Modifier(cloud).setPointCloud2FieldsByString(1, "xyz");
+            } else {
+                cloud = zlio::ros::makePointCloudMessage(points, header, "map");
+            }
             if (!stopped_) map_pub_->publish(cloud);
         } catch (const std::exception &error) {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "地图发布失败：%s", error.what());
@@ -289,7 +322,8 @@ private:
     double loop_interval_;
     zlio::Pose correction_, mount_;
     std::string body_, stop_reason_;
-    double timeout_, distance_, angle_;
+    double timeout_, distance_, angle_, observation_interval_;
+    zlio::Time last_observation_ = 0;
     zlio::Time last_ = 0, epoch_ = 0, heartbeat_ = 0;
     bool paired_ = false;
     std::optional<zlio::Pose> anchor_, committed_;

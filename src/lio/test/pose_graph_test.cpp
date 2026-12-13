@@ -1,7 +1,86 @@
 #include <gtest/gtest.h>
 #include <fstream>
+#include <numbers>
 #include "backend/keyframe_map.hpp"
 #include "backend/pose_graph.hpp"
+
+TEST(KeyframeMap, StationaryObservationsFollowKeyframes) {
+    backend::KeyframeMap map(.1, 2, 2, 8.);
+    const Eigen::Vector3f near(1.05f, 0, 0), far(3.05f, 0, 0);
+    map.add({1, {}, {}, {near}});
+    EXPECT_TRUE(map.centroids().empty());
+    map.observe({2, {}, {}, {near}});
+    ASSERT_EQ(map.centroids().size(), 1u);
+    EXPECT_THROW(map.observe({2, {}, {}, {far}}), std::invalid_argument);
+    map.observe({3, {}, {}, {far}});
+    map.observe({4, {}, {}, {far}});
+    ASSERT_EQ(map.size(), 1u);
+    EXPECT_EQ(map.stamp(), 4);
+    ASSERT_EQ(map.centroids().size(), 1u);
+    EXPECT_NEAR(map.centroids().front().x(), 3.05, 1e-5);
+    map.add({5, {}, {}, {near}});
+    zlio::Pose moved, corrected;
+    moved.position.x() = .2;
+    map.observe({6, moved, {}, {{.85f, 0, 0}}});
+    corrected.position.x() = 5;
+    corrected.rotation = Eigen::AngleAxisd(std::numbers::pi, zlio::Vec3::UnitZ());
+    map.rebuild({{}, corrected});
+    const auto snapshot = map.snapshot();
+    ASSERT_EQ(snapshot.trajectory.size(), 2u);
+    EXPECT_EQ(map[1].stamp, 5);
+    ASSERT_EQ(snapshot.points.size(), 2u);
+    EXPECT_NEAR(snapshot.points[0].x() + snapshot.points[1].x(), 7., 1e-5);
+}
+
+TEST(KeyframeMap, FilterRebuildAndSave) {
+    backend::KeyframeMap map(.1, 2, 3, 8.);
+    const Eigen::Vector3f near(1.05f, 0, 0), far(3.05f, 0, 0);
+    map.add({1, {}, {}, {near, near, {0, 2, 0}}});
+    EXPECT_TRUE(map.centroids().empty());
+    map.add({2, {}, {}, {far, near}});
+    ASSERT_EQ(map.centroids().size(), 1u);
+    map.add({3, {}, {}, {far, {4, 0, 0}, {5, 0, 0}}});
+    map.add({4, {}, {}, {far}});
+    EXPECT_EQ(map.centroids().size(), 2u);
+    map.add({5, {}, {}, {far}});
+    ASSERT_EQ(map.centroids().size(), 1u);
+    EXPECT_NEAR(map.centroids().front().x(), 3.05, 1e-5);
+    zlio::Pose pose;
+    pose.position.x() = -4;
+    map.rebuild(std::vector<zlio::Pose>(map.size(), pose));
+    EXPECT_EQ(map[0].cloud.size(), 3u);
+    const auto snapshot = map.snapshot();
+    ASSERT_EQ(snapshot.points.size(), 1u);
+    EXPECT_EQ(snapshot.trajectory.size(), 5u);
+    namespace fs = std::filesystem;
+    auto temp = (fs::temp_directory_path() / "lio-filter-XXXXXX").string();
+    ASSERT_NE(mkdtemp(temp.data()), nullptr);
+    const auto dest = fs::path(temp) / "map";
+    snapshot.save(dest);
+    std::ifstream file(dest / "map.pcd", std::ios::binary);
+    std::string line;
+    while (std::getline(file, line) && line != "DATA binary") {}
+    float xyz[3]{};
+    file.read(reinterpret_cast<char *>(xyz), sizeof(xyz));
+    EXPECT_NEAR(xyz[0], -.95, 1e-5);
+    EXPECT_EQ(file.peek(), EOF);
+    fs::remove_all(temp);
+}
+
+TEST(KeyframeMap, RespectOriginRangeAndOcclusion) {
+    backend::KeyframeMap map(.1, 1, 2, 2., {0, 1, 0});
+    const Eigen::Vector3f near(-1.05f, 1, 0), far(-4.05f, 1, 0);
+    map.add({1, {}, {}, {near, {-3, 1, 0}}});
+    map.add({2, {}, {}, {far}});
+    map.add({3, {}, {}, {far, near}});
+    map.add({4, {}, {}, {far}});
+    EXPECT_EQ(map.centroids().size(), 3u);
+    map.add({5, {}, {}, {far}});
+    EXPECT_EQ(map.centroids().size(), 2u);
+    map.add({6, {}, {}, {near}});
+    map.add({7, {}, {}, {near}});
+    EXPECT_EQ(map.centroids().size(), 3u);
+}
 
 TEST(MapSnapshot, SaveOptimizedPairWithoutOverwriting) {
     namespace fs = std::filesystem;

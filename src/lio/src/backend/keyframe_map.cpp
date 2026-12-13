@@ -2,6 +2,7 @@
 #include "backend/keyframe_map.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <fcntl.h>
 #include <fstream>
@@ -25,55 +26,132 @@ namespace backend {
         return hash;
     }
 
+    KeyframeMap::KeyframeMap(double resolution, int min_hits, int clear_misses,
+                             double ray_range, zlio::Vec3 origin)
+        : inverse_leaf_(1.0f / resolution), min_hits_(min_hits), clear_misses_(clear_misses),
+          ray_cells_(ray_range * inverse_leaf_), origin_(origin) {
+        if (!(inverse_leaf_ > 0 && std::isfinite(inverse_leaf_)) || min_hits < 1 ||
+            clear_misses < 1 || !(ray_cells_ >= 0 && ray_cells_ <= 4096) || !origin.allFinite())
+            throw std::invalid_argument("地图过滤参数无效，光线长度最多为 4096 个体素");
+    }
+
+    // 补充观测随前一个关键帧一起优化，不单独进入位姿图
+    static zlio::Pose observationPose(const Keyframe &anchor, const zlio::Pose &optimized,
+                                      const zlio::Pose &odom) {
+        return {optimized.rotation * anchor.odom_pose.rotation.conjugate() * odom.rotation,
+                optimized.apply(anchor.odom_pose.inverseApply(odom.position))};
+    }
+
+    void KeyframeMap::observe(Keyframe frame) {
+        if (keys_.empty() || frame.stamp <= stamp())
+            throw std::invalid_argument("补充观测缺少关键帧或时间未递增");
+        const auto &anchor = frames_[keys_.back()];
+        frame.map_pose = observationPose(anchor, anchor.map_pose, frame.odom_pose);
+        project(voxels_, frame, frame.map_pose, frames_.size() + 1);
+        frames_.push_back(std::move(frame));
+    }
+
     void KeyframeMap::add(Keyframe frame) {
-        project(voxels_, frame, frame.map_pose);
+        project(voxels_, frame, frame.map_pose, frames_.size() + 1);
+        keys_.push_back(frames_.size());
         frames_.push_back(std::move(frame));
     }
 
     void KeyframeMap::rebuild(const std::vector<zlio::Pose> &poses) {
-        if (poses.size() != frames_.size()) throw std::invalid_argument("关键帧数量不匹配");
+        if (poses.size() != size()) throw std::invalid_argument("关键帧数量不匹配");
         // 重投影全部成功后再替换，避免残留优化前的重影或半张地图
         Grid next;
         next.reserve(voxels_.size());
-        for (size_t i = 0; i < frames_.size(); ++i)
-            project(next, frames_[i], poses[i]);
-        for (size_t i = 0; i < frames_.size(); ++i)
-            frames_[i].map_pose = poses[i];
+        for (size_t k = 0; k < size(); ++k) {
+            const size_t first = keys_[k], end = k + 1 < size() ? keys_[k + 1] : frames_.size();
+            project(next, frames_[first], poses[k], first + 1);
+            for (size_t i = first + 1; i < end; ++i)
+                project(next, frames_[i], observationPose(frames_[first], poses[k], frames_[i].odom_pose), i + 1);
+        }
+        for (size_t k = 0; k < size(); ++k)
+            frames_[keys_[k]].map_pose = poses[k];
         voxels_.swap(next);
     }
 
-    void KeyframeMap::project(Grid &grid, const Keyframe &frame, const zlio::Pose &pose) const {
+    KeyframeMap::Key KeyframeMap::keyOf(const zlio::Vec3 &cell) {
+        if (!cell.allFinite() || cell.cwiseAbs().maxCoeff() >=
+                                 static_cast<double>(std::numeric_limits<int64_t>::max()) - 8192)
+            throw std::overflow_error("地图体素坐标溢出");
+        return {static_cast<int64_t>(std::floor(cell.x())), static_cast<int64_t>(std::floor(cell.y())),
+                static_cast<int64_t>(std::floor(cell.z()))};
+    }
+
+    // 三维 DDA 只检查已有体素，起点与回波前一格不作为自由空间证据
+    void KeyframeMap::clearRay(Grid &grid, const zlio::Vec3 &start, const zlio::Vec3 &end,
+                               size_t id) const {
+        const zlio::Vec3 delta = end - start;
+        const double length = delta.norm();
+        if (length <= 1) return;
+        const double limit = std::min(ray_cells_, length - 1) / length;
+        auto key = keyOf(start);
+        zlio::Vec3 next, stride;
+        for (int i = 0; i < 3; ++i) {
+            if (delta[i] == 0) {
+                next[i] = stride[i] = std::numeric_limits<double>::infinity();
+                continue;
+            }
+            stride[i] = 1 / std::abs(delta[i]);
+            next[i] = (double(key[i]) - start[i] + (delta[i] > 0)) / delta[i];
+        }
+        while (next.minCoeff() < limit) {
+            const double crossing = next.minCoeff();
+            for (int i = 0; i < 3; ++i) {
+                if (next[i] > crossing) continue;
+                key[i] += delta[i] > 0 ? 1 : -1;
+                next[i] += stride[i];
+            }
+            if (next.minCoeff() > limit) break;
+            auto it = grid.find(key);
+            if (it == grid.end() || it->second.last_seen == id) continue;
+            it->second.last_seen = id;
+            if (++it->second.misses >= clear_misses_) grid.erase(it);
+        }
+    }
+
+    void KeyframeMap::project(Grid &grid, const Keyframe &frame, const zlio::Pose &pose,
+                              size_t id) const {
+        // 先登记所有端点，同帧命中优先于穿透，每个体素每帧最多投一票
+        std::vector<zlio::Vec3> rays;
+        if (ray_cells_ > 0 && id > 1) rays.reserve(frame.cloud.size());
         // 保留机体系几何，按上游单精度体素归属和双精度质心规则增量投影
         const auto rotation = pose.rotation.toRotationMatrix();
         for (const auto &point : frame.cloud) {
             const Eigen::Vector3f world =
                 (rotation * point.cast<double>() + pose.position).cast<float>();
             const zlio::Vec3 cell = (world * inverse_leaf_).cast<double>();
-            if (!cell.allFinite() || cell.cwiseAbs().maxCoeff() >=
-                                         static_cast<double>(std::numeric_limits<int64_t>::max()))
-                throw std::overflow_error("地图体素坐标溢出");
-            const Key key{static_cast<int64_t>(std::floor(cell.z())),
-                          static_cast<int64_t>(std::floor(cell.y())),
-                          static_cast<int64_t>(std::floor(cell.x()))};
-            auto &moment = grid[key];
+            auto &moment = grid[keyOf(cell)];
+            if (moment.last_seen != id) {
+                moment.last_seen = id;
+                if (moment.hits < min_hits_) ++moment.hits;
+                moment.misses = 0;
+                if (ray_cells_ > 0 && id > 1) rays.push_back(cell);
+            }
             moment.sum += world.cast<double>();
             ++moment.count;
         }
+        const zlio::Vec3 start = pose.apply(origin_) * inverse_leaf_;
+        for (const auto &end : rays) clearRay(grid, start, end, id);
     }
 
     std::vector<zlio::Vec3> KeyframeMap::centroids() const {
         std::vector<zlio::Vec3> points;
         points.reserve(voxels_.size());
         for (const auto &[key, moment] : voxels_)
-            points.push_back(moment.sum / static_cast<double>(moment.count));
+            if (moment.hits >= min_hits_)
+                points.push_back(moment.sum / static_cast<double>(moment.count));
         return points;
     }
 
     MapSnapshot KeyframeMap::snapshot() const {
         MapSnapshot result{centroids(), {}};
-        result.trajectory.reserve(frames_.size());
-        for (const auto &frame : frames_)
-            result.trajectory.emplace_back(frame.stamp, frame.map_pose);
+        result.trajectory.reserve(size());
+        for (const auto i : keys_)
+            result.trajectory.emplace_back(frames_[i].stamp, frames_[i].map_pose);
         return result;
     }
 
