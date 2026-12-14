@@ -94,6 +94,8 @@ auto_aim:
   # 前后和左右半径的融合系数 两块以上板同时关联时在线估计
   tracker_radius_smoothing: 0.3
   tracker_max_velocity_mps: 8.0
+  # 整车中心观测创新的运动门限余量
+  tracker_center_innovation_margin_m: 0.08
   tracker_switch_margin_m: 0.4
   tracker_switch_margin_rad: 0.08
   tracker_switch_hold_ms: 80

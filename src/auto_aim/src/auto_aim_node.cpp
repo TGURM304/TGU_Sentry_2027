@@ -147,6 +147,8 @@ namespace auto_aim {
                     declare_parameter("tracker_radius_smoothing", 0.3, descriptor);
             tracker_config.max_velocity_mps =
                     declare_parameter("tracker_max_velocity_mps", 8.0, descriptor);
+            tracker_config.center_innovation_margin_m =
+                    declare_parameter("tracker_center_innovation_margin_m", 0.08, descriptor);
             tracker_config.switch_margin_m =
                     declare_parameter("tracker_switch_margin_m", 0.4, descriptor);
             tracker_config.switch_margin_rad =
@@ -570,7 +572,8 @@ namespace auto_aim {
                         tracker_config_.position_gain, tracker_config_.velocity_smoothing,
                         tracker_config_.radius_smoothing,
                         tracker_config_.max_velocity_mps,
-                        tracker_config_.max_angular_rate_radps);
+                        tracker_config_.max_angular_rate_radps,
+                        tracker_config_.center_innovation_margin_m);
                     std::optional<std::size_t> predicted_armor_number;
                     const auto solution = vehicle_track_
                         ? aim_solver_->solve_vehicle(
@@ -966,6 +969,22 @@ namespace auto_aim {
                 add_diagnostic_number(status, "imu_compensated", imu_compensated_);
                 add_diagnostic_number(status, "selected_track_id", selected_track_id_);
                 add_diagnostic_number(status, "selected_observed", selected_observed_);
+                if (vehicle_track_) {
+                    add_diagnostic_number(status, "vehicle_association_count",
+                                          vehicle_track_->association_count);
+                    add_diagnostic_number(status, "vehicle_associated_armor",
+                                          vehicle_track_->associated_armor_number);
+                    add_diagnostic_number(status, "vehicle_center_residual_m",
+                                          vehicle_track_->association_center_residual_m);
+                    add_diagnostic_number(status, "vehicle_center_gate_m",
+                                          vehicle_track_->center_innovation_gate_m);
+                    add_diagnostic_number(status, "vehicle_center_update_accepted",
+                                          vehicle_track_->center_update_accepted);
+                    add_diagnostic_number(status, "vehicle_yaw_error_rad",
+                                          vehicle_track_->association_yaw_error_rad);
+                    add_diagnostic_number(status, "vehicle_normal_error_rad",
+                                          vehicle_track_->association_normal_error_rad);
+                }
             }
             message.status.push_back(std::move(status));
             status_publisher_->publish(message);

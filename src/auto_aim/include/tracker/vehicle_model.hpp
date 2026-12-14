@@ -52,6 +52,10 @@ namespace auto_aim {
     struct VehicleAssociation {
         std::size_t observation_index;
         std::size_t armor_number;
+        bool center_update_accepted = true;
+        double center_residual_m = 0;
+        double yaw_error_rad = 0;
+        double normal_error_rad = 0;
     };
 
     struct VehicleLayout {
@@ -68,6 +72,13 @@ namespace auto_aim {
         std::string color;
         TrackerClock::time_point last_observed_at{};
         bool observed = false;
+        std::size_t association_count = 0;
+        std::size_t associated_armor_number = 4;
+        double association_center_residual_m = 0;
+        double association_yaw_error_rad = 0;
+        double association_normal_error_rad = 0;
+        double center_innovation_gate_m = 0;
+        bool center_update_accepted = false;
     };
 
     double unwrap_yaw(double measured_rad, double reference_rad);
@@ -90,7 +101,8 @@ namespace auto_aim {
         double max_match_distance_m, std::chrono::milliseconds lost_timeout,
         double position_gain = 0.7, double velocity_smoothing = 0.05,
         double radius_smoothing = 0.3, double max_velocity_mps = 8.0,
-        double max_angular_rate_radps = 12.0);
+        double max_angular_rate_radps = 12.0,
+        double center_innovation_margin_m = 0.08);
     // 位置按 position_gain 修正 速度和角速度按残差时间导数修正
     // 两块以上关联板同时解算前后和左右半径以及两组板的高度差 按 radius_smoothing 缓慢融合
     // yaw 残差按最大角速度限制 避免换板或解算跳变时整车模型跳动

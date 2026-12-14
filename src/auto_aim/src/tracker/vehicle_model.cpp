@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 #include <opencv2/calib3d.hpp>
 
@@ -72,6 +74,52 @@ namespace auto_aim {
             // 奇数组板在左后方向 与前后两组板存在固定高度差
             const double height = number % 2 == 1 ? state.height_offset_m : 0;
             return {radius * std::cos(offset), radius * std::sin(offset), height};
+        }
+
+        cv::Vec3d center_from_observation(const VehicleState &reference,
+                                          const VehicleObservation &observation,
+                                          std::size_t armor_number) {
+            const double offset = 2 * std::numbers::pi *
+                                  static_cast<double>(armor_number) / 4;
+            const cv::Matx33d local_rotation =
+                yaw_rotation(offset) * plate_tilt_rotation();
+            const cv::Vec3d attitude = euler_zyx(
+                observation.rotation_reference_armor * local_rotation.t());
+            VehicleState inferred = reference;
+            inferred.yaw_rad = unwrap_yaw(attitude[0], reference.yaw_rad);
+            inferred.pitch_rad = attitude[1];
+            inferred.roll_rad = attitude[2];
+            return observation.position_m -
+                   body_rotation(inferred) * local_armor_position(inferred, armor_number);
+        }
+
+        cv::Vec3d robust_weighted_center(
+            const std::vector<std::pair<cv::Vec3d, double>> &measurements,
+            const cv::Vec3d &reference) {
+            if (measurements.empty()) return reference;
+
+            std::vector<double> residuals;
+            residuals.reserve(measurements.size());
+            for (const auto &[center, weight] : measurements) {
+                static_cast<void>(weight);
+                residuals.push_back(cv::norm(center - reference));
+            }
+            auto median = residuals.begin() +
+                          static_cast<std::ptrdiff_t>(residuals.size() / 2);
+            std::nth_element(residuals.begin(), median, residuals.end());
+            const double huber_limit = std::max(0.05, 2.5 * *median);
+
+            cv::Vec3d weighted_sum{0, 0, 0};
+            double weight_sum = 0;
+            for (const auto &[center, base_weight] : measurements) {
+                const double residual = cv::norm(center - reference);
+                const double robust_weight =
+                    std::min(1.0, huber_limit / std::max(residual, 1e-9));
+                const double weight = base_weight * robust_weight;
+                weighted_sum += weight * center;
+                weight_sum += weight;
+            }
+            return weight_sum > 0 ? weighted_sum / weight_sum : reference;
         }
 
         // 选中板在模型中的板号 相邻板交界处保持上一帧板号避免来回切换
@@ -151,6 +199,9 @@ namespace auto_aim {
             std::size_t observation;
             std::size_t armor;
             double score;
+            double center_residual;
+            double yaw_error;
+            double normal_error;
         };
         const auto armors = generate_vehicle_armors(state);
         std::vector<Candidate> candidates;
@@ -164,10 +215,15 @@ namespace auto_aim {
                 const double normal_error = normal_angle(
                     observations[i].normal_reference, predicted_normal);
                 if (distance <= max_distance_m && yaw_error <= max_yaw_difference_rad &&
-                    normal_error <= max_yaw_difference_rad)
+                    normal_error <= max_yaw_difference_rad) {
+                    const double center_residual = cv::norm(
+                        center_from_observation(state, observations[i], armor.number) -
+                        state.center_m);
                     candidates.push_back({i, armor.number,
                         distance + std::max(state.radius_forward_m, state.radius_lateral_m) *
-                                       (yaw_error + normal_error)});
+                                       (yaw_error + normal_error) + center_residual,
+                        center_residual, yaw_error, normal_error});
+                }
             }
         }
         std::sort(candidates.begin(), candidates.end(), [](const auto &left, const auto &right) {
@@ -180,7 +236,9 @@ namespace auto_aim {
             if (observation_used[candidate.observation] || armor_used[candidate.armor]) continue;
             observation_used[candidate.observation] = true;
             armor_used[candidate.armor] = true;
-            result.push_back({candidate.observation, candidate.armor});
+            result.push_back({candidate.observation, candidate.armor, true,
+                              candidate.center_residual, candidate.yaw_error,
+                              candidate.normal_error});
         }
         return result;
     }
@@ -197,6 +255,12 @@ namespace auto_aim {
         const VehicleState predicted = predict_vehicle(previous, sampled_at);
         VehicleState result = predicted;
         if (associations.empty()) return result;
+        std::vector<VehicleAssociation> position_associations;
+        std::copy_if(associations.begin(), associations.end(),
+                     std::back_inserter(position_associations),
+                     [](const auto &association) {
+                         return association.center_update_accepted;
+                     });
 
         // 观测噪声由 PnP 重投影误差给出 误差越大该板对整车状态的修正权重越小
         const auto observation_weight = [&](std::size_t observation_index) {
@@ -235,38 +299,40 @@ namespace auto_aim {
         const cv::Matx33d updated_rotation = body_rotation(result);
         bool forward_seen = false;
         bool lateral_seen = false;
-        for (const auto &association : associations) {
+        for (const auto &association : position_associations) {
             if (association.armor_number % 2 == 0) forward_seen = true;
             else lateral_seen = true;
         }
-        if (associations.size() >= 2) {
+        if (position_associations.size() >= 2) {
             // 未知量为中心三个分量 可观测的半径和两组板的高度差 单板时这些量都不可观测
             const bool both_groups = forward_seen && lateral_seen;
             const int lateral_column = 3 + (forward_seen ? 1 : 0);
             const int height_column = lateral_column + (lateral_seen ? 1 : 0);
             const int columns = height_column + (both_groups ? 1 : 0);
-            const int rows = 3 * static_cast<int>(associations.size());
+            const int rows = 3 * static_cast<int>(position_associations.size());
             cv::Mat design(rows, columns, CV_64F, cv::Scalar(0));
             cv::Mat targets(rows, 1, CV_64F);
-            for (std::size_t i = 0; i < associations.size(); ++i) {
-                const auto &observation = observations[associations[i].observation_index];
+            for (std::size_t i = 0; i < position_associations.size(); ++i) {
+                const auto &association = position_associations[i];
+                const auto &observation = observations[association.observation_index];
                 const double offset = 2 * std::numbers::pi *
-                    static_cast<double>(associations[i].armor_number) / 4;
+                    static_cast<double>(association.armor_number) / 4;
                 const cv::Vec3d radial = updated_rotation *
                     cv::Vec3d(std::cos(offset), std::sin(offset), 0);
                 // 按观测噪声开方加权 等价于让重投影误差小的板主导解算
-                const double weight = std::sqrt(observation_weight(associations[i].observation_index));
+                const double weight =
+                    std::sqrt(observation_weight(association.observation_index));
                 for (int axis = 0; axis < 3; ++axis) {
                     const int row = 3 * static_cast<int>(i) + axis;
                     design.at<double>(row, axis) = weight;
-                    if (associations[i].armor_number % 2 == 0)
+                    if (association.armor_number % 2 == 0)
                         design.at<double>(row, 3) = weight * radial[axis];
                     else
                         design.at<double>(row, lateral_column) = weight * radial[axis];
                     targets.at<double>(row, 0) = weight * observation.position_m[axis];
                 }
                 // 左右两组板的 z 相差一个高度差 只有两组都出现时该列才有解
-                if (both_groups && associations[i].armor_number % 2 == 1)
+                if (both_groups && association.armor_number % 2 == 1)
                     design.at<double>(3 * static_cast<int>(i) + 2, height_column) = weight;
             }
             cv::Mat solution;
@@ -295,18 +361,27 @@ namespace auto_aim {
             }
         }
 
-        // 由关联板位置和更新后的姿态反推车辆中心
-        cv::Vec3d measured_center{0, 0, 0};
-        for (const auto &association : associations)
-            measured_center += observations[association.observation_index].position_m -
-                updated_rotation * local_armor_position(result, association.armor_number);
-        measured_center *= 1.0 / static_cast<double>(associations.size());
-        const cv::Vec3d center_innovation = measured_center - predicted.center_m;
-        result.center_m = predicted.center_m + gain * center_innovation;
+        cv::Vec3d center_innovation{0, 0, 0};
+        if (!position_associations.empty()) {
+            std::vector<std::pair<cv::Vec3d, double>> center_measurements;
+            center_measurements.reserve(position_associations.size());
+            for (const auto &association : position_associations) {
+                const auto &observation = observations[association.observation_index];
+                const cv::Vec3d center = observation.position_m -
+                    updated_rotation * local_armor_position(result, association.armor_number);
+                center_measurements.emplace_back(center,
+                    observation_weight(association.observation_index));
+            }
+            const cv::Vec3d measured_center =
+                robust_weighted_center(center_measurements, predicted.center_m);
+            center_innovation = measured_center - predicted.center_m;
+            result.center_m = predicted.center_m + gain * center_innovation;
+        }
 
-        // 速度和角速度取位置与角度残差的时间导数 相当于 alpha-beta 滤波
+        // 中心位置被拒绝时仍保留可信的姿态相位更新
         const double weight = std::clamp(velocity_smoothing, 0.0, 1.0);
-        result.velocity_mps = previous.velocity_mps + weight * center_innovation / elapsed;
+        if (!position_associations.empty())
+            result.velocity_mps = previous.velocity_mps + weight * center_innovation / elapsed;
         result.yaw_rate_radps = std::clamp(
             previous.yaw_rate_radps + weight * yaw_innovation / elapsed,
             -max_angular_rate_radps, max_angular_rate_radps);
@@ -324,10 +399,12 @@ namespace auto_aim {
         VehicleLayout layout, TrackerClock::time_point sampled_at,
         double max_match_distance_m, std::chrono::milliseconds lost_timeout,
         double position_gain, double velocity_smoothing, double radius_smoothing,
-        double max_velocity_mps, double max_angular_rate_radps) {
+        double max_velocity_mps, double max_angular_rate_radps,
+        double center_innovation_margin_m) {
         if (layout.armor_count != 4 || layout.initial_radius_m <= 0)
             throw std::invalid_argument("Vehicle layout must contain four armors and a positive radius");
-        if (lost_timeout.count() <= 0 || max_match_distance_m <= 0)
+        if (lost_timeout.count() <= 0 || max_match_distance_m <= 0 ||
+            !std::isfinite(center_innovation_margin_m) || center_innovation_margin_m < 0)
             throw std::invalid_argument("Vehicle track thresholds must be positive");
 
         const std::string label = selected ? selected->last_armor.detection.label :
@@ -416,9 +493,55 @@ namespace auto_aim {
             }
         }
 
+        const double observation_gap = std::max(
+            0.0, std::chrono::duration<double>(
+                     sampled_at - previous->last_observed_at).count());
+        const double center_innovation_gate =
+            max_velocity_mps * observation_gap + center_innovation_margin_m;
+        const auto predicted_armors_before_update = generate_vehicle_armors(predicted);
+        for (auto &association : associations) {
+            const auto &observation = observations[association.observation_index];
+            const auto &predicted_armor =
+                predicted_armors_before_update[association.armor_number];
+            association.center_residual_m = cv::norm(
+                center_from_observation(predicted, observation, association.armor_number) -
+                predicted.center_m);
+            association.yaw_error_rad = std::abs(
+                wrap_angle(observation.yaw_rad - predicted_armor.yaw_rad));
+            association.normal_error_rad = normal_angle(
+                observation.normal_reference,
+                predicted_armor.rotation_reference_armor * cv::Vec3d(1, 0, 0));
+            association.center_update_accepted =
+                std::isfinite(association.center_residual_m) &&
+                association.center_residual_m <= center_innovation_gate;
+        }
+
         VehicleTrack result = *previous;
         result.selected_track_id = selected ? selected->track_id
                                             : result.selected_track_id;
+        result.association_count = associations.size();
+        result.center_innovation_gate_m = center_innovation_gate;
+        result.center_update_accepted = false;
+        if (!associations.empty()) {
+            result.associated_armor_number = associations.front().armor_number;
+            result.association_center_residual_m = 0;
+            result.association_yaw_error_rad = 0;
+            result.association_normal_error_rad = 0;
+            for (const auto &association : associations) {
+                result.association_center_residual_m = std::max(
+                    result.association_center_residual_m, association.center_residual_m);
+                result.association_yaw_error_rad = std::max(
+                    result.association_yaw_error_rad, association.yaw_error_rad);
+                result.association_normal_error_rad = std::max(
+                    result.association_normal_error_rad, association.normal_error_rad);
+                result.center_update_accepted |= association.center_update_accepted;
+            }
+        } else {
+            result.associated_armor_number = 4;
+            result.association_center_residual_m = 0;
+            result.association_yaw_error_rad = 0;
+            result.association_normal_error_rad = 0;
+        }
         if (associations.empty()) {
             // 短暂漏检只做预测 超过丢失时间才丢弃整车状态
             result.state = predicted;

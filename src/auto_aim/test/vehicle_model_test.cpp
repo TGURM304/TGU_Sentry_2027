@@ -407,6 +407,48 @@ namespace auto_aim {
         EXPECT_EQ(generate_vehicle_armors(next).size(), 4U);
     }
 
+    TEST(VehicleModelTest, RejectsSinglePlateCenterSpikeButKeepsYawUpdate) {
+        const auto start = std::chrono::steady_clock::time_point{} + 1s;
+        const auto sampled_at = start + 33ms;
+        VehicleTrack previous;
+        previous.state.center_m = {3.0, 0.5, 0};
+        previous.state.radius_forward_m = 0.2;
+        previous.state.radius_lateral_m = 0.25;
+        previous.state.yaw_rad = 0.1;
+        previous.state.yaw_rate_radps = 6.0;
+        previous.state.sampled_at = start;
+        previous.selected_track_id = 1;
+        previous.label = "three";
+        previous.color = "red";
+        previous.last_observed_at = start;
+        previous.observed = true;
+
+        const auto predicted = predict_vehicle(previous.state, sampled_at);
+        VehicleState actual = predicted;
+        actual.yaw_rad += 0.04;
+        auto pose = armor_from(generate_vehicle_armors(actual)[0], {});
+        pose.position_camera_m += cv::Vec3d(0.38, 0, 0);
+
+        TrackedTarget selected;
+        selected.track_id = 2;
+        selected.observed = false;
+        selected.last_armor.detection.label = "three";
+        selected.last_armor.detection.color = "red";
+
+        const auto next = track_vehicle(
+            previous, selected, {pose}, {}, {4, 0.2}, sampled_at, 0.4, 150ms,
+            0.7, 0.05, 0.3, 8.0, 12.0, 0.08);
+
+        ASSERT_TRUE(next);
+        ASSERT_EQ(next->association_count, 1U);
+        EXPECT_FALSE(next->center_update_accepted);
+        EXPECT_GT(next->association_center_residual_m, next->center_innovation_gate_m);
+        EXPECT_NEAR(cv::norm(next->state.center_m - predicted.center_m), 0, 1e-9);
+        EXPECT_NEAR(cv::norm(next->state.velocity_mps - previous.state.velocity_mps), 0, 1e-9);
+        EXPECT_GT(std::abs(next->state.yaw_rad - predicted.yaw_rad), 1e-4);
+        EXPECT_TRUE(next->observed);
+    }
+
     TEST(VehicleModelTest, TracksSpinningVehicleAcrossPlateSwitchAndYawWrap) {
         VehicleState truth;
         truth.center_m = {3.0, 0.5, 0};

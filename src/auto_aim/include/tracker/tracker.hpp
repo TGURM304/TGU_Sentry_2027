@@ -19,6 +19,7 @@ namespace auto_aim {
         double position_gain = 0.7;
         double velocity_smoothing = 0.05;
         double radius_smoothing = 0.3;
+        double center_innovation_margin_m = 0.08;
         double switch_margin_m = 0.4;
         std::chrono::milliseconds switch_hold{80};
         double max_angular_rate_radps = 12.0;

@@ -56,6 +56,8 @@ namespace auto_aim {
             !std::isfinite(config_.position_gain) || config_.position_gain <= 0 ||
             config_.position_gain > 1 || !std::isfinite(config_.velocity_smoothing) ||
             config_.velocity_smoothing < 0 || config_.velocity_smoothing > 1 ||
+            !std::isfinite(config_.center_innovation_margin_m) ||
+            config_.center_innovation_margin_m < 0 ||
             !std::isfinite(config_.max_velocity_mps) || config_.max_velocity_mps <= 0 ||
             !std::isfinite(config_.switch_margin_m) || config_.switch_margin_m < 0 ||
             !std::isfinite(config_.switch_margin_rad) || config_.switch_margin_rad < 0 ||
