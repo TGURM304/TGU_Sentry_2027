@@ -1,11 +1,40 @@
 BasedOnStyle: LLVM
+Language: Cpp
+
+# 基础缩进
 IndentWidth: 4
-ColumnLimit: 100
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 120
+ContinuationIndentWidth: 4
+
+# 指针和引用
+DerivePointerAlignment: false
 PointerAlignment: Right
 ReferenceAlignment: Right
-SortIncludes: false
+
+# 函数参数与换行
+AlignAfterOpenBracket: AlwaysBreak
+BinPackArguments: false
+BinPackParameters: false
+AllowAllArgumentsOnNextLine: false
+AllowAllParametersOfDeclarationOnNextLine: false
+
+# 构造函数初始化列表
+BreakConstructorInitializers: BeforeColon
+ConstructorInitializerIndentWidth: 4
+PackConstructorInitializers: Never
+
+# 单行语句
 AllowShortIfStatementsOnASingleLine: WithoutElse
 AllowShortLoopsOnASingleLine: true
 AllowShortFunctionsOnASingleLine: Empty
+
+# 命名空间与大括号
 NamespaceIndentation: All
 BreakBeforeBraces: Attach
+
+# 其他
+SortIncludes: false
+MaxEmptyLinesToKeep: 1
+ReflowComments: false

@@ -21,10 +21,10 @@ lio:
     # 仅供独立 LIO 测试，安装外参为估计值，固定轴 RPY 分别为 +45、0、180 度
     base_frame_id: base_link
     base_from_imu:
-#      translation: [-0.1046, 0.1307, 0.2409]  # IMU 原点在大 Yaw 系中的 xyz，单位米
-#      rotation_xyzw: [0.0, 0.382683432365, 0.923879532511, 0.0]  # 将 IMU 系向量旋转到大 Yaw 系
-       translation: [0., 0., 0.]  # IMU 原点在大 Yaw 系中的 xyz，单位米
-       rotation_xyzw: [0., 0., 0., 1.0]  # 将 IMU 系向量旋转到大 Yaw 系
+      #      translation: [-0.1046, 0.1307, 0.2409]  # IMU 原点在大 Yaw 系中的 xyz，单位米
+      #      rotation_xyzw: [0.0, 0.382683432365, 0.923879532511, 0.0]  # 将 IMU 系向量旋转到大 Yaw 系
+      translation: [ 0., 0., 0. ]  # IMU 原点在大 Yaw 系中的 xyz，单位米
+      rotation_xyzw: [ 0., 0., 0., 1.0 ]  # 将 IMU 系向量旋转到大 Yaw 系
     algorithm:
       tracking:
         # 有效回波速率相对正常基准的比例，低于门槛的观测不入图

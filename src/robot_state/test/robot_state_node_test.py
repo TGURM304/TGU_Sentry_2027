@@ -85,6 +85,7 @@ class NodeFixture(unittest.TestCase):
         self.imu_pub.publish(message)
         return message
 
+
 class LocalizationTest(NodeFixture):
     node_parameters = ['-p', 'localization_only:=true']
 
