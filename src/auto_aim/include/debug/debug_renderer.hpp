@@ -1,6 +1,7 @@
 #pragma once
 #include "detector/detector.hpp"
 #include "solver/pose_solver.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -8,6 +9,15 @@
 #include <opencv2/core.hpp>
 
 namespace auto_aim {
+    struct DebugModelArmor {
+        cv::Vec3d center_camera_m;
+        cv::Vec3d side_camera;
+        cv::Vec3d up_camera;
+        std::size_t number = 0;
+        ArmorType type = ArmorType::small;
+        bool selected = false;
+    };
+
     struct DebugSnapshot {
         bool camera_connected = false, stale = true;
         std::optional<bool> imu_available, extrinsics_available;
@@ -23,6 +33,10 @@ namespace auto_aim {
         std::optional<std::uint64_t> selected_track_id;
         std::optional<bool> selected_observed;
         std::optional<cv::Vec2d> observed_yaw_pitch_rad;
+        std::vector<DebugModelArmor> model_armors;
+        std::optional<DebugModelArmor> predicted_armor;
+        std::optional<double> prediction_horizon_s;
+        std::optional<double> model_radius_m, model_yaw_rate_radps;
     };
 
     // 输入为图像时刻的相机机体系位置 X 前 Y 左 Z 上

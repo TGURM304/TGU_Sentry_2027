@@ -5,6 +5,7 @@
 #include <opencv2/core.hpp>
 
 #include "tracker/tracker.hpp"
+#include "tracker/vehicle_model.hpp"
 
 namespace auto_aim {
     struct AimSolverConfig {
@@ -28,22 +29,31 @@ namespace auto_aim {
         std::optional<cv::Vec2d> ballistic_yaw_pitch_reference_rad;
         std::optional<double> flight_time_s;
         std::optional<double> ballistic_pitch_offset_rad;
+        // 预测时刻选中的整车板号 与当前观测板可能不同
+        std::optional<std::size_t> predicted_armor_number;
     };
 
     // 输入位置在图像时刻的相机机体坐标系，X 前 Y 左 Z 上
     // 速度在图像时刻的相机机体轴表达，假定预测窗口内目标相对相机原点匀速
-    // 观测角和提前角在枪口轴系表达，弹道角在 IMU 姿态参考系表达
+    // 观测角和提前角在枪口轴系表达，弹道角在 pitch 机械坐标系表达
     class AimSolver {
     public:
         explicit AimSolver(AimSolverConfig config);
 
+        // 将 IMU 姿态仅用于构造可选的运动补偿变换
         TrackerFrameTransform tracker_transform(const cv::Matx33d &rotation_reference_imu) const;
 
         std::optional<AimSolution> solve(
             const cv::Vec3d &position_camera_m,
-            const std::optional<cv::Matx33d> &rotation_reference_imu,
             const cv::Vec3d &velocity_camera_mps = {0, 0, 0},
             double image_age_s = 0) const;
+
+        // 当前观测角来自所选装甲板位置 缺观测时使用整车模型当前板位
+        // 提前角与弹道角来自整车状态预测到命中时刻后朝向枪口的板位
+        std::optional<AimSolution> solve_vehicle(
+            const std::optional<cv::Vec3d> &observed_position_camera_m,
+            const VehicleState &vehicle, std::size_t armor_number,
+            const TrackerFrameTransform &transform, double image_age_s) const;
 
     private:
         AimSolverConfig config_;

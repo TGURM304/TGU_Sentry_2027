@@ -97,6 +97,9 @@ auto_aim:
   tracker_switch_hold_ms: 80
   tracker_max_angular_rate_radps: 12.0
 
+  # 四板模型中心到板面的半径，全场固定
+  vehicle_radius_m: 0.2
+
   small_armor_width_m: 0.135
   big_armor_width_m: 0.230
   lightbar_length_m: 0.056
@@ -117,7 +120,6 @@ auto_aim:
   debug_show_performance: true
   debug_show_frame_info: true
   debug_show_diagnostics: true
-  publish_armor_observations: false
 
 # 模型描述相对 sentry_bringup 安装目录，XML 相对模型描述文件
 detector:

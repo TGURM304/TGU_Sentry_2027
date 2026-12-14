@@ -96,7 +96,6 @@ namespace auto_aim {
 
     std::optional<AimSolution> AimSolver::solve(
         const cv::Vec3d &position_camera_m,
-        const std::optional<cv::Matx33d> &rotation_reference_imu,
         const cv::Vec3d &velocity_camera_mps, double image_age_s) const {
         if (!finite(position_camera_m) || !finite(velocity_camera_mps) ||
             !std::isfinite(image_age_s) || image_age_s < 0) return std::nullopt;
@@ -115,14 +114,12 @@ namespace auto_aim {
             std::atan2(from_muzzle[2], horizontal_pitch)
         };
 
-        if (!rotation_reference_imu || config_.projectile_speed_mps == 0) return solution;
+        if (config_.projectile_speed_mps == 0) return solution;
 
-        // 速度与目标位置一起转到图像时刻的重力参考系
-        const cv::Matx33d rotation_reference_pitch =
-                *rotation_reference_imu * config_.rotation_pitch_imu.t();
-        const cv::Vec3d position_reference = rotation_reference_pitch * from_muzzle_pitch;
+        // 弹道在 pitch 机械坐标系中计算，重力沿该坐标系负 Z 方向
+        const cv::Vec3d position_reference = from_muzzle_pitch;
         const cv::Vec3d velocity_reference =
-                rotation_reference_pitch * config_.rotation_pitch_camera * velocity_camera_mps;
+                config_.rotation_pitch_camera * velocity_camera_mps;
         if (!finite(position_reference) || !finite(velocity_reference)) return solution;
 
         // 每次用预测落点重新解算弹道，再用新的飞行时间更新落点
@@ -197,5 +194,71 @@ namespace auto_aim {
             flight_time_s = next_flight_time_s;
         }
         return solution;
+    }
+    std::optional<AimSolution> AimSolver::solve_vehicle(
+        const std::optional<cv::Vec3d> &observed_position_camera_m,
+        const VehicleState &vehicle, std::size_t armor_number,
+        const TrackerFrameTransform &transform, double image_age_s) const {
+        if (!std::isfinite(image_age_s) || image_age_s < 0 || armor_number >= 4)
+            return std::nullopt;
+        const cv::Matx33d rotation_reference_camera =
+            transform.rotation_reference_imu * transform.rotation_imu_camera;
+        const cv::Vec3d camera_origin =
+            transform.rotation_reference_imu * transform.position_imu_camera_m;
+        const auto armor_camera = [&](const VehicleArmor &armor) {
+            return rotation_reference_camera.t() * (armor.position_m - camera_origin);
+        };
+        const auto state_at = [&](double horizon_s) {
+            return predict_vehicle(vehicle, vehicle.sampled_at +
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double>(horizon_s)));
+        };
+        // 命中时刻选择法向朝向枪口的板 相邻板交界处保持上一板号避免抖动
+        const auto choose_armor = [](const std::vector<VehicleArmor> &armors,
+                                     const cv::Vec3d &center, std::size_t preferred) {
+            const double bearing = std::atan2(center[1], center[0]);
+            std::size_t best = preferred < armors.size() ? preferred : 0;
+            double best_delta = std::abs(std::remainder(armors[best].yaw_rad - bearing,
+                                                        2 * std::numbers::pi));
+            for (const auto &armor : armors) {
+                const double delta = std::abs(std::remainder(armor.yaw_rad - bearing,
+                                                             2 * std::numbers::pi));
+                if (delta + 0.15 < best_delta) {
+                    best = armor.number;
+                    best_delta = delta;
+                }
+            }
+            return best;
+        };
+
+        const auto current_armors = generate_vehicle_armors(state_at(0));
+        const cv::Vec3d observed = observed_position_camera_m.value_or(
+            armor_camera(current_armors[armor_number]));
+        auto result = solve(observed);
+        if (!result || !result->flight_time_s) return result;
+        double flight_time_s = *result->flight_time_s;
+        std::size_t chosen = armor_number;
+        constexpr int max_iterations = 8;
+        for (int iteration = 0; iteration < max_iterations; ++iteration) {
+            const double horizon_s = image_age_s + flight_time_s;
+            const auto predicted_state = state_at(horizon_s);
+            const auto predicted_armors = generate_vehicle_armors(predicted_state);
+            chosen = choose_armor(predicted_armors, predicted_state.center_m, chosen);
+            const auto predicted = solve(armor_camera(predicted_armors[chosen]));
+            if (!predicted || !predicted->flight_time_s) break;
+            if (std::abs(*predicted->flight_time_s - flight_time_s) < 0.0001) {
+                result->predicted_position_pitch_m = predicted->position_pitch_m;
+                result->lead_yaw_pitch_muzzle_rad = predicted->observation_yaw_pitch_rad;
+                result->prediction_horizon_s = horizon_s;
+                result->ballistic_yaw_pitch_reference_rad =
+                    predicted->ballistic_yaw_pitch_reference_rad;
+                result->flight_time_s = predicted->flight_time_s;
+                result->ballistic_pitch_offset_rad = predicted->ballistic_pitch_offset_rad;
+                break;
+            }
+            flight_time_s = *predicted->flight_time_s;
+        }
+        result->predicted_armor_number = chosen;
+        return result;
     }
 } // namespace auto_aim

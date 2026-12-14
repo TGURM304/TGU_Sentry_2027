@@ -16,7 +16,7 @@ namespace auto_aim {
         const auto transform = solver.tracker_transform(cv::Matx33d::eye());
         EXPECT_NEAR(transform.position_imu_camera_m[0], 0.12, 1e-9);
         EXPECT_NEAR(transform.position_imu_camera_m[1], 0.01, 1e-9);
-        const auto solution = solver.solve({1.0, 0.08, 0.08}, std::nullopt);
+        const auto solution = solver.solve({1.0, 0.08, 0.08});
         ASSERT_TRUE(solution);
         EXPECT_NEAR(solution->position_pitch_m[0], 1.12, 1e-9);
         EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], std::atan2(0.10, 0.95), 1e-9);
@@ -30,7 +30,7 @@ namespace auto_aim {
         config.projectile_speed_mps = 20.0;
         config.air_resistance_coefficient_per_m = 0.0;
         const AimSolver solver(config);
-        const auto solution = solver.solve({10, 0, 0}, cv::Matx33d::eye());
+        const auto solution = solver.solve({10, 0, 0});
         ASSERT_TRUE(solution);
         ASSERT_TRUE(solution->ballistic_yaw_pitch_reference_rad);
         ASSERT_TRUE(solution->flight_time_s);
@@ -40,10 +40,10 @@ namespace auto_aim {
         EXPECT_NEAR(20 * std::cos(pitch) * flight_time, 10, 0.005);
         EXPECT_NEAR(20 * std::sin(pitch) * flight_time -
                     0.5 * 9.81 * flight_time * flight_time, 0, 0.02);
-        const auto unreachable = solver.solve({100, 0, 0}, cv::Matx33d::eye());
+        const auto unreachable = solver.solve({100, 0, 0});
         ASSERT_TRUE(unreachable);
         EXPECT_FALSE(unreachable->ballistic_yaw_pitch_reference_rad);
-        EXPECT_FALSE(solver.solve({-1, 0, 0}, cv::Matx33d::eye()));
+        EXPECT_FALSE(solver.solve({-1, 0, 0}));
     }
 
     TEST(AimSolverTest, AirResistanceRaisesPitchAndFlightTime) {
@@ -53,8 +53,8 @@ namespace auto_aim {
         const AimSolver without_drag(config);
         config.air_resistance_coefficient_per_m = 0.003;
         const AimSolver with_drag(config);
-        const auto clear = without_drag.solve({10, 0, 0}, cv::Matx33d::eye());
-        const auto resisted = with_drag.solve({10, 0, 0}, cv::Matx33d::eye());
+        const auto clear = without_drag.solve({10, 0, 0});
+        const auto resisted = with_drag.solve({10, 0, 0});
         ASSERT_TRUE(clear);
         ASSERT_TRUE(resisted);
         ASSERT_TRUE(clear->ballistic_yaw_pitch_reference_rad);
@@ -71,31 +71,37 @@ namespace auto_aim {
         config.projectile_speed_mps = 20.0;
         config.air_resistance_coefficient_per_m = 0.003;
         const AimSolver solver(config);
-        const auto solution = solver.solve({35, 0, 0}, cv::Matx33d::eye());
+        const auto solution = solver.solve({35, 0, 0});
         ASSERT_TRUE(solution);
         ASSERT_TRUE(solution->ballistic_yaw_pitch_reference_rad);
         EXPECT_NEAR((*solution->ballistic_yaw_pitch_reference_rad)[1],
                     34.032 * std::numbers::pi / 180.0, 0.001);
         ASSERT_TRUE(solution->flight_time_s);
         EXPECT_GT(*solution->flight_time_s, 2.0);
-        const auto unreachable = solver.solve({38, 0, 0}, cv::Matx33d::eye());
+        const auto unreachable = solver.solve({38, 0, 0});
         ASSERT_TRUE(unreachable);
         EXPECT_FALSE(unreachable->ballistic_yaw_pitch_reference_rad);
     }
 
-    TEST(AimSolverTest, UsesImuAttitudeForGravityDirection) {
+    TEST(AimSolverTest, BallisticsAreIndependentOfImuAttitude) {
         AimSolverConfig config;
         config.projectile_speed_mps = 20;
-        const AimSolver solver(config);
-        // 参考系相对 Pitch 抬头，目标在枪口轴上时仍有重力方向差异
         const double pitch = 0.2;
         const cv::Matx33d rotation(std::cos(pitch), 0, -std::sin(pitch),
                                    0, 1, 0,
                                    std::sin(pitch), 0, std::cos(pitch));
-        const auto solution = solver.solve({10, 0, 0}, rotation);
+        AimSolverConfig rotated_config = config;
+        rotated_config.rotation_pitch_imu = rotation;
+        const AimSolver solver(config);
+        const AimSolver rotated_solver(rotated_config);
+        const auto solution = solver.solve({10, 0, 0});
+        const auto rotated = rotated_solver.solve({10, 0, 0});
         ASSERT_TRUE(solution);
+        ASSERT_TRUE(rotated);
         ASSERT_TRUE(solution->ballistic_yaw_pitch_reference_rad);
-        EXPECT_GT((*solution->ballistic_yaw_pitch_reference_rad)[1], pitch);
+        ASSERT_TRUE(rotated->ballistic_yaw_pitch_reference_rad);
+        EXPECT_NEAR((*solution->ballistic_yaw_pitch_reference_rad)[1],
+                    (*rotated->ballistic_yaw_pitch_reference_rad)[1], 1e-12);
     }
 
     TEST(AimSolverTest, AppliesCameraAndMuzzleRotations) {
@@ -110,7 +116,7 @@ namespace auto_aim {
         const auto transform = solver.tracker_transform(cv::Matx33d::eye());
         EXPECT_NEAR(transform.rotation_imu_camera(0, 0), 1, 1e-9);
         EXPECT_NEAR(transform.rotation_imu_camera(1, 1), 1, 1e-9);
-        const auto solution = solver.solve({2, 0.2, 0}, std::nullopt);
+        const auto solution = solver.solve({2, 0.2, 0});
         ASSERT_TRUE(solution);
         EXPECT_NEAR(solution->position_pitch_m[0], -0.2, 1e-9);
         EXPECT_NEAR(solution->position_pitch_m[1], 2, 1e-9);
@@ -122,8 +128,7 @@ namespace auto_aim {
         config.projectile_speed_mps = 20.0;
         config.air_resistance_coefficient_per_m = 0.0;
         const AimSolver solver(config);
-        const auto solution = solver.solve({10, 0, 0}, cv::Matx33d::eye(),
-                                           {0, 2, 0}, 0.1);
+        const auto solution = solver.solve({10, 0, 0}, {0, 2, 0}, 0.1);
         ASSERT_TRUE(solution);
         ASSERT_TRUE(solution->lead_yaw_pitch_muzzle_rad);
         ASSERT_TRUE(solution->predicted_position_pitch_m);
@@ -145,16 +150,67 @@ namespace auto_aim {
                     (*solution->lead_yaw_pitch_muzzle_rad)[1], 1e-6);
     }
 
-    TEST(AimSolverTest, KeepsObservationWhenPredictionIsUnavailable) {
+    TEST(AimSolverTest, SolvesBallisticsAndLeadWithoutImu) {
         AimSolverConfig config;
         config.projectile_speed_mps = 20.0;
         const AimSolver solver(config);
-        const auto solution = solver.solve({10, 0, 0}, std::nullopt, {0, 2, 0}, 0.1);
+        const auto solution = solver.solve({10, 0, 0}, {0, 2, 0}, 0.1);
         ASSERT_TRUE(solution);
-        EXPECT_FALSE(solution->lead_yaw_pitch_muzzle_rad);
-        EXPECT_FALSE(solution->ballistic_yaw_pitch_reference_rad);
+        EXPECT_TRUE(solution->lead_yaw_pitch_muzzle_rad);
+        EXPECT_TRUE(solution->ballistic_yaw_pitch_reference_rad);
         EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], 0, 1e-9);
-        EXPECT_FALSE(solver.solve({10, 0, 0}, cv::Matx33d::eye(), {0, 2, 0}, -0.1));
+        EXPECT_FALSE(solver.solve({10, 0, 0}, {0, 2, 0}, -0.1));
+    }
+
+    TEST(AimSolverTest, UsesCircularVehicleMotionForLead) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20.0;
+        config.air_resistance_coefficient_per_m = 0.0;
+        const AimSolver solver(config);
+        VehicleState vehicle;
+        vehicle.center_m = {10, 0, 0};
+        vehicle.radius_m = 0.2;
+        vehicle.yaw_rad = std::numbers::pi;
+        vehicle.yaw_rate_radps = std::numbers::pi;
+        vehicle.sampled_at = std::chrono::steady_clock::time_point{} +
+                             std::chrono::seconds{1};
+        const auto solution = solver.solve_vehicle(
+            std::optional<cv::Vec3d>{cv::Vec3d{9.8, 0.1, 0}}, vehicle, 0, {}, 0.1);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->predicted_position_pitch_m);
+        ASSERT_TRUE(solution->prediction_horizon_s);
+        ASSERT_TRUE(solution->ballistic_yaw_pitch_reference_rad);
+        // 命中时刻 yaw 旋转 90 度后 1 号板正对枪口
+        ASSERT_TRUE(solution->predicted_armor_number);
+        EXPECT_EQ(*solution->predicted_armor_number, 1U);
+        const double horizon = *solution->prediction_horizon_s;
+        EXPECT_NEAR((*solution->predicted_position_pitch_m)[0],
+                    10 + 0.2 * std::sin(std::numbers::pi * horizon), 1e-6);
+        EXPECT_NEAR((*solution->predicted_position_pitch_m)[1],
+                    -0.2 * std::cos(std::numbers::pi * horizon), 1e-6);
+        EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], std::atan2(0.1, 9.8), 1e-9);
+        EXPECT_GT((*solution->lead_yaw_pitch_muzzle_rad)[0], 0);
+    }
+
+    TEST(AimSolverTest, PredictsWithoutObservationAndKeepsObservedPlateAngles) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20.0;
+        const AimSolver solver(config);
+        VehicleState vehicle;
+        vehicle.center_m = {10, 0, 0};
+        vehicle.radius_m = 0.2;
+        vehicle.yaw_rad = std::numbers::pi;
+        vehicle.sampled_at = std::chrono::steady_clock::time_point{} +
+                             std::chrono::seconds{1};
+        const auto solution = solver.solve_vehicle(std::nullopt, vehicle, 0, {}, 0.05);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->predicted_position_pitch_m);
+        ASSERT_TRUE(solution->predicted_armor_number);
+        // 车辆 yaw 为 pi 时 2 号板朝向枪口
+        EXPECT_EQ(*solution->predicted_armor_number, 2U);
+        // 无观测时观测角来自模型当前板位
+        EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], 0, 1e-9);
+        EXPECT_FALSE(solver.solve_vehicle(std::nullopt, vehicle, 4, {}, 0.05));
     }
 
     TEST(AimSolverTest, RejectsInvalidAirResistance) {

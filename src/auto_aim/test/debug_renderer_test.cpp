@@ -85,6 +85,29 @@ namespace auto_aim {
         EXPECT_EQ(output.at<cv::Vec3b>(112, 160), cv::Vec3b(255, 0, 0));
     }
 
+    TEST(DebugRenderer, SeparatesModelAndFutureOutlineFromObservation) {
+        DebugRendererConfig config{640, 160};
+        config.camera_matrix = {600, 0, 320, 0, 600, 240, 0, 0, 1};
+        DebugRenderer renderer(config);
+        cv::Mat image(480, 640, CV_8UC3, cv::Scalar::all(0));
+        DebugSnapshot snapshot;
+        snapshot.camera_connected = true;
+        snapshot.stale = false;
+        snapshot.model_armors.push_back({{2, 0, 0}, {0, -1, 0}, {0, 0, 1},
+                                         0, ArmorType::small, true});
+        snapshot.predicted_armor = DebugModelArmor{
+            {2, -0.3, 0}, {0, -1, 0}, {0, 0, 1}, 0, ArmorType::small, true};
+        snapshot.prediction_horizon_s = 0.5;
+        cv::Mat output;
+        renderer.render(image, {}, {}, snapshot, output);
+        EXPECT_GT(cv::countNonZero(output(cv::Rect(295, 215, 50, 50)).reshape(1)), 0);
+        EXPECT_GT(cv::countNonZero(output(cv::Rect(385, 215, 50, 50)).reshape(1)), 0);
+        EXPECT_EQ(cv::countNonZero(image.reshape(1)), 0);
+        snapshot.stale = true;
+        renderer.render(image, {}, {}, snapshot, output);
+        EXPECT_EQ(output.at<cv::Vec3b>(240, 299), cv::Vec3b(19, 22, 27));
+    }
+
     TEST(DebugRenderer, CuboidUsesConfiguredBodyDimensions) {
         DebugRendererConfig config{640, 160};
         config.camera_matrix = {600, 0, 320, 0, 600, 240, 0, 0, 1};

@@ -66,6 +66,8 @@ namespace auto_aim {
     private:
         struct Track {
             TrackedTarget target;
+            cv::Matx33d rotation_reference_armor = cv::Matx33d::eye();
+            bool has_rotation_reference_armor = false;
             TrackerClock::time_point first_observed_at{};
             TrackerClock::time_point last_updated_at{};
             cv::Vec3d position_reference_m{0, 0, 0};

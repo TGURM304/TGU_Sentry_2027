@@ -77,7 +77,9 @@ target_link_libraries(auto_aim_pose_solver PUBLIC ${OpenCV_LIBS})
 install(TARGETS auto_aim_pose_solver EXPORT export_auto_aim_pose_solver
         ARCHIVE DESTINATION lib LIBRARY DESTINATION lib)
 ament_export_targets(export_auto_aim_pose_solver HAS_LIBRARY_TARGET)
-add_library(auto_aim_tracker SHARED src/tracker/tracker.cpp)
+add_library(auto_aim_tracker SHARED
+        src/tracker/tracker.cpp
+        src/tracker/vehicle_model.cpp)
 target_compile_features(auto_aim_tracker PUBLIC cxx_std_20)
 target_compile_options(auto_aim_tracker PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(auto_aim_tracker PUBLIC
@@ -95,7 +97,7 @@ target_include_directories(auto_aim_aim_solver PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
         ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(auto_aim_aim_solver PUBLIC ${OpenCV_LIBS})
+target_link_libraries(auto_aim_aim_solver PUBLIC ${OpenCV_LIBS} auto_aim_tracker)
 install(TARGETS auto_aim_aim_solver EXPORT export_auto_aim_aim_solver
         ARCHIVE DESTINATION lib LIBRARY DESTINATION lib)
 ament_export_targets(export_auto_aim_aim_solver HAS_LIBRARY_TARGET)
@@ -121,6 +123,8 @@ if (BUILD_TESTING)
     target_link_libraries(pose_solver_test auto_aim_pose_solver)
     ament_add_gtest(tracker_test test/tracker_test.cpp)
     target_link_libraries(tracker_test auto_aim_tracker)
+    ament_add_gtest(vehicle_model_test test/vehicle_model_test.cpp)
+    target_link_libraries(vehicle_model_test auto_aim_tracker)
     ament_add_gtest(aim_solver_test test/aim_solver_test.cpp)
     target_link_libraries(aim_solver_test auto_aim_aim_solver)
     ament_add_gtest(debug_renderer_test test/debug_renderer_test.cpp)

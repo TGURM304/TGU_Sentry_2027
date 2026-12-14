@@ -1,0 +1,96 @@
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <opencv2/core.hpp>
+
+#include "tracker/tracker.hpp"
+
+namespace auto_aim {
+    // 参考系 X 前 Y 左 Z 上
+    // 参考系姿态由图像时刻的 IMU 四元数确定 云台转动通过 IMU 姿态与相机外参组合抵消
+    // IMU 安装在 pitch 轴上 其自身姿态变化不会改变参考系朝向
+    // 参考系原点取图像时刻本车 IMU 位置 随本车平移 因此速度是本车观测到的相对速度
+    // 车辆默认四板共面 每块板固定倾斜 15 度 由整车中心 速度 yaw 和 yaw 角速度生成
+    struct VehicleState {
+        cv::Vec3d center_m{0, 0, 0};
+        cv::Vec3d velocity_mps{0, 0, 0};
+        double yaw_rad = 0;
+        double pitch_rad = 0;
+        double roll_rad = 0;
+        double yaw_rate_radps = 0;
+        double radius_m = 0;
+        std::size_t armor_count = 4;
+        TrackerClock::time_point sampled_at{};
+    };
+
+    struct VehicleArmor {
+        std::size_t number;
+        cv::Vec3d position_m;
+        double yaw_rad;
+        cv::Matx33d rotation_reference_armor;
+    };
+
+    struct VehicleObservation {
+        cv::Vec3d position_m;
+        double yaw_rad;
+        cv::Vec3d normal_reference;
+        cv::Matx33d rotation_reference_armor;
+    };
+
+    struct VehicleAssociation {
+        std::size_t observation_index;
+        std::size_t armor_number;
+    };
+
+    struct VehicleLayout {
+        std::size_t armor_count = 4;
+        double radius_m = 0.2;
+    };
+
+    struct VehicleTrack {
+        VehicleState state;
+        std::uint64_t selected_track_id = 0;
+        std::size_t armor_number = 0;
+        std::string label;
+        std::string color;
+        TrackerClock::time_point last_observed_at{};
+        bool observed = false;
+    };
+
+    double unwrap_yaw(double measured_rad, double reference_rad);
+    VehicleObservation vehicle_observation(const ArmorPose &armor,
+                                           const TrackerFrameTransform &transform);
+    std::vector<VehicleArmor> generate_vehicle_armors(const VehicleState &state);
+    // 每帧先预测到观测时刻并关联 再用上一帧状态和关联结果更新
+    VehicleState predict_vehicle(const VehicleState &state,
+                                 TrackerClock::time_point sampled_at);
+    std::vector<VehicleAssociation> associate_vehicle_armors(
+        const VehicleState &state, const std::vector<VehicleObservation> &observations,
+        double max_distance_m, double max_yaw_difference_rad);
+    // 关联成功即更新同一整车状态 关联失败只做预测
+    // 选中单板轨迹更换时先用模型验证是否同一整车 只有超过 lost_timeout 无任何观测才返回空
+    std::optional<VehicleTrack> track_vehicle(
+        const std::optional<VehicleTrack> &previous,
+        const std::optional<TrackedTarget> &selected,
+        const std::vector<ArmorPose> &armors, const TrackerFrameTransform &transform,
+        VehicleLayout layout, TrackerClock::time_point sampled_at,
+        double max_match_distance_m, std::chrono::milliseconds lost_timeout,
+        double position_gain = 0.7, double velocity_smoothing = 0.05,
+        double max_velocity_mps = 8.0, double max_angular_rate_radps = 12.0);
+    // 位置按 position_gain 修正 速度和角速度按残差时间导数修正
+    // yaw 残差按最大角速度限制 避免换板或解算跳变时整车模型跳动
+    VehicleState update_vehicle(const VehicleState &previous,
+                                const std::vector<VehicleObservation> &observations,
+                                const std::vector<VehicleAssociation> &associations,
+                                TrackerClock::time_point sampled_at,
+                                double position_gain = 0.7,
+                                double velocity_smoothing = 0.05,
+                                double max_velocity_mps = 8.0,
+                                double max_angular_rate_radps = 12.0);
+} // namespace auto_aim

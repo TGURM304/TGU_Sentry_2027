@@ -6,6 +6,7 @@
 #include "perception_output.hpp"
 #include "solver/pose_solver.hpp"
 #include "tracker/tracker.hpp"
+#include "tracker/vehicle_model.hpp"
 
 #include <algorithm>
 #include <array>
@@ -145,7 +146,12 @@ namespace auto_aim {
                     Milliseconds{declare_parameter("tracker_switch_hold_ms", 80, descriptor)};
             tracker_config.max_angular_rate_radps =
                     declare_parameter("tracker_max_angular_rate_radps", 12.0, descriptor);
+            tracker_config_ = tracker_config;
             tracker_ = std::make_unique<Tracker>(tracker_config);
+            vehicle_radius_m_ = declare_parameter("vehicle_radius_m", 0.2, descriptor);
+            vehicle_match_distance_m_ = tracker_config.max_match_distance_m;
+            if (vehicle_radius_m_ <= 0)
+                throw std::invalid_argument("Vehicle radius must be positive");
             imu_topic_ =
                     declare_parameter("imu_topic", std::string("/robot_state/imu"), descriptor);
             imu_frame_id_ = declare_parameter("imu_frame_id", std::string("imu_link"), descriptor);
@@ -193,8 +199,6 @@ namespace auto_aim {
             const int reconnect_ms = declare_parameter("reconnect_period_ms", 1000, descriptor);
             const int status_ms = declare_parameter("status_period_ms", 1000, descriptor);
             debug_enabled_ = declare_parameter("debug_enabled", true, descriptor);
-            const bool publish_armor_observations =
-                    declare_parameter("publish_armor_observations", false, descriptor);
             const double debug_fps = declare_parameter("debug_fps", 30.0, descriptor);
             const int debug_jpeg_quality = declare_parameter("debug_jpeg_quality", 70, descriptor);
             DebugRendererConfig debug_config;
@@ -238,9 +242,8 @@ namespace auto_aim {
                 "~/debug/image/compressed", qos);
             status_publisher_ =
                     create_publisher<diagnostic_msgs::msg::DiagnosticArray>("~/status", 5);
-            if (publish_armor_observations)
-                armor_publisher_ =
-                        create_publisher<interfaces::msg::ArmorPoseArray>("~/armors", qos);
+            armor_publisher_ =
+                    create_publisher<interfaces::msg::ArmorPoseArray>("~/armors", qos);
             tracked_publisher_ =
                     create_publisher<interfaces::msg::TrackedTargetArray>("~/tracked", qos);
             aim_publisher_ = create_publisher<interfaces::msg::AimSolution>("~/aim", qos);
@@ -370,13 +373,14 @@ namespace auto_aim {
             aim.header = header;
             aim.header.frame_id = muzzle_frame_id_;
             aim.position_frame_id = pitch_frame_id_;
-            aim.ballistic_reference_frame_id = imu_reference_frame_id_;
+            aim.ballistic_reference_frame_id = pitch_frame_id_;
             aim_publisher_->publish(aim);
         }
 
         // 调用方持有状态锁
         void clear_tracking_state() {
             tracker_->reset();
+            vehicle_track_.reset();
             last_tracking_compensated_.reset();
             last_tracker_transform_.reset();
             pending_image_.reset();
@@ -475,8 +479,10 @@ namespace auto_aim {
                     bool imu_available = false;
                     const bool tracking_available = tracker_transform_at(
                         *image, tracker_transform, tracker_error, imu_available);
-                    if (!tracking_available) tracker_transform = {};
+                    if (!tracking_available)
+                        tracker_transform = aim_solver_->tracker_transform(cv::Matx33d::eye());
                     auto poses = pose_solver_->solve(detections, image->camera.image.size());
+                    const auto pnp_observations = poses;
                     const auto solved = SteadyClock::now();
                     auto observation_header = image->header;
                     observation_header.frame_id = camera_body_frame_id_;
@@ -488,38 +494,35 @@ namespace auto_aim {
                     const auto tracking_started = SteadyClock::now();
                     TrackerResult tracking;
                     if (last_tracking_compensated_ &&
-                        *last_tracking_compensated_ != tracking_available)
+                        *last_tracking_compensated_ != tracking_available) {
                         tracker_->rebase(*last_tracker_transform_, tracker_transform);
+                        vehicle_track_.reset();
+                    }
                     tracking = tracker_->update(poses, image->camera.received_at,
                                                 image->connection_id, tracker_transform);
                     last_tracking_compensated_ = tracking_available;
                     last_tracker_transform_ = tracker_transform;
-                    poses = std::move(tracking.observed_armors);
-                    const bool publish_armors = armor_publisher_ &&
-                                                armor_publisher_->get_subscription_count() > 0;
                     interfaces::msg::ArmorPoseArray armor_message;
-                    if (publish_armors) {
-                        armor_message.header = observation_header;
-                        armor_message.armors.reserve(poses.size());
-                        for (const auto &armor: poses) {
-                            auto &armor_pose = armor_message.armors.emplace_back();
-                            auto &pose = armor_pose.pose;
-                            pose.position.x = armor.position_camera_m[0];
-                            pose.position.y = armor.position_camera_m[1];
-                            pose.position.z = armor.position_camera_m[2];
-                            cv::Matx33d rotation;
-                            cv::Rodrigues(armor.rotation_vector, rotation);
-                            const auto quaternion = cv::Quatd::createFromRotMat(rotation);
-                            pose.orientation.w = quaternion.w;
-                            pose.orientation.x = quaternion.x;
-                            pose.orientation.y = quaternion.y;
-                            pose.orientation.z = quaternion.z;
-                            armor_pose.label = armor.detection.label;
-                            armor_pose.color = armor.detection.color;
-                            armor_pose.confidence = armor.detection.confidence;
-                            armor_pose.reprojection_rms_px = armor.reprojection_rms_px;
-                            armor_pose.armor_type = armor_type_message(armor.detection.type);
-                        }
+                    armor_message.header = observation_header;
+                    armor_message.armors.reserve(pnp_observations.size());
+                    for (const auto &armor: pnp_observations) {
+                        auto &armor_pose = armor_message.armors.emplace_back();
+                        auto &pose = armor_pose.pose;
+                        pose.position.x = armor.position_camera_m[0];
+                        pose.position.y = armor.position_camera_m[1];
+                        pose.position.z = armor.position_camera_m[2];
+                        cv::Matx33d rotation;
+                        cv::Rodrigues(armor.rotation_vector, rotation);
+                        const auto quaternion = cv::Quatd::createFromRotMat(rotation);
+                        pose.orientation.w = quaternion.w;
+                        pose.orientation.x = quaternion.x;
+                        pose.orientation.y = quaternion.y;
+                        pose.orientation.z = quaternion.z;
+                        armor_pose.label = armor.detection.label;
+                        armor_pose.color = armor.detection.color;
+                        armor_pose.confidence = armor.detection.confidence;
+                        armor_pose.reprojection_rms_px = armor.reprojection_rms_px;
+                        armor_pose.armor_type = armor_type_message(armor.detection.type);
                     }
                     auto tracked_message =
                             make_perception_output(tracking, observation_header,
@@ -529,62 +532,78 @@ namespace auto_aim {
                     aim_message.header = image->header;
                     aim_message.header.frame_id = muzzle_frame_id_;
                     aim_message.position_frame_id = pitch_frame_id_;
-                    aim_message.ballistic_reference_frame_id = imu_reference_frame_id_;
+                    aim_message.ballistic_reference_frame_id = pitch_frame_id_;
                     aim_message.projectile_speed_mps = projectile_speed_mps_;
-                    if (tracking.selected_track_id) {
-                        const auto selected = std::find_if(
-                            tracking.targets.begin(), tracking.targets.end(),
+                    const auto selected = tracking.selected_track_id
+                        ? std::find_if(tracking.targets.begin(), tracking.targets.end(),
                             [&tracking](const TrackedTarget &target) {
                                 return target.track_id == *tracking.selected_track_id;
-                            });
-                        if (selected != tracking.targets.end()) {
-                            const double image_age_s = std::chrono::duration<double>(
-                                SteadyClock::now() - image->camera.received_at).count();
-                            const auto solution = aim_solver_->solve(
-                                selected->filtered_position_camera_m,
-                                tracking_available
-                                    ? std::optional<cv::Matx33d>{
-                                        tracker_transform.rotation_reference_imu
-                                    }
-                                    : std::nullopt,
-                                selected->velocity_camera_mps, image_age_s);
-                            if (solution) {
-                                aim_message.valid = selected->observed;
-                                aim_message.track_id = selected->track_id;
-                                aim_message.observation_yaw_rad =
-                                        solution->observation_yaw_pitch_rad[0];
-                                aim_message.observation_pitch_rad =
-                                        solution->observation_yaw_pitch_rad[1];
-                                aim_message.position_pitch.x = solution->position_pitch_m[0];
-                                aim_message.position_pitch.y = solution->position_pitch_m[1];
-                                aim_message.position_pitch.z = solution->position_pitch_m[2];
-                                if (solution->lead_yaw_pitch_muzzle_rad) {
-                                    aim_message.lead_valid = true;
-                                    aim_message.lead_yaw_rad =
-                                        (*solution->lead_yaw_pitch_muzzle_rad)[0];
-                                    aim_message.lead_pitch_rad =
-                                        (*solution->lead_yaw_pitch_muzzle_rad)[1];
-                                    aim_message.predicted_position_pitch.x =
-                                        (*solution->predicted_position_pitch_m)[0];
-                                    aim_message.predicted_position_pitch.y =
-                                        (*solution->predicted_position_pitch_m)[1];
-                                    aim_message.predicted_position_pitch.z =
-                                        (*solution->predicted_position_pitch_m)[2];
-                                    aim_message.prediction_horizon_s =
-                                        *solution->prediction_horizon_s;
-                                }
-                                if (solution->ballistic_yaw_pitch_reference_rad) {
-                                    aim_message.ballistic_valid = true;
-                                    aim_message.ballistic_yaw_rad =
-                                            (*solution->ballistic_yaw_pitch_reference_rad)[0];
-                                    aim_message.ballistic_pitch_rad =
-                                            (*solution->ballistic_yaw_pitch_reference_rad)[1];
-                                    aim_message.flight_time_s = *solution->flight_time_s;
-                                    aim_message.ballistic_pitch_offset_rad =
-                                        *solution->ballistic_pitch_offset_rad;
-                                }
-                            }
+                            })
+                        : tracking.targets.end();
+                    const std::optional<TrackedTarget> selected_target =
+                        selected != tracking.targets.end()
+                            ? std::optional<TrackedTarget>{*selected}
+                            : std::nullopt;
+                    const double image_age_s = std::chrono::duration<double>(
+                        SteadyClock::now() - image->camera.received_at).count();
+                    VehicleLayout layout;
+                    layout.radius_m = vehicle_radius_m_;
+                    // 选中的单板轨迹丢失时整车状态仍按模型预测到丢失超时
+                    vehicle_track_ = track_vehicle(
+                        vehicle_track_, selected_target, pnp_observations,
+                        tracker_transform, layout, image->camera.received_at,
+                        vehicle_match_distance_m_, tracker_config_.lost_timeout,
+                        tracker_config_.position_gain, tracker_config_.velocity_smoothing,
+                        tracker_config_.max_velocity_mps,
+                        tracker_config_.max_angular_rate_radps);
+                    std::optional<std::size_t> predicted_armor_number;
+                    const auto solution = vehicle_track_
+                        ? aim_solver_->solve_vehicle(
+                            selected_target && selected_target->observed
+                                ? std::optional<cv::Vec3d>{
+                                    selected_target->filtered_position_camera_m}
+                                : std::nullopt,
+                            vehicle_track_->state, vehicle_track_->armor_number,
+                            tracker_transform, image_age_s)
+                        : std::nullopt;
+                    if (solution) {
+                        aim_message.valid = selected_target && selected_target->observed;
+                        aim_message.track_id = selected_target
+                            ? selected_target->track_id
+                            : vehicle_track_->selected_track_id;
+                        aim_message.observation_yaw_rad =
+                                solution->observation_yaw_pitch_rad[0];
+                        aim_message.observation_pitch_rad =
+                                solution->observation_yaw_pitch_rad[1];
+                        aim_message.position_pitch.x = solution->position_pitch_m[0];
+                        aim_message.position_pitch.y = solution->position_pitch_m[1];
+                        aim_message.position_pitch.z = solution->position_pitch_m[2];
+                        if (solution->lead_yaw_pitch_muzzle_rad) {
+                            aim_message.lead_valid = true;
+                            aim_message.lead_yaw_rad =
+                                (*solution->lead_yaw_pitch_muzzle_rad)[0];
+                            aim_message.lead_pitch_rad =
+                                (*solution->lead_yaw_pitch_muzzle_rad)[1];
+                            aim_message.predicted_position_pitch.x =
+                                (*solution->predicted_position_pitch_m)[0];
+                            aim_message.predicted_position_pitch.y =
+                                (*solution->predicted_position_pitch_m)[1];
+                            aim_message.predicted_position_pitch.z =
+                                (*solution->predicted_position_pitch_m)[2];
+                            aim_message.prediction_horizon_s =
+                                *solution->prediction_horizon_s;
                         }
+                        if (solution->ballistic_yaw_pitch_reference_rad) {
+                            aim_message.ballistic_valid = true;
+                            aim_message.ballistic_yaw_rad =
+                                    (*solution->ballistic_yaw_pitch_reference_rad)[0];
+                            aim_message.ballistic_pitch_rad =
+                                    (*solution->ballistic_yaw_pitch_reference_rad)[1];
+                            aim_message.flight_time_s = *solution->flight_time_s;
+                            aim_message.ballistic_pitch_offset_rad =
+                                *solution->ballistic_pitch_offset_rad;
+                        }
+                        predicted_armor_number = solution->predicted_armor_number;
                     }
                     const auto finished = SteadyClock::now();
                     const double detect_ms =
@@ -599,7 +618,7 @@ namespace auto_aim {
                             .count();
                     ++processed_frames_;
                     detection_count_ = detections.size();
-                    pose_count_ = poses.size();
+                    pose_count_ = pnp_observations.size();
                     tracked_count_ = tracking.targets.size();
                     selected_track_id_ = tracking.selected_track_id.value_or(0);
                     selected_observed_ = selected_observed;
@@ -611,7 +630,7 @@ namespace auto_aim {
                     latency_ms_ = latency_ms;
                     last_processed_at_ = finished;
                     error_.clear();
-                    if (publish_armors) armor_publisher_->publish(armor_message);
+                    armor_publisher_->publish(armor_message);
                     if (tracked_publisher_->get_subscription_count() > 0)
                         tracked_publisher_->publish(tracked_message);
                     if (aim_publisher_->get_subscription_count() > 0)
@@ -654,6 +673,51 @@ namespace auto_aim {
                                 if (selected->observed)
                                     snapshot.observed_yaw_pitch_rad = observation_angles_camera(
                                         selected->last_armor.position_camera_m);
+                                if (vehicle_track_) {
+                                    const cv::Matx33d rotation_reference_camera =
+                                        tracker_transform.rotation_reference_imu *
+                                        tracker_transform.rotation_imu_camera;
+                                    const cv::Matx33d rotation_camera_reference =
+                                        rotation_reference_camera.t();
+                                    const cv::Vec3d camera_origin_reference =
+                                        tracker_transform.rotation_reference_imu *
+                                        tracker_transform.position_imu_camera_m;
+                                    const auto make_overlay = [&](const VehicleArmor &armor) {
+                                        DebugModelArmor overlay;
+                                        overlay.center_camera_m = rotation_camera_reference *
+                                            (armor.position_m - camera_origin_reference);
+                                        overlay.side_camera = rotation_camera_reference *
+                                            armor.rotation_reference_armor * cv::Vec3d(0, 1, 0);
+                                        overlay.up_camera = rotation_camera_reference *
+                                            armor.rotation_reference_armor * cv::Vec3d(0, 0, 1);
+                                        overlay.number = armor.number;
+                                        overlay.type = selected->last_armor.detection.type;
+                                        overlay.selected =
+                                            armor.number == vehicle_track_->armor_number;
+                                        return overlay;
+                                    };
+                                    for (const auto &armor :
+                                         generate_vehicle_armors(vehicle_track_->state))
+                                        snapshot.model_armors.push_back(make_overlay(armor));
+                                    snapshot.model_radius_m = vehicle_track_->state.radius_m;
+                                    snapshot.model_yaw_rate_radps =
+                                        vehicle_track_->state.yaw_rate_radps;
+                                    if (aim_message.lead_valid &&
+                                        aim_message.prediction_horizon_s > 0) {
+                                        const auto horizon = std::chrono::duration_cast<
+                                            SteadyClock::duration>(std::chrono::duration<double>(
+                                                aim_message.prediction_horizon_s));
+                                        const auto future = predict_vehicle(
+                                            vehicle_track_->state,
+                                            vehicle_track_->state.sampled_at + horizon);
+                                        const auto future_armors = generate_vehicle_armors(future);
+                                        snapshot.predicted_armor = make_overlay(future_armors[
+                                            predicted_armor_number.value_or(
+                                                vehicle_track_->armor_number)]);
+                                        snapshot.prediction_horizon_s =
+                                            aim_message.prediction_horizon_s;
+                                    }
+                                }
                             }
                         }
                         snapshot.read_timeouts = read_timeouts_;
@@ -877,6 +941,7 @@ namespace auto_aim {
         std::unique_ptr<Detector> detector_;
         std::unique_ptr<PoseSolver> pose_solver_;
         std::unique_ptr<Tracker> tracker_;
+        TrackerConfig tracker_config_;
         std::unique_ptr<AimSolver> aim_solver_;
         std::unique_ptr<DebugRenderer> debug_renderer_;
         std::unique_ptr<Camera> camera_;
@@ -884,6 +949,8 @@ namespace auto_aim {
         std::string imu_topic_, imu_frame_id_, pitch_frame_id_, muzzle_frame_id_;
         std::string imu_reference_frame_id_;
         double projectile_speed_mps_ = 0;
+        double vehicle_radius_m_ = 0.2, vehicle_match_distance_m_ = 0.4;
+        std::optional<VehicleTrack> vehicle_track_;
         bool debug_enabled_ = true;
         Milliseconds imu_max_skew_{20};
         Milliseconds frame_timeout_{1000}, read_timeout_{100}, reconnect_period_{1000};

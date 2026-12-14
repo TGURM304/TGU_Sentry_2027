@@ -190,6 +190,72 @@ namespace auto_aim {
                     {static_cast<int>(anchor.x * sx), static_cast<int>((anchor.y + 24) * sy)},
                     cv::FONT_HERSHEY_SIMPLEX, 0.45, {255, 255, 255}, 1, cv::LINE_AA);
             }
+            // 模型板位和未来瞄准板使用图像时刻相机坐标系投影
+            const auto draw_model = [&](const DebugModelArmor &armor,
+                                        const cv::Scalar &color, int thickness,
+                                        const std::string &label) {
+                const double width = armor.type == ArmorType::big
+                    ? config_.big_armor_width_m : config_.small_armor_width_m;
+                const double armor_height = armor.type == ArmorType::big
+                    ? config_.big_armor_height_m : config_.small_armor_height_m;
+                const cv::Vec3d side = armor.side_camera * (width / 2);
+                const cv::Vec3d up = armor.up_camera * (armor_height / 2);
+                const std::array<cv::Vec3d, 4> corners = {
+                    armor.center_camera_m - side + up,
+                    armor.center_camera_m + side + up,
+                    armor.center_camera_m + side - up,
+                    armor.center_camera_m - side - up
+                };
+                std::vector<cv::Point3d> optical;
+                optical.reserve(corners.size());
+                for (const auto &corner : corners) {
+                    if (corner[0] <= 0) return;
+                    const cv::Vec3d point = camera_to_optical * corner;
+                    optical.emplace_back(point[0], point[1], point[2]);
+                }
+                std::vector<cv::Point2d> projected;
+                cv::projectPoints(optical, cv::Vec3d{}, cv::Vec3d{},
+                                  config_.camera_matrix, config_.distortion, projected);
+                std::vector<cv::Point> pixels;
+                for (const auto &point : projected) {
+                    const double x = point.x * sx;
+                    const double y = point.y * sy;
+                    if (!std::isfinite(x) || !std::isfinite(y) ||
+                        std::abs(x) > 1e6 || std::abs(y) > 1e6) return;
+                    pixels.emplace_back(cvRound(x), cvRound(y));
+                }
+                cv::polylines(image_canvas, pixels, true, color, thickness, cv::LINE_AA);
+                const cv::Point center = (pixels[0] + pixels[2]) / 2;
+                cv::putText(image_canvas, label, center + cv::Point(5, -5),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.46, color, 1, cv::LINE_AA);
+            };
+            for (const auto &armor : snapshot.model_armors) {
+                draw_model(armor,
+                           armor.selected ? cv::Scalar(80, 245, 90) : cv::Scalar(220, 190, 40),
+                           armor.selected ? 2 : 1, "#" + std::to_string(armor.number));
+            }
+            if (snapshot.predicted_armor)
+                draw_model(*snapshot.predicted_armor, cv::Scalar(210, 70, 255), 2,
+                           snapshot.prediction_horizon_s
+                               ? cv::format("PRED +%.0fms",
+                                            *snapshot.prediction_horizon_s * 1000)
+                               : "PRED");
+            if (!snapshot.model_armors.empty()) {
+                cv::rectangle(image_canvas, cv::Rect(8, 8, 300, 59),
+                              cv::Scalar(22, 24, 27), -1);
+                cv::putText(image_canvas, "PNP orange   MODEL cyan   PRED magenta",
+                            {15, 27}, cv::FONT_HERSHEY_SIMPLEX, 0.42,
+                            cv::Scalar(235, 235, 235), 1, cv::LINE_AA);
+                const std::string model_info = snapshot.model_radius_m &&
+                    snapshot.model_yaw_rate_radps
+                    ? cv::format("%zu boards   R %.2fm   yaw %.1fdeg/s",
+                                 snapshot.model_armors.size(), *snapshot.model_radius_m,
+                                 *snapshot.model_yaw_rate_radps * 180 / CV_PI)
+                    : "MODEL N/A";
+                cv::putText(image_canvas, model_info, {15, 52},
+                            cv::FONT_HERSHEY_SIMPLEX, 0.48,
+                            cv::Scalar(235, 235, 235), 1, cv::LINE_AA);
+            }
         } else {
             cv::putText(canvas,
                         !snapshot.camera_connected

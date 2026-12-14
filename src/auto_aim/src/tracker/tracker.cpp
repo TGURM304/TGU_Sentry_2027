@@ -114,6 +114,11 @@ namespace auto_aim {
         const auto to_camera = [&](const cv::Vec3d &position_reference_m) {
             return rotation_reference_camera.t() * (position_reference_m - origin_reference_m);
         };
+        const auto rotation_reference_armor = [&](const cv::Vec3d &rotation_vector) {
+            cv::Matx33d rotation_camera_armor;
+            cv::Rodrigues(rotation_vector, rotation_camera_armor);
+            return rotation_reference_camera * rotation_camera_armor;
+        };
 
         std::erase_if(tracks_, [this, captured_at](const Track &track) {
             return captured_at - track.target.last_observed_at >= config_.lost_timeout;
@@ -182,22 +187,28 @@ namespace auto_aim {
             const double speed = cv::norm(track.velocity_reference_mps);
             if (speed > config_.max_velocity_mps)
                 track.velocity_reference_mps *= config_.max_velocity_mps / speed;
-            cv::Matx33d previous_rotation, observed_rotation;
-            cv::Rodrigues(track.target.last_armor.rotation_vector, previous_rotation);
-            cv::Rodrigues(observed.rotation_vector, observed_rotation);
+            cv::Matx33d observed_rotation_reference =
+                rotation_reference_armor(observed.rotation_vector);
+            cv::Matx33d previous_rotation_reference = track.has_rotation_reference_armor
+                ? track.rotation_reference_armor
+                : rotation_reference_armor(track.target.last_armor.rotation_vector);
             cv::Vec3d relative_rotation;
-            cv::Rodrigues(previous_rotation.t() * observed_rotation, relative_rotation);
+            cv::Rodrigues(previous_rotation_reference.t() * observed_rotation_reference,
+                          relative_rotation);
             const double angle = cv::norm(relative_rotation);
             const double limit = config_.max_angular_rate_radps * std::max(0.0, since_observation);
             if (angle > limit) {
                 cv::Matx33d step;
                 cv::Rodrigues(relative_rotation * (limit / angle), step);
-                observed_rotation = previous_rotation * step;
-                cv::Rodrigues(observed_rotation, observed.rotation_vector);
+                observed_rotation_reference = previous_rotation_reference * step;
             }
-            if (observed.yaw_camera_rad || track.target.last_armor.yaw_camera_rad) {
-                observed.yaw_camera_rad = face_yaw_camera(observed_rotation);
-            }
+            const cv::Matx33d observed_rotation_camera =
+                rotation_reference_camera.t() * observed_rotation_reference;
+            cv::Rodrigues(observed_rotation_camera, observed.rotation_vector);
+            if (observed.yaw_camera_rad || track.target.last_armor.yaw_camera_rad)
+                observed.yaw_camera_rad = face_yaw_camera(observed_rotation_camera);
+            track.rotation_reference_armor = observed_rotation_reference;
+            track.has_rotation_reference_armor = true;
             track.target.last_armor = std::move(observed);
             track.target.last_observed_at = captured_at;
             track.target.observed = true;
@@ -223,6 +234,9 @@ namespace auto_aim {
             track.first_observed_at = captured_at;
             track.last_updated_at = captured_at;
             track.position_reference_m = observations_reference[index];
+            track.rotation_reference_armor = rotation_reference_armor(
+                armors[index].rotation_vector);
+            track.has_rotation_reference_armor = true;
             track.matched = true;
             track.matched_armor_index = index;
             tracks_.push_back(std::move(track));
@@ -246,24 +260,42 @@ namespace auto_aim {
                 const bool right_available =
                         right.target.observed && right.target.state == TrackState::tracking;
                 if (left_available != right_available) return left_available;
+                if (left.target.filtered_position_camera_m[0] !=
+                    right.target.filtered_position_camera_m[0])
+                    return left.target.filtered_position_camera_m[0] <
+                           right.target.filtered_position_camera_m[0];
                 return aim_score(left.target) < aim_score(right.target);
             });
+        auto challenger = tracks_.end();
+        if (selected != tracks_.end()) {
+            for (auto candidate = tracks_.begin(); candidate != tracks_.end(); ++candidate) {
+                if (!candidate->target.observed ||
+                    candidate->target.state != TrackState::tracking ||
+                    candidate->target.track_id == selected_track_id_)
+                    continue;
+                const bool has_advantage = !selected->target.observed ||
+                    candidate->target.filtered_position_camera_m[0] +
+                        config_.switch_margin_m <
+                        selected->target.filtered_position_camera_m[0] ||
+                    aim_score(candidate->target) + config_.switch_margin_rad *
+                        config_.switch_margin_rad < aim_score(selected->target);
+                if (has_advantage &&
+                    (challenger == tracks_.end() ||
+                     aim_score(candidate->target) < aim_score(challenger->target)))
+                    challenger = candidate;
+            }
+        }
         if (best != tracks_.end() && best->target.observed &&
             best->target.state == TrackState::tracking) {
             if (!selected_track_id_) {
                 selected_track_id_ = best->target.track_id;
                 pending_switch_id_.reset();
-            } else if (best->target.track_id != *selected_track_id_ &&
-                       (!selected->target.observed ||
-                        best->target.filtered_position_camera_m[0] + config_.switch_margin_m <
-                        selected->target.filtered_position_camera_m[0] ||
-                        aim_score(best->target) + config_.switch_margin_rad *
-                            config_.switch_margin_rad < aim_score(selected->target))) {
-                if (pending_switch_id_ != best->target.track_id) {
-                    pending_switch_id_ = best->target.track_id;
+            } else if (challenger != tracks_.end()) {
+                if (pending_switch_id_ != challenger->target.track_id) {
+                    pending_switch_id_ = challenger->target.track_id;
                     pending_switch_at_ = captured_at;
                 } else if (captured_at - pending_switch_at_ >= config_.switch_hold) {
-                    selected_track_id_ = best->target.track_id;
+                    selected_track_id_ = challenger->target.track_id;
                     pending_switch_id_.reset();
                 }
             } else {

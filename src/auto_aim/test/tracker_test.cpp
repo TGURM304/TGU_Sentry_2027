@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -309,6 +310,25 @@ namespace {
         const auto result = tracker.update({tilted}, start + 10ms, 1);
         ASSERT_EQ(result.observed_armors.size(), 1U);
         EXPECT_NEAR(cv::norm(result.observed_armors[0].rotation_vector), 0.12, 1e-6);
+    }
+
+    TEST(TrackerTest, DoesNotTreatCameraRotationAsArmorRotation) {
+        Tracker tracker;
+        const auto start = TrackerClock::time_point{} + 1s;
+        auto first_armor = armor(0, 2);
+        first_armor.rotation_vector = {0, 0, 0};
+        tracker.update({first_armor}, start, 1);
+
+        auto_aim::TrackerFrameTransform rotated;
+        rotated.rotation_reference_imu = {0, -1, 0, 1, 0, 0, 0, 0, 1};
+        auto second_armor = armor(-2, 0);
+        second_armor.rotation_vector = {0, 0, -std::numbers::pi / 2};
+        const auto result = tracker.update({second_armor}, start + 10ms, 1, rotated);
+        ASSERT_EQ(result.observed_armors.size(), 1U);
+        cv::Matx33d rotation;
+        cv::Rodrigues(result.observed_armors[0].rotation_vector, rotation);
+        EXPECT_NEAR(rotation(0, 0), 0, 1e-6);
+        EXPECT_NEAR(rotation(1, 0), -1, 1e-6);
     }
 
     TEST(TrackerTest, ChoosesTemporallyConsistentPlanarPose) {
