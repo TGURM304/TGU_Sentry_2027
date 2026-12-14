@@ -11,6 +11,8 @@ namespace auto_aim {
     namespace {
         constexpr double kArmorTiltRad = 15.0 * std::numbers::pi / 180.0;
         constexpr double kMaxYawGateRad = 1.4;
+        constexpr double kMinRadiusM = 0.05;
+        constexpr double kMaxRadiusM = 0.5;
 
         cv::Matx33d yaw_rotation(double yaw) {
             const double c = std::cos(yaw);
@@ -57,10 +59,16 @@ namespace auto_aim {
             return std::remainder(angle, 2 * std::numbers::pi);
         }
 
+        // 0 号和 2 号板在前后方向 1 号和 3 号板在左右方向
+        double armor_radius(const VehicleState &state, std::size_t number) {
+            return number % 2 == 0 ? state.radius_forward_m : state.radius_lateral_m;
+        }
+
         cv::Vec3d local_armor_position(const VehicleState &state, std::size_t number) {
             const double offset = 2 * std::numbers::pi * static_cast<double>(number) /
                                   static_cast<double>(state.armor_count);
-            return {state.radius_m * std::cos(offset), state.radius_m * std::sin(offset), 0};
+            const double radius = armor_radius(state, number);
+            return {radius * std::cos(offset), radius * std::sin(offset), 0};
         }
 
         // 选中板在模型中的板号 相邻板交界处保持上一帧板号避免来回切换
@@ -102,8 +110,10 @@ namespace auto_aim {
     }
 
     std::vector<VehicleArmor> generate_vehicle_armors(const VehicleState &state) {
-        if (state.armor_count != 4 || state.radius_m <= 0)
-            throw std::invalid_argument("Vehicle must have four armors and a positive radius");
+        if (state.armor_count != 4 || state.radius_forward_m <= 0 ||
+            state.radius_lateral_m <= 0)
+            throw std::invalid_argument(
+                "Vehicle must have four armors and positive forward and lateral radii");
         std::vector<VehicleArmor> armors;
         armors.reserve(4);
         const cv::Matx33d vehicle_rotation = body_rotation(state);
@@ -112,8 +122,7 @@ namespace auto_aim {
             const cv::Matx33d rotation = vehicle_rotation * yaw_rotation(offset) *
                                          plate_tilt_rotation();
             const cv::Vec3d normal = rotation * cv::Vec3d(1, 0, 0);
-            const cv::Vec3d local_position(state.radius_m * std::cos(offset),
-                                           state.radius_m * std::sin(offset), 0);
+            const cv::Vec3d local_position = local_armor_position(state, number);
             armors.push_back({number, state.center_m + vehicle_rotation * local_position,
                               std::atan2(normal[1], normal[0]), rotation});
         }
@@ -153,7 +162,8 @@ namespace auto_aim {
                 if (distance <= max_distance_m && yaw_error <= max_yaw_difference_rad &&
                     normal_error <= max_yaw_difference_rad)
                     candidates.push_back({i, armor.number,
-                        distance + state.radius_m * (yaw_error + normal_error)});
+                        distance + std::max(state.radius_forward_m, state.radius_lateral_m) *
+                                       (yaw_error + normal_error)});
             }
         }
         std::sort(candidates.begin(), candidates.end(), [](const auto &left, const auto &right) {
@@ -176,6 +186,7 @@ namespace auto_aim {
                                 const std::vector<VehicleAssociation> &associations,
                                 TrackerClock::time_point sampled_at,
                                 double position_gain, double velocity_smoothing,
+                                double radius_smoothing,
                                 double max_velocity_mps, double max_angular_rate_radps) {
         const double elapsed = std::chrono::duration<double>(sampled_at - previous.sampled_at).count();
         if (elapsed <= 0) return previous;
@@ -206,8 +217,58 @@ namespace auto_aim {
         result.pitch_rad = predicted.pitch_rad + gain * (measured_attitude[1] - predicted.pitch_rad);
         result.roll_rad = predicted.roll_rad + gain * (measured_attitude[2] - predicted.roll_rad);
 
-        // 由关联板位置和更新后的姿态反推车辆中心
+        // 由更新后的姿态生成板位方向 两块以上关联板可同时解出中心和对应半径
         const cv::Matx33d updated_rotation = body_rotation(result);
+        bool forward_seen = false;
+        bool lateral_seen = false;
+        for (const auto &association : associations) {
+            if (association.armor_number % 2 == 0) forward_seen = true;
+            else lateral_seen = true;
+        }
+        if (associations.size() >= 2) {
+            // 未知量为中心三个分量和可观测的半径 单板时半径不可观测 只沿用预测值
+            const int lateral_column = 3 + (forward_seen ? 1 : 0);
+            const int columns = 3 + (forward_seen ? 1 : 0) + (lateral_seen ? 1 : 0);
+            const int rows = 3 * static_cast<int>(associations.size());
+            cv::Mat design(rows, columns, CV_64F, cv::Scalar(0));
+            cv::Mat targets(rows, 1, CV_64F);
+            for (std::size_t i = 0; i < associations.size(); ++i) {
+                const auto &observation = observations[associations[i].observation_index];
+                const double offset = 2 * std::numbers::pi *
+                    static_cast<double>(associations[i].armor_number) / 4;
+                const cv::Vec3d radial = updated_rotation *
+                    cv::Vec3d(std::cos(offset), std::sin(offset), 0);
+                for (int axis = 0; axis < 3; ++axis) {
+                    const int row = 3 * static_cast<int>(i) + axis;
+                    design.at<double>(row, axis) = 1;
+                    if (associations[i].armor_number % 2 == 0)
+                        design.at<double>(row, 3) = radial[axis];
+                    else
+                        design.at<double>(row, lateral_column) = radial[axis];
+                    targets.at<double>(row, 0) = observation.position_m[axis];
+                }
+            }
+            cv::Mat solution;
+            if (cv::solve(design, targets, solution, cv::DECOMP_SVD)) {
+                const double solved_forward = forward_seen
+                    ? solution.at<double>(3, 0) : predicted.radius_forward_m;
+                const double solved_lateral = lateral_seen
+                    ? solution.at<double>(lateral_column, 0) : predicted.radius_lateral_m;
+                // 解算半径超出物理范围时视为噪声 保留预测值
+                if (solved_forward > kMinRadiusM && solved_forward < kMaxRadiusM &&
+                    solved_lateral > kMinRadiusM && solved_lateral < kMaxRadiusM) {
+                    const double radius_gain = std::clamp(radius_smoothing, 0.0, 1.0);
+                    if (forward_seen)
+                        result.radius_forward_m +=
+                            radius_gain * (solved_forward - result.radius_forward_m);
+                    if (lateral_seen)
+                        result.radius_lateral_m +=
+                            radius_gain * (solved_lateral - result.radius_lateral_m);
+                }
+            }
+        }
+
+        // 由关联板位置和更新后的姿态反推车辆中心
         cv::Vec3d measured_center{0, 0, 0};
         for (const auto &association : associations)
             measured_center += observations[association.observation_index].position_m -
@@ -235,9 +296,9 @@ namespace auto_aim {
         const std::vector<ArmorPose> &armors, const TrackerFrameTransform &transform,
         VehicleLayout layout, TrackerClock::time_point sampled_at,
         double max_match_distance_m, std::chrono::milliseconds lost_timeout,
-        double position_gain, double velocity_smoothing,
+        double position_gain, double velocity_smoothing, double radius_smoothing,
         double max_velocity_mps, double max_angular_rate_radps) {
-        if (layout.armor_count != 4 || layout.radius_m <= 0)
+        if (layout.armor_count != 4 || layout.initial_radius_m <= 0)
             throw std::invalid_argument("Vehicle layout must contain four armors and a positive radius");
         if (lost_timeout.count() <= 0 || max_match_distance_m <= 0)
             throw std::invalid_argument("Vehicle track thresholds must be positive");
@@ -254,7 +315,8 @@ namespace auto_aim {
                                     std::uint64_t track_id) {
             VehicleTrack track;
             track.state.armor_count = 4;
-            track.state.radius_m = layout.radius_m;
+            track.state.radius_forward_m = layout.initial_radius_m;
+            track.state.radius_lateral_m = layout.initial_radius_m;
             const cv::Vec3d attitude = euler_zyx(
                 observation.rotation_reference_armor * plate_tilt_rotation().t());
             track.state.yaw_rad = attitude[0];
@@ -263,7 +325,7 @@ namespace auto_aim {
             // 首次观测板定义为 0 号板 整车 yaw 以该板朝向为零点
             track.state.center_m = observation.position_m -
                 body_rotation(track.state) *
-                    cv::Vec3d(layout.radius_m, 0, 0);
+                    cv::Vec3d(layout.initial_radius_m, 0, 0);
             track.state.sampled_at = sampled_at;
             track.selected_track_id = track_id;
             track.armor_number = 0;
@@ -318,7 +380,8 @@ namespace auto_aim {
                                cv::norm(right.position_m - selected_observation->position_m);
                     });
                 const double hard_gate = std::max(2 * max_match_distance_m, distance_gate) +
-                                         predicted.radius_m;
+                                         std::max(predicted.radius_forward_m,
+                                                  predicted.radius_lateral_m);
                 if (cv::norm(nearest->position_m - selected_observation->position_m) <= hard_gate) {
                     observations.push_back(*selected_observation);
                     associations.push_back({observations.size() - 1, nearest->number});
@@ -339,7 +402,7 @@ namespace auto_aim {
         }
 
         result.state = update_vehicle(previous->state, observations, associations, sampled_at,
-                                      position_gain, velocity_smoothing,
+                                      position_gain, velocity_smoothing, radius_smoothing,
                                       max_velocity_mps, max_angular_rate_radps);
         result.last_observed_at = sampled_at;
         result.observed = true;

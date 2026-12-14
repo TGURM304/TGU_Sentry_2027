@@ -80,7 +80,8 @@ namespace auto_aim {
     TEST(VehicleModelTest, GeneratesFourCoplanarArmorCentersAndFixedTilt) {
         VehicleState state;
         state.center_m = {1, 2, 3};
-        state.radius_m = 0.2;
+        state.radius_forward_m = 0.2;
+        state.radius_lateral_m = 0.2;
         state.yaw_rad = 0.37;
         const auto armors = generate_vehicle_armors(state);
         ASSERT_EQ(armors.size(), 4U);
@@ -97,11 +98,27 @@ namespace auto_aim {
         }
     }
 
+    TEST(VehicleModelTest, GeneratesSeparateForwardAndLateralRadii) {
+        VehicleState state;
+        state.center_m = {1, 2, 0};
+        state.radius_forward_m = 0.24;
+        state.radius_lateral_m = 0.17;
+        state.yaw_rad = 0.37;
+        const auto armors = generate_vehicle_armors(state);
+        ASSERT_EQ(armors.size(), 4U);
+        // 0 号和 2 号板在前后方向 1 号和 3 号板在左右方向
+        EXPECT_NEAR(cv::norm(armors[0].position_m - state.center_m), 0.24, 1e-12);
+        EXPECT_NEAR(cv::norm(armors[2].position_m - state.center_m), 0.24, 1e-12);
+        EXPECT_NEAR(cv::norm(armors[1].position_m - state.center_m), 0.17, 1e-12);
+        EXPECT_NEAR(cv::norm(armors[3].position_m - state.center_m), 0.17, 1e-12);
+    }
+
     TEST(VehicleModelTest, GimbalRotationKeepsReferenceObservationAndVelocity) {
         // IMU 在 pitch 轴上 云台转动会改变 IMU 姿态 但不应改变参考系中的同一物理目标
         VehicleState state;
         state.center_m = {3.0, 0.4, 1.0};
-        state.radius_m = 0.2;
+        state.radius_forward_m = 0.2;
+        state.radius_lateral_m = 0.2;
         state.yaw_rad = 0.3;
         const auto armors = generate_vehicle_armors(state);
         TrackerFrameTransform first;
@@ -168,7 +185,8 @@ namespace auto_aim {
     TEST(VehicleModelTest, FitsCenterAndYawFromAssociatedPlatePositionsAndNormals) {
         VehicleState estimate;
         estimate.center_m = {2, 0, 0};
-        estimate.radius_m = 0.2;
+        estimate.radius_forward_m = 0.2;
+        estimate.radius_lateral_m = 0.2;
         estimate.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
         VehicleState actual = estimate;
         actual.center_m = {2.1, 0.02, 0};
@@ -189,10 +207,37 @@ namespace auto_aim {
         EXPECT_EQ(generate_vehicle_armors(updated).size(), 4U);
     }
 
+    TEST(VehicleModelTest, EstimatesForwardAndLateralRadiiFromTwoPlates) {
+        VehicleState truth;
+        truth.center_m = {2.0, 0.3, 0};
+        truth.radius_forward_m = 0.24;
+        truth.radius_lateral_m = 0.17;
+        truth.yaw_rad = 0.4;
+        truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
+        const auto truth_armors = generate_vehicle_armors(truth);
+
+        // 前后板和左右板同时可见 中心与两个半径可联立求解
+        VehicleState estimate = truth;
+        estimate.radius_forward_m = 0.2;
+        estimate.radius_lateral_m = 0.2;
+        const std::vector<VehicleObservation> observations{
+            observation_from(truth_armors[0]), observation_from(truth_armors[1])};
+        for (int frame = 0; frame < 30; ++frame) {
+            const auto associations = associate_vehicle_armors(estimate, observations, 0.5, 0.5);
+            ASSERT_EQ(associations.size(), 2U) << "frame " << frame;
+            estimate = update_vehicle(estimate, observations, associations,
+                                      estimate.sampled_at + 10ms, 1.0, 0.0);
+        }
+        EXPECT_NEAR(estimate.radius_forward_m, 0.24, 2e-3);
+        EXPECT_NEAR(estimate.radius_lateral_m, 0.17, 2e-3);
+        EXPECT_NEAR(cv::norm(estimate.center_m - truth.center_m), 0, 2e-3);
+    }
+
     TEST(VehicleModelTest, ObservedVehicleTiltPropagatesToAllFourArmors) {
         VehicleState actual;
         actual.center_m = {2.0, -0.3, 1.1};
-        actual.radius_m = 0.23;
+        actual.radius_forward_m = 0.23;
+        actual.radius_lateral_m = 0.21;
         actual.yaw_rad = 0.32;
         actual.pitch_rad = 0.12;
         actual.roll_rad = -0.08;
@@ -222,7 +267,8 @@ namespace auto_aim {
 
     TEST(VehicleModelTest, RejectsNonFourArmorLayouts) {
         VehicleState state;
-        state.radius_m = 0.2;
+        state.radius_forward_m = 0.2;
+        state.radius_lateral_m = 0.2;
         state.armor_count = 3;
         EXPECT_THROW(generate_vehicle_armors(state), std::invalid_argument);
         TrackedTarget selected;
@@ -235,7 +281,8 @@ namespace auto_aim {
 
     TEST(VehicleModelTest, PreservesYawContinuityAcrossPi) {
         VehicleState state;
-        state.radius_m = 0.2;
+        state.radius_forward_m = 0.2;
+        state.radius_lateral_m = 0.2;
         state.yaw_rad = std::numbers::pi - 0.01;
         state.yaw_rate_radps = 1;
         state.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
@@ -256,14 +303,16 @@ namespace auto_aim {
     TEST(VehicleModelTest, SinglePlateObservationDoesNotPerturbUnobservedGeometry) {
         VehicleState state;
         state.center_m = {2, 0, 0};
-        state.radius_m = 0.2;
+        state.radius_forward_m = 0.2;
+        state.radius_lateral_m = 0.2;
         state.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
         const auto armor = generate_vehicle_armors(state)[0];
         const auto next = update_vehicle(state, {observation_from(armor)}, {{0, 0}},
                                          state.sampled_at + 100ms, 0.5, 0.0);
         EXPECT_NEAR(next.yaw_rad, state.yaw_rad, 1e-12);
         EXPECT_NEAR(cv::norm(next.center_m - state.center_m), 0, 1e-12);
-        EXPECT_NEAR(next.radius_m, state.radius_m, 1e-12);
+        EXPECT_NEAR(next.radius_forward_m, state.radius_forward_m, 1e-12);
+        EXPECT_NEAR(next.radius_lateral_m, state.radius_lateral_m, 1e-12);
         EXPECT_EQ(generate_vehicle_armors(next).size(), 4U);
     }
 
@@ -271,7 +320,8 @@ namespace auto_aim {
         VehicleState truth;
         truth.center_m = {3.0, 0.5, 0};
         truth.velocity_mps = {0.6, 0.2, 0};
-        truth.radius_m = 0.2;
+        truth.radius_forward_m = 0.2;
+        truth.radius_lateral_m = 0.2;
         truth.yaw_rad = std::numbers::pi - 0.15;
         truth.yaw_rate_radps = 2.5;
         truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
@@ -317,7 +367,8 @@ namespace auto_aim {
         VehicleState truth;
         truth.center_m = {2.5, 0, 0};
         truth.velocity_mps = {2.0, 0, 0};
-        truth.radius_m = 0.2;
+        truth.radius_forward_m = 0.2;
+        truth.radius_lateral_m = 0.2;
         truth.yaw_rad = 0;
         truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
         const auto armors = generate_vehicle_armors(truth);

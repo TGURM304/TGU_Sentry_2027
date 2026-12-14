@@ -246,10 +246,12 @@ namespace auto_aim {
                 cv::putText(image_canvas, "PNP orange   MODEL cyan   PRED magenta",
                             {15, 27}, cv::FONT_HERSHEY_SIMPLEX, 0.42,
                             cv::Scalar(235, 235, 235), 1, cv::LINE_AA);
-                const std::string model_info = snapshot.model_radius_m &&
-                    snapshot.model_yaw_rate_radps
-                    ? cv::format("%zu boards   R %.2fm   yaw %.1fdeg/s",
-                                 snapshot.model_armors.size(), *snapshot.model_radius_m,
+                const std::string model_info = snapshot.model_radius_forward_m &&
+                    snapshot.model_radius_lateral_m && snapshot.model_yaw_rate_radps
+                    ? cv::format("%zu boards   Rf %.2fm   Rl %.2fm   yaw %.1fdeg/s",
+                                 snapshot.model_armors.size(),
+                                 *snapshot.model_radius_forward_m,
+                                 *snapshot.model_radius_lateral_m,
                                  *snapshot.model_yaw_rate_radps * 180 / CV_PI)
                     : "MODEL N/A";
                 cv::putText(image_canvas, model_info, {15, 52},

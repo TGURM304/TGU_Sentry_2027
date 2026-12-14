@@ -24,7 +24,9 @@ namespace auto_aim {
         double pitch_rad = 0;
         double roll_rad = 0;
         double yaw_rate_radps = 0;
-        double radius_m = 0;
+        // 前后板和左右板分别到整车中心的距离 从配置初值开始由多板观测在线估计
+        double radius_forward_m = 0.2;
+        double radius_lateral_m = 0.2;
         std::size_t armor_count = 4;
         TrackerClock::time_point sampled_at{};
     };
@@ -50,7 +52,8 @@ namespace auto_aim {
 
     struct VehicleLayout {
         std::size_t armor_count = 4;
-        double radius_m = 0.2;
+        // 前后和左右半径共用的初始值 单板观测无法修正 双板关联后开始估计
+        double initial_radius_m = 0.2;
     };
 
     struct VehicleTrack {
@@ -82,8 +85,10 @@ namespace auto_aim {
         VehicleLayout layout, TrackerClock::time_point sampled_at,
         double max_match_distance_m, std::chrono::milliseconds lost_timeout,
         double position_gain = 0.7, double velocity_smoothing = 0.05,
-        double max_velocity_mps = 8.0, double max_angular_rate_radps = 12.0);
+        double radius_smoothing = 0.3, double max_velocity_mps = 8.0,
+        double max_angular_rate_radps = 12.0);
     // 位置按 position_gain 修正 速度和角速度按残差时间导数修正
+    // 两块以上关联板同时解算前后和左右半径 按 radius_smoothing 缓慢融合
     // yaw 残差按最大角速度限制 避免换板或解算跳变时整车模型跳动
     VehicleState update_vehicle(const VehicleState &previous,
                                 const std::vector<VehicleObservation> &observations,
@@ -91,6 +96,7 @@ namespace auto_aim {
                                 TrackerClock::time_point sampled_at,
                                 double position_gain = 0.7,
                                 double velocity_smoothing = 0.05,
+                                double radius_smoothing = 0.3,
                                 double max_velocity_mps = 8.0,
                                 double max_angular_rate_radps = 12.0);
 } // namespace auto_aim

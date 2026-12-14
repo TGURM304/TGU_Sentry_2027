@@ -169,7 +169,8 @@ namespace auto_aim {
         const AimSolver solver(config);
         VehicleState vehicle;
         vehicle.center_m = {10, 0, 0};
-        vehicle.radius_m = 0.2;
+        vehicle.radius_forward_m = 0.2;
+        vehicle.radius_lateral_m = 0.2;
         vehicle.yaw_rad = std::numbers::pi;
         vehicle.yaw_rate_radps = std::numbers::pi;
         vehicle.sampled_at = std::chrono::steady_clock::time_point{} +
@@ -198,7 +199,8 @@ namespace auto_aim {
         const AimSolver solver(config);
         VehicleState vehicle;
         vehicle.center_m = {10, 0, 0};
-        vehicle.radius_m = 0.2;
+        vehicle.radius_forward_m = 0.2;
+        vehicle.radius_lateral_m = 0.2;
         vehicle.yaw_rad = std::numbers::pi;
         vehicle.sampled_at = std::chrono::steady_clock::time_point{} +
                              std::chrono::seconds{1};

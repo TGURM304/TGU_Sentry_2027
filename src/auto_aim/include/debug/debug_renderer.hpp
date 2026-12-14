@@ -36,7 +36,8 @@ namespace auto_aim {
         std::vector<DebugModelArmor> model_armors;
         std::optional<DebugModelArmor> predicted_armor;
         std::optional<double> prediction_horizon_s;
-        std::optional<double> model_radius_m, model_yaw_rate_radps;
+        std::optional<double> model_radius_forward_m, model_radius_lateral_m;
+        std::optional<double> model_yaw_rate_radps;
     };
 
     // 输入为图像时刻的相机机体系位置 X 前 Y 左 Z 上

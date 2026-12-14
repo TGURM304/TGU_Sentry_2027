@@ -136,6 +136,8 @@ namespace auto_aim {
                     declare_parameter("tracker_position_gain", 0.7, descriptor);
             tracker_config.velocity_smoothing =
                     declare_parameter("tracker_velocity_smoothing", 0.05, descriptor);
+            tracker_config.radius_smoothing =
+                    declare_parameter("tracker_radius_smoothing", 0.3, descriptor);
             tracker_config.max_velocity_mps =
                     declare_parameter("tracker_max_velocity_mps", 8.0, descriptor);
             tracker_config.switch_margin_m =
@@ -547,13 +549,14 @@ namespace auto_aim {
                     const double image_age_s = std::chrono::duration<double>(
                         SteadyClock::now() - image->camera.received_at).count();
                     VehicleLayout layout;
-                    layout.radius_m = vehicle_radius_m_;
+                    layout.initial_radius_m = vehicle_radius_m_;
                     // 选中的单板轨迹丢失时整车状态仍按模型预测到丢失超时
                     vehicle_track_ = track_vehicle(
                         vehicle_track_, selected_target, pnp_observations,
                         tracker_transform, layout, image->camera.received_at,
                         vehicle_match_distance_m_, tracker_config_.lost_timeout,
                         tracker_config_.position_gain, tracker_config_.velocity_smoothing,
+                        tracker_config_.radius_smoothing,
                         tracker_config_.max_velocity_mps,
                         tracker_config_.max_angular_rate_radps);
                     std::optional<std::size_t> predicted_armor_number;
@@ -699,7 +702,10 @@ namespace auto_aim {
                                     for (const auto &armor :
                                          generate_vehicle_armors(vehicle_track_->state))
                                         snapshot.model_armors.push_back(make_overlay(armor));
-                                    snapshot.model_radius_m = vehicle_track_->state.radius_m;
+                                    snapshot.model_radius_forward_m =
+                                        vehicle_track_->state.radius_forward_m;
+                                    snapshot.model_radius_lateral_m =
+                                        vehicle_track_->state.radius_lateral_m;
                                     snapshot.model_yaw_rate_radps =
                                         vehicle_track_->state.yaw_rate_radps;
                                     if (aim_message.lead_valid &&
