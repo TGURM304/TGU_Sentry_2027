@@ -52,7 +52,7 @@ namespace auto_aim {
         EXPECT_EQ(output.at<cv::Vec3b>(0, 0), cv::Vec3b(19, 22, 27));
     }
 
-    TEST(DebugRenderer, MarksOutwardDepthAndProjectsRightUpAxes) {
+    TEST(DebugRenderer, ProjectsMotionDirectionAndScalesLengthBySpeed) {
         DebugRendererConfig config{640, 160};
         config.camera_matrix = {600, 0, 320, 0, 600, 240, 0, 0, 1};
         DebugRenderer renderer(config);
@@ -60,29 +60,24 @@ namespace auto_aim {
         DebugSnapshot snapshot;
         snapshot.camera_connected = true;
         snapshot.stale = false;
-
-        // 装甲板绕光学 Y 轴转 30 度，局部 Y 朝右，Z 朝上
-        const double c = std::sqrt(3.0) / 2.0;
-        const cv::Matx33d rotation_optical(c, 0, 0.5, 0, 1, 0, -0.5, 0, c);
-        const cv::Matx33d optical_to_camera(0, 0, 1, -1, 0, 0, 0, -1, 0);
-        ArmorPose pose;
-        pose.position_camera_m = {1, 0, 0};
-        const cv::Matx33d pnp_from_armor(0, 1, 0, 0, 0, -1, -1, 0, 0);
-        cv::Rodrigues(optical_to_camera * rotation_optical * pnp_from_armor, pose.rotation_vector);
         cv::Mat output;
-        renderer.render(image, {}, {pose}, snapshot, output);
-        EXPECT_EQ(output.at<cv::Vec3b>(240, 320), cv::Vec3b(0, 0, 255));
-        EXPECT_EQ(output.at<cv::Vec3b>(240, 333), cv::Vec3b(0, 255, 0));
-        EXPECT_EQ(output.at<cv::Vec3b>(225, 320), cv::Vec3b(255, 0, 0));
-        EXPECT_EQ(cv::countNonZero(image.reshape(1)), 0);
 
-        // 缩放后的坐标轴应与相机图像使用相同比例
-        config.image_width = 320;
-        DebugRenderer scaled_renderer(config);
-        scaled_renderer.render(image, {}, {pose}, snapshot, output);
-        EXPECT_EQ(output.at<cv::Vec3b>(120, 160), cv::Vec3b(0, 0, 255));
-        EXPECT_EQ(output.at<cv::Vec3b>(120, 166), cv::Vec3b(0, 255, 0));
-        EXPECT_EQ(output.at<cv::Vec3b>(112, 160), cv::Vec3b(255, 0, 0));
+        // 相机机体系 Y 向左 Z 向上 箭头长度随三维速度线性增加
+        snapshot.selected_motion = DebugMotion{{2, 0, 0}, {0, 1, 0}};
+        renderer.render(image, {}, {}, snapshot, output);
+        EXPECT_EQ(output.at<cv::Vec3b>(240, 310), cv::Vec3b(50, 240, 250));
+        EXPECT_EQ(output.at<cv::Vec3b>(240, 290), cv::Vec3b(0, 0, 0));
+        snapshot.selected_motion->velocity_camera_mps = {0, 2, 0};
+        renderer.render(image, {}, {}, snapshot, output);
+        EXPECT_EQ(output.at<cv::Vec3b>(240, 290), cv::Vec3b(50, 240, 250));
+
+        snapshot.selected_motion->velocity_camera_mps = {0, 0, 1};
+        renderer.render(image, {}, {}, snapshot, output);
+        EXPECT_EQ(output.at<cv::Vec3b>(230, 320), cv::Vec3b(50, 240, 250));
+        snapshot.selected_motion->velocity_camera_mps = {0, 0, 0};
+        renderer.render(image, {}, {}, snapshot, output);
+        EXPECT_EQ(output.at<cv::Vec3b>(230, 320), cv::Vec3b(0, 0, 0));
+        EXPECT_EQ(cv::countNonZero(image.reshape(1)), 0);
     }
 
     TEST(DebugRenderer, SeparatesModelAndFutureOutlineFromObservation) {
@@ -141,7 +136,7 @@ namespace auto_aim {
         EXPECT_GT(top_edge[2], 200);
     }
 
-    TEST(DebugRenderer, OutwardMarkerRemainsStableAcrossYawWrap) {
+    TEST(DebugRenderer, CuboidCenterHasNoCoordinateAxesAcrossYawWrap) {
         DebugRendererConfig config{640, 160};
         config.camera_matrix = {600, 0, 320, 0, 600, 240, 0, 0, 1};
         DebugRenderer renderer(config);
@@ -160,7 +155,7 @@ namespace auto_aim {
             pose.position_camera_m = {1, 0, 0};
             cv::Rodrigues(rotation, pose.rotation_vector);
             renderer.render(image, {}, {pose}, snapshot, output);
-            EXPECT_EQ(output.at<cv::Vec3b>(240, 320), cv::Vec3b(0, 0, 255));
+            EXPECT_EQ(output.at<cv::Vec3b>(240, 320), cv::Vec3b(0, 0, 0));
             EXPECT_EQ(output.at<cv::Vec3b>(240, 310), cv::Vec3b(0, 0, 0));
         }
     }

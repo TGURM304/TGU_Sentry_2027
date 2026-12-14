@@ -129,6 +129,9 @@ detector:
   device: GPU
   confidence_threshold: 0.8
   nms_threshold: 0.3
+  # 网络角点送入 PnP 前用灯条图像二次精修，阈值用于三通道最大值二值化
+  corner_refine_enabled: true
+  corner_refine_threshold: 150
 
 motion_control:
   request_timeout_ms: 200

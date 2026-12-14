@@ -233,6 +233,97 @@ namespace auto_aim {
         EXPECT_NEAR(cv::norm(estimate.center_m - truth.center_m), 0, 2e-3);
     }
 
+    // 左右两组板与前后两组板可以存在高度差 0 号和 2 号板保持中心高度
+    TEST(VehicleModelTest, GeneratesPlateGroupHeightOffset) {
+        VehicleState state;
+        state.center_m = {1, 2, 0};
+        state.radius_forward_m = 0.24;
+        state.radius_lateral_m = 0.17;
+        state.height_offset_m = 0.06;
+        state.yaw_rad = 0.2;
+        const auto armors = generate_vehicle_armors(state);
+        ASSERT_EQ(armors.size(), 4U);
+        EXPECT_NEAR(armors[0].position_m[2], state.center_m[2], 1e-12);
+        EXPECT_NEAR(armors[2].position_m[2], state.center_m[2], 1e-12);
+        EXPECT_NEAR(armors[1].position_m[2], state.center_m[2] + 0.06, 1e-12);
+        EXPECT_NEAR(armors[3].position_m[2], state.center_m[2] + 0.06, 1e-12);
+    }
+
+    // 两组板同时可见时 高度差和中心可以联立解出
+    TEST(VehicleModelTest, EstimatesHeightOffsetFromBothPlateGroups) {
+        VehicleState truth;
+        truth.center_m = {2.0, 0.3, 0.2};
+        truth.radius_forward_m = 0.24;
+        truth.radius_lateral_m = 0.17;
+        truth.height_offset_m = 0.06;
+        truth.yaw_rad = 0.4;
+        truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
+        const auto truth_armors = generate_vehicle_armors(truth);
+
+        VehicleState estimate = truth;
+        estimate.height_offset_m = 0;
+        const std::vector<VehicleObservation> observations{
+            observation_from(truth_armors[0]), observation_from(truth_armors[1])};
+        for (int frame = 0; frame < 30; ++frame) {
+            const auto associations = associate_vehicle_armors(estimate, observations, 0.5, 0.5);
+            ASSERT_EQ(associations.size(), 2U) << "frame " << frame;
+            estimate = update_vehicle(estimate, observations, associations,
+                                      estimate.sampled_at + 10ms, 1.0, 0.0);
+        }
+        EXPECT_NEAR(estimate.height_offset_m, 0.06, 2e-3);
+        EXPECT_NEAR(cv::norm(estimate.center_m - truth.center_m), 0, 2e-3);
+    }
+
+    // 只看见一组板时高度差不可观测 不能因为单组板而漂移
+    TEST(VehicleModelTest, SinglePlateGroupKeepsHeightOffset) {
+        VehicleState truth;
+        truth.center_m = {2.0, 0.3, 0.2};
+        truth.height_offset_m = 0.06;
+        truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
+        const auto truth_armors = generate_vehicle_armors(truth);
+        VehicleState estimate = truth;
+        const std::vector<VehicleObservation> observations{
+            observation_from(truth_armors[0]), observation_from(truth_armors[2])};
+        const auto associations = associate_vehicle_armors(estimate, observations, 0.5, 0.5);
+        ASSERT_EQ(associations.size(), 2U);
+        const auto updated = update_vehicle(estimate, observations, associations,
+                                            estimate.sampled_at + 100ms, 1.0, 0.0);
+        EXPECT_NEAR(updated.height_offset_m, 0.06, 1e-12);
+    }
+
+    // 重投影误差大的板对姿态修正的权重更小 不能把整车 yaw 拉偏
+    TEST(VehicleModelTest, DownweightsNoisyObservation) {
+        VehicleState truth;
+        truth.center_m = {2.0, 0.0, 0};
+        truth.radius_forward_m = 0.24;
+        truth.radius_lateral_m = 0.17;
+        truth.yaw_rad = 0.3;
+        truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
+        const auto truth_armors = generate_vehicle_armors(truth);
+
+        auto clean = observation_from(truth_armors[0]);
+        clean.reprojection_rms_px = 0.5;
+        // 另一块板姿态偏了 0.5 弧度 并且重投影误差接近门限
+        auto noisy = observation_from(truth_armors[1]);
+        noisy.rotation_reference_armor =
+                rotation_z(0.5) * truth_armors[1].rotation_reference_armor;
+        noisy.reprojection_rms_px = 6.0;
+
+        const auto update_with = [&](const std::vector<VehicleObservation> &observations) {
+            VehicleState estimate = truth;
+            estimate.sampled_at = truth.sampled_at;
+            return update_vehicle(estimate, observations,
+                                  {{0, 0}, {1, 1}}, truth.sampled_at + 100ms, 1.0, 0.0);
+        };
+        const auto weighted = update_with({clean, noisy});
+        auto equal_noise = noisy;
+        equal_noise.reprojection_rms_px = 0.5;
+        const auto unweighted = update_with({clean, equal_noise});
+
+        EXPECT_NEAR(weighted.yaw_rad, truth.yaw_rad, 0.05);
+        EXPECT_GT(std::abs(unweighted.yaw_rad - truth.yaw_rad), 0.15);
+    }
+
     TEST(VehicleModelTest, ObservedVehicleTiltPropagatesToAllFourArmors) {
         VehicleState actual;
         actual.center_m = {2.0, -0.3, 1.1};

@@ -11,6 +11,8 @@
 #include <opencv2/imgproc.hpp>
 #include <openvino/core/preprocess/pre_post_process.hpp>
 
+#include "detector/corner_refiner.hpp"
+
 namespace auto_aim {
     NeuralDetector::NeuralDetector(DetectorConfig config) : config_(std::move(config)) {
         if (!(config_.confidence_threshold > 0 && config_.confidence_threshold < 1) ||
@@ -115,8 +117,12 @@ namespace auto_aim {
         resized_.setTo(cv::Scalar::all(config_.padding_value));
         cv::resize(image, resized_(cv::Rect(pad_x, pad_y, width, height)), {width, height});
         request_.infer();
-        return decode_output(request_.get_output_tensor(), static_cast<double>(width) / image.cols,
-                             static_cast<double>(height) / image.rows, pad_x, pad_y);
+        auto detections = decode_output(request_.get_output_tensor(),
+                                        static_cast<double>(width) / image.cols,
+                                        static_cast<double>(height) / image.rows, pad_x, pad_y);
+        // 网络给出的角点偏差几像素就会让斜视姿态明显波动 先按灯条图像二次精修
+        refine_detections(image, detections, config_.corner_refine);
+        return detections;
     }
 
     std::vector<ArmorDetection> NeuralDetector::decode_output(ov::Tensor output, double scale_x,

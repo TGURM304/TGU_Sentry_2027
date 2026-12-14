@@ -102,6 +102,13 @@ namespace auto_aim {
             config.nms_threshold = static_cast<float>(declare_parameter(
                 "detector_nms_threshold", static_cast<double>(config.nms_threshold),
                 descriptor));
+            // 灯条二次精修的开关和二值化阈值 灯条长短边比等固定判据由检测器内部给出
+            config.corner_refine.enabled =
+                    declare_parameter("detector_corner_refine_enabled",
+                                      config.corner_refine.enabled, descriptor);
+            config.corner_refine.threshold =
+                    static_cast<int>(declare_parameter("detector_corner_refine_threshold",
+                                                       config.corner_refine.threshold, descriptor));
             detector_ = make_detector(config);
             device_ = config.device;
             PoseSolverConfig pose_config;
@@ -551,8 +558,9 @@ namespace auto_aim {
                     VehicleLayout layout;
                     layout.initial_radius_m = vehicle_radius_m_;
                     // 选中的单板轨迹丢失时整车状态仍按模型预测到丢失超时
+                    // 已匹配单板改用轨迹里选过候选解并限幅后的姿态 与单板输出保持一致
                     vehicle_track_ = track_vehicle(
-                        vehicle_track_, selected_target, pnp_observations,
+                        vehicle_track_, selected_target, tracking.observed_armors,
                         tracker_transform, layout, image->camera.received_at,
                         vehicle_match_distance_m_, tracker_config_.lost_timeout,
                         tracker_config_.position_gain, tracker_config_.velocity_smoothing,
@@ -700,8 +708,23 @@ namespace auto_aim {
                                         return overlay;
                                     };
                                     for (const auto &armor :
-                                         generate_vehicle_armors(vehicle_track_->state))
-                                        snapshot.model_armors.push_back(make_overlay(armor));
+                                         generate_vehicle_armors(vehicle_track_->state)) {
+                                        auto overlay = make_overlay(armor);
+                                        if (armor.number == vehicle_track_->armor_number) {
+                                            const cv::Vec3d offset = armor.position_m -
+                                                vehicle_track_->state.center_m;
+                                            const cv::Vec3d velocity_reference =
+                                                vehicle_track_->state.velocity_mps +
+                                                vehicle_track_->state.yaw_rate_radps *
+                                                cv::Vec3d(-offset[1], offset[0], 0);
+                                            snapshot.selected_motion = DebugMotion{
+                                                selected->observed
+                                                    ? selected->last_armor.position_camera_m
+                                                    : overlay.center_camera_m,
+                                                rotation_camera_reference * velocity_reference};
+                                        }
+                                        snapshot.model_armors.push_back(std::move(overlay));
+                                    }
                                     snapshot.model_radius_forward_m =
                                         vehicle_track_->state.radius_forward_m;
                                     snapshot.model_radius_lateral_m =

@@ -13,6 +13,7 @@ namespace auto_aim {
         constexpr double kMaxYawGateRad = 1.4;
         constexpr double kMinRadiusM = 0.05;
         constexpr double kMaxRadiusM = 0.5;
+        constexpr double kMaxHeightOffsetM = 0.2;
 
         cv::Matx33d yaw_rotation(double yaw) {
             const double c = std::cos(yaw);
@@ -68,7 +69,9 @@ namespace auto_aim {
             const double offset = 2 * std::numbers::pi * static_cast<double>(number) /
                                   static_cast<double>(state.armor_count);
             const double radius = armor_radius(state, number);
-            return {radius * std::cos(offset), radius * std::sin(offset), 0};
+            // 奇数组板在左后方向 与前后两组板存在固定高度差
+            const double height = number % 2 == 1 ? state.height_offset_m : 0;
+            return {radius * std::cos(offset), radius * std::sin(offset), height};
         }
 
         // 选中板在模型中的板号 相邻板交界处保持上一帧板号避免来回切换
@@ -105,7 +108,8 @@ namespace auto_aim {
                 transform.rotation_reference_imu * transform.position_imu_camera_m,
             std::atan2(normal[1], normal[0]),
             normal,
-            rotation_reference_armor
+            rotation_reference_armor,
+            armor.reprojection_rms_px
         };
     }
 
@@ -194,8 +198,16 @@ namespace auto_aim {
         VehicleState result = predicted;
         if (associations.empty()) return result;
 
-        // 由关联板法向还原车身姿态 yaw 相对预测值展开以跨越 ±π
+        // 观测噪声由 PnP 重投影误差给出 误差越大该板对整车状态的修正权重越小
+        const auto observation_weight = [&](std::size_t observation_index) {
+            const double sigma = std::clamp(
+                observations[observation_index].reprojection_rms_px, 0.5, 6.0);
+            return 1.0 / (sigma * sigma);
+        };
+
+        // 由关联板法向还原车身姿态 yaw 相对预测值展开以跨越 ±π 多板按噪声加权平均
         cv::Vec3d measured_attitude{0, 0, 0};
+        double weight_sum = 0;
         for (const auto &association : associations) {
             const double offset = 2 * std::numbers::pi *
                 static_cast<double>(association.armor_number) / 4;
@@ -204,11 +216,13 @@ namespace auto_aim {
                 yaw_rotation(offset) * plate_tilt_rotation();
             const cv::Vec3d attitude = euler_zyx(
                 observation.rotation_reference_armor * local_armor_rotation.t());
-            measured_attitude[0] += unwrap_yaw(attitude[0], predicted.yaw_rad);
-            measured_attitude[1] += attitude[1];
-            measured_attitude[2] += attitude[2];
+            const double weight = observation_weight(association.observation_index);
+            weight_sum += weight;
+            measured_attitude[0] += weight * unwrap_yaw(attitude[0], predicted.yaw_rad);
+            measured_attitude[1] += weight * attitude[1];
+            measured_attitude[2] += weight * attitude[2];
         }
-        measured_attitude *= 1.0 / static_cast<double>(associations.size());
+        measured_attitude *= 1.0 / weight_sum;
         const double gain = std::clamp(position_gain, 0.0, 1.0);
         const double yaw_limit = max_angular_rate_radps * elapsed;
         const double yaw_innovation = std::clamp(
@@ -226,9 +240,11 @@ namespace auto_aim {
             else lateral_seen = true;
         }
         if (associations.size() >= 2) {
-            // 未知量为中心三个分量和可观测的半径 单板时半径不可观测 只沿用预测值
+            // 未知量为中心三个分量 可观测的半径和两组板的高度差 单板时这些量都不可观测
+            const bool both_groups = forward_seen && lateral_seen;
             const int lateral_column = 3 + (forward_seen ? 1 : 0);
-            const int columns = 3 + (forward_seen ? 1 : 0) + (lateral_seen ? 1 : 0);
+            const int height_column = lateral_column + (lateral_seen ? 1 : 0);
+            const int columns = height_column + (both_groups ? 1 : 0);
             const int rows = 3 * static_cast<int>(associations.size());
             cv::Mat design(rows, columns, CV_64F, cv::Scalar(0));
             cv::Mat targets(rows, 1, CV_64F);
@@ -238,15 +254,20 @@ namespace auto_aim {
                     static_cast<double>(associations[i].armor_number) / 4;
                 const cv::Vec3d radial = updated_rotation *
                     cv::Vec3d(std::cos(offset), std::sin(offset), 0);
+                // 按观测噪声开方加权 等价于让重投影误差小的板主导解算
+                const double weight = std::sqrt(observation_weight(associations[i].observation_index));
                 for (int axis = 0; axis < 3; ++axis) {
                     const int row = 3 * static_cast<int>(i) + axis;
-                    design.at<double>(row, axis) = 1;
+                    design.at<double>(row, axis) = weight;
                     if (associations[i].armor_number % 2 == 0)
-                        design.at<double>(row, 3) = radial[axis];
+                        design.at<double>(row, 3) = weight * radial[axis];
                     else
-                        design.at<double>(row, lateral_column) = radial[axis];
-                    targets.at<double>(row, 0) = observation.position_m[axis];
+                        design.at<double>(row, lateral_column) = weight * radial[axis];
+                    targets.at<double>(row, 0) = weight * observation.position_m[axis];
                 }
+                // 左右两组板的 z 相差一个高度差 只有两组都出现时该列才有解
+                if (both_groups && associations[i].armor_number % 2 == 1)
+                    design.at<double>(3 * static_cast<int>(i) + 2, height_column) = weight;
             }
             cv::Mat solution;
             if (cv::solve(design, targets, solution, cv::DECOMP_SVD)) {
@@ -254,9 +275,12 @@ namespace auto_aim {
                     ? solution.at<double>(3, 0) : predicted.radius_forward_m;
                 const double solved_lateral = lateral_seen
                     ? solution.at<double>(lateral_column, 0) : predicted.radius_lateral_m;
-                // 解算半径超出物理范围时视为噪声 保留预测值
+                const double solved_height = both_groups
+                    ? solution.at<double>(height_column, 0) : predicted.height_offset_m;
+                // 解算几何量超出物理范围时视为噪声 保留预测值
                 if (solved_forward > kMinRadiusM && solved_forward < kMaxRadiusM &&
-                    solved_lateral > kMinRadiusM && solved_lateral < kMaxRadiusM) {
+                    solved_lateral > kMinRadiusM && solved_lateral < kMaxRadiusM &&
+                    std::abs(solved_height) < kMaxHeightOffsetM) {
                     const double radius_gain = std::clamp(radius_smoothing, 0.0, 1.0);
                     if (forward_seen)
                         result.radius_forward_m +=
@@ -264,6 +288,9 @@ namespace auto_aim {
                     if (lateral_seen)
                         result.radius_lateral_m +=
                             radius_gain * (solved_lateral - result.radius_lateral_m);
+                    if (both_groups)
+                        result.height_offset_m +=
+                            radius_gain * (solved_height - result.height_offset_m);
                 }
             }
         }

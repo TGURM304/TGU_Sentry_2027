@@ -18,6 +18,11 @@ namespace auto_aim {
         bool selected = false;
     };
 
+    struct DebugMotion {
+        cv::Vec3d center_camera_m;
+        cv::Vec3d velocity_camera_mps;
+    };
+
     struct DebugSnapshot {
         bool camera_connected = false, stale = true;
         std::optional<bool> imu_available, extrinsics_available;
@@ -38,6 +43,8 @@ namespace auto_aim {
         std::optional<double> prediction_horizon_s;
         std::optional<double> model_radius_forward_m, model_radius_lateral_m;
         std::optional<double> model_yaw_rate_radps;
+        // 当前选中装甲板中心及瞬时速度 均为图像时刻相机机体系
+        std::optional<DebugMotion> selected_motion;
     };
 
     // 输入为图像时刻的相机机体系位置 X 前 Y 左 Z 上

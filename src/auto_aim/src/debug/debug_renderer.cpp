@@ -80,13 +80,8 @@ namespace auto_aim {
             }
             cv::Mat image_canvas = canvas(cv::Rect(0, 0, config_.image_width, height));
             // 前表面 X 为零，背表面沿装甲板局部负 X 延伸
-            std::vector<cv::Point3d> geometry(11);
+            std::vector<cv::Point3d> geometry(8);
             const cv::Matx33d camera_to_optical(0, -1, 0, 0, 0, -1, 1, 0, 0);
-            const std::array<cv::Scalar, 2> axis_colors = {
-                cv::Scalar(0, 255, 0),
-                cv::Scalar(255, 0, 0)
-            };
-            const std::array<const char *, 2> axis_names = {"Y", "Z"};
             const cv::Scalar front_color(0, 190, 255);
             const cv::Scalar back_color(190, 135, 75);
             const cv::Scalar depth_color(150, 170, 190);
@@ -109,9 +104,6 @@ namespace auto_aim {
                 geometry[5] = {back, half_width, half_height};
                 geometry[6] = {back, half_width, -half_height};
                 geometry[7] = {back, -half_width, -half_height};
-                geometry[8] = {0, 0, 0};
-                geometry[9] = {0, 0.05, 0};
-                geometry[10] = {0, 0, 0.05};
 
                 // 位姿保存于前左上相机系，投影前转换回 OpenCV 光学坐标系
                 cv::Matx33d rotation_camera;
@@ -131,7 +123,7 @@ namespace auto_aim {
                     cv::projectPoints(geometry, rotation_vector, translation_optical,
                                       config_.camera_matrix, config_.distortion,
                                       projected_geometry);
-                    std::array<cv::Point, 11> pixels;
+                    std::array<cv::Point, 8> pixels;
                     bool drawable = true;
                     for (std::size_t i = 0; i < pixels.size(); ++i) {
                         const double x = projected_geometry[i].x * sx;
@@ -155,22 +147,6 @@ namespace auto_aim {
                         for (int i = 0; i < 4; ++i)
                             cv::line(image_canvas, pixels[i], pixels[(i + 1) % 4], front_color, 2,
                                      cv::LINE_AA);
-                        for (std::size_t i = 0; i < axis_colors.size(); ++i) {
-                            cv::arrowedLine(image_canvas, pixels[8], pixels[i + 9], axis_colors[i],
-                                            2, cv::LINE_AA, 0, 0.2);
-                            cv::putText(image_canvas, axis_names[i],
-                                        pixels[i + 9] + cv::Point(4, -4), cv::FONT_HERSHEY_SIMPLEX,
-                                        0.5, axis_colors[i], 1, cv::LINE_AA);
-                        }
-                        const cv::Scalar outward_color(0, 0, 255);
-                        const int marker_radius = std::max(3, cvRound(6 * sx));
-                        cv::circle(image_canvas, pixels[8], marker_radius, outward_color, 1,
-                                   cv::LINE_AA);
-                        cv::circle(image_canvas, pixels[8], std::max(1, marker_radius / 3),
-                                   outward_color, -1, cv::LINE_AA);
-                        cv::putText(image_canvas, "X OUT",
-                                    pixels[8] + cv::Point(marker_radius + 3, -marker_radius - 3),
-                                    cv::FONT_HERSHEY_SIMPLEX, 0.45, outward_color, 1, cv::LINE_AA);
                     }
                 }
                 for (const auto &point: armor.projected_corners)
@@ -189,6 +165,47 @@ namespace auto_aim {
                     canvas, pose_label,
                     {static_cast<int>(anchor.x * sx), static_cast<int>((anchor.y + 24) * sy)},
                     cv::FONT_HERSHEY_SIMPLEX, 0.45, {255, 255, 255}, 1, cv::LINE_AA);
+            }
+            if (snapshot.selected_motion) {
+                const auto &motion = *snapshot.selected_motion;
+                const double speed = cv::norm(motion.velocity_camera_mps);
+                const cv::Vec3d end = motion.center_camera_m +
+                    motion.velocity_camera_mps * 0.05;
+                if (motion.center_camera_m[0] > 0 && end[0] > 0 &&
+                    std::isfinite(speed) &&
+                    std::all_of(motion.center_camera_m.val,
+                                motion.center_camera_m.val + 3,
+                                [](double value) { return std::isfinite(value); }) &&
+                    std::all_of(end.val, end.val + 3,
+                                [](double value) { return std::isfinite(value); })) {
+                    const cv::Vec3d optical_center = camera_to_optical * motion.center_camera_m;
+                    const cv::Vec3d optical_end = camera_to_optical * end;
+                    std::vector<cv::Point3d> points{
+                        cv::Point3d(optical_center), cv::Point3d(optical_end)};
+                    std::vector<cv::Point2d> projected;
+                    cv::projectPoints(points, cv::Vec3d{}, cv::Vec3d{},
+                                      config_.camera_matrix, config_.distortion, projected);
+                    const cv::Point2d origin(projected[0].x * sx, projected[0].y * sy);
+                    const cv::Point2d direction(projected[1].x * sx - origin.x,
+                                               projected[1].y * sy - origin.y);
+                    if (std::isfinite(origin.x) && std::isfinite(origin.y) &&
+                        std::abs(origin.x) < 1e6 && std::abs(origin.y) < 1e6 &&
+                        std::isfinite(direction.x) && std::isfinite(direction.y)) {
+                        const cv::Scalar color(50, 240, 250);
+                        const cv::Point start(cvRound(origin.x), cvRound(origin.y));
+                        cv::Point tip = start;
+                        // 方向由相机投影给出 长度按三维速度固定比例换算
+                        if (speed >= 0.05 && cv::norm(direction) > 1e-3) {
+                            const double length = speed * 30.0 * config_.image_width / 960;
+                            const cv::Point2d unit = direction * (length / cv::norm(direction));
+                            if (std::abs(unit.x) < 1e6 && std::abs(unit.y) < 1e6) {
+                                tip = {cvRound(origin.x + unit.x), cvRound(origin.y + unit.y)};
+                                cv::arrowedLine(image_canvas, start, tip, color, 2,
+                                                cv::LINE_AA, 0, 0.25);
+                            }
+                        }
+                    }
+                }
             }
             // 模型板位和未来瞄准板使用图像时刻相机坐标系投影
             const auto draw_model = [&](const DebugModelArmor &armor,
@@ -304,6 +321,10 @@ namespace auto_aim {
                             : *snapshot.selected_observed
                                   ? "YES"
                                   : "NO");
+        row("Speed", snapshot.selected_motion
+                ? cv::format("%.2f m/s  yellow",
+                             cv::norm(snapshot.selected_motion->velocity_camera_mps))
+                : "N/A");
         const auto &angles = snapshot.observed_yaw_pitch_rad;
         row("Yaw +left", angles ? cv::format("%+.1f deg", (*angles)[0] * 180 / CV_PI) : "N/A");
         row("Pitch +up", angles ? cv::format("%+.1f deg", (*angles)[1] * 180 / CV_PI) : "N/A");

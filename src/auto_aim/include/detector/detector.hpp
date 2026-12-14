@@ -39,6 +39,25 @@ namespace auto_aim {
         bool score_sigmoid = false;
     };
 
+    // 灯条二次矫正参数 取值参考 sp_vision 的传统方法配置
+    struct CornerRefinerConfig {
+        // 关闭时角点直接使用网络输出
+        bool enabled = false;
+        // 三通道取最大值后做二值化 灯条为高亮区域
+        int threshold = 150;
+        // 灯条长短边比和最短长度 单位为像素
+        double min_lightbar_ratio = 1.5;
+        double max_lightbar_ratio = 20;
+        double min_lightbar_length = 8;
+        // 灯条长轴与图像竖直方向的最大夹角 单位为弧度
+        double max_angle_error_rad = 45.0 * 3.14159265358979323846 / 180.0;
+        // 左右灯条中心到装甲板左右边中点的最大距离 按装甲板宽度归一化
+        double max_center_offset_ratio = 0.5;
+        // 两条灯条长度之比的上限和左右连线与顶边的最大夹角
+        double max_side_ratio = 2.0;
+        double max_roll_error_rad = 25.0 * 3.14159265358979323846 / 180.0;
+    };
+
     struct DetectorConfig {
         std::string model_path;
         std::string device = "GPU";
@@ -49,6 +68,8 @@ namespace auto_aim {
         OutputLayout output;
         float confidence_threshold = 0.8F;
         float nms_threshold = 0.3F;
+        // 网络角点送入 PnP 前用灯条图像信息修正
+        CornerRefinerConfig corner_refine;
         std::vector<std::string> colors;
         std::vector<ArmorClass> classes;
     };

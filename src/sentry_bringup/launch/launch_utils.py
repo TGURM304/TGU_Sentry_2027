@@ -146,6 +146,8 @@ def node_parameters(config, section):
         parameters['detector_device'] = config['detector']['device']
         parameters['detector_confidence_threshold'] = config['detector']['confidence_threshold']
         parameters['detector_nms_threshold'] = config['detector']['nms_threshold']
+        parameters['detector_corner_refine_enabled'] = config['detector'].get('corner_refine_enabled', True)
+        parameters['detector_corner_refine_threshold'] = config['detector'].get('corner_refine_threshold', 150)
     if section == 'camera_calibration':
         directory = Path(parameters['image_directory'])
         if not directory.is_absolute():

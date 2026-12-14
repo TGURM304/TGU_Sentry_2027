@@ -52,6 +52,7 @@ ament_environment_hooks("${CMAKE_CURRENT_BINARY_DIR}/camera_sdk.dsv")
 ament_export_targets(export_auto_aim_camera HAS_LIBRARY_TARGET)
 add_library(auto_aim_detector SHARED
         src/detector/detector.cpp
+        src/detector/corner_refiner.cpp
         src/detector/neural_detector.cpp)
 target_compile_features(auto_aim_detector PUBLIC cxx_std_20)
 target_compile_options(auto_aim_detector PRIVATE -Wall -Wextra -Wpedantic)
@@ -119,6 +120,8 @@ if (BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)
     ament_add_gtest(detector_test test/detector_test.cpp)
     target_link_libraries(detector_test auto_aim_detector)
+    ament_add_gtest(corner_refiner_test test/corner_refiner_test.cpp)
+    target_link_libraries(corner_refiner_test auto_aim_detector)
     ament_add_gtest(pose_solver_test test/pose_solver_test.cpp)
     target_link_libraries(pose_solver_test auto_aim_pose_solver)
     ament_add_gtest(tracker_test test/tracker_test.cpp)
