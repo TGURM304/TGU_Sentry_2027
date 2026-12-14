@@ -190,7 +190,6 @@ namespace motion_control {
                 if (remaining > 0) {
                     message.gimbal_expires_at = expiration(remaining);
                     message.gimbal_reference_time = to_ros_time(request.stamp_ns);
-                    message.gimbal_reference_frame_id = request.reference_frame_id;
                     message.gimbal_valid = true;
                     message.yaw_valid = request.yaw_delta_rad.has_value();
                     message.pitch_valid = request.pitch_delta_rad.has_value();

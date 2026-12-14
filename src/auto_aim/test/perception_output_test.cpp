@@ -45,7 +45,6 @@ namespace {
         EXPECT_EQ(output.header.stamp.nanosec, 456U);
         EXPECT_EQ(output.header.frame_id, "camera");
         EXPECT_TRUE(output.imu_compensated);
-        EXPECT_TRUE(output.has_selected_target);
         EXPECT_EQ(output.selected_track_id, 7U);
         EXPECT_TRUE(output.selected_observed);
         ASSERT_EQ(output.targets.size(), 2U);
@@ -82,7 +81,6 @@ namespace {
         header.frame_id = "camera";
         const auto output = auto_aim::make_perception_output(tracking, header, frame_time, false);
         EXPECT_FALSE(output.imu_compensated);
-        EXPECT_TRUE(output.has_selected_target);
         EXPECT_EQ(output.selected_track_id, 9U);
         EXPECT_FALSE(output.selected_observed);
         ASSERT_EQ(output.targets.size(), 1U);
@@ -100,7 +98,6 @@ namespace {
         const auto output = auto_aim::make_perception_output(
             tracking, header, auto_aim::TrackerClock::time_point{}, false);
         EXPECT_TRUE(output.targets.empty());
-        EXPECT_FALSE(output.has_selected_target);
         EXPECT_EQ(output.selected_track_id, 0U);
         EXPECT_FALSE(output.selected_observed);
         EXPECT_FALSE(output.imu_compensated);

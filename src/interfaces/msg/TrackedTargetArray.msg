@@ -8,6 +8,5 @@ TrackedTarget[] targets
 # true 表示该帧结合图像时刻的 IMU 姿态与相机外参进行旋转补偿
 bool imu_compensated
 # 选中的轨迹可处于短时丢失状态，使用 selected_observed 判断本帧是否实际观测
-bool has_selected_target
 uint64 selected_track_id
 bool selected_observed

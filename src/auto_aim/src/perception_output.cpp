@@ -25,7 +25,6 @@ namespace auto_aim {
         output.imu_compensated = imu_compensated;
         output.targets.reserve(tracking.targets.size());
 
-        bool selected_present = false;
         for (const auto &target: tracking.targets) {
             auto &item = output.targets.emplace_back();
             item.track_id = target.track_id;
@@ -46,13 +45,11 @@ namespace auto_aim {
             item.velocity.z = target.velocity_camera_mps[2];
 
             if (tracking.selected_track_id && *tracking.selected_track_id == target.track_id) {
-                selected_present = true;
+                output.selected_track_id = target.track_id;
                 output.selected_observed = target.observed;
             }
         }
 
-        output.has_selected_target = selected_present;
-        if (selected_present) output.selected_track_id = *tracking.selected_track_id;
         return output;
     }
 } // namespace auto_aim

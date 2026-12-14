@@ -514,8 +514,6 @@ namespace auto_aim {
                             armor_pose.color = armor.detection.color;
                             armor_pose.confidence = armor.detection.confidence;
                             armor_pose.reprojection_rms_px = armor.reprojection_rms_px;
-                            armor_pose.yaw_valid = armor.yaw_camera_rad.has_value();
-                            armor_pose.yaw_camera_rad = armor.yaw_camera_rad.value_or(0);
                             armor_pose.armor_type = armor_type_message(armor.detection.type);
                         }
                     }

@@ -288,7 +288,6 @@ class HostCommNodeTest(unittest.TestCase):
         request.chassis_velocity.linear.x = 1.0
         request.gimbal_valid = True
         request.gimbal_reference_time = current_time.to_msg()
-        request.gimbal_reference_frame_id = 'base_link'
         request.gimbal_expires_at = request.chassis_expires_at
         request.yaw_valid = True
         request.yaw_delta_rad = 0.2

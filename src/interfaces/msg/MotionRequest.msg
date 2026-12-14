@@ -12,7 +12,6 @@ geometry_msgs/Twist chassis_velocity
 bool gimbal_valid
 # 原请求参考时刻及 base_link 坐标系，重复发布不累加相对角
 builtin_interfaces/Time gimbal_reference_time
-string gimbal_reference_frame_id
 builtin_interfaces/Time gimbal_expires_at
 # yaw 绕参考时刻的 base_link 正 Z 向左为正
 # pitch 绕参考时刻的 base_link 负 Y 向上为正，单位 rad

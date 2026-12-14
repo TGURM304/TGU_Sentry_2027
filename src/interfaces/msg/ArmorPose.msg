@@ -8,5 +8,3 @@ string color
 uint8 armor_type
 float32 confidence
 float32 reprojection_rms_px
-bool yaw_valid
-float64 yaw_camera_rad
