@@ -79,12 +79,8 @@ namespace auto_aim {
         cv::Vec3d center_from_observation(const VehicleState &reference,
                                           const VehicleObservation &observation,
                                           std::size_t armor_number) {
-            const double offset = 2 * std::numbers::pi *
-                                  static_cast<double>(armor_number) / 4;
-            const cv::Matx33d local_rotation =
-                yaw_rotation(offset) * plate_tilt_rotation();
-            const cv::Vec3d attitude = euler_zyx(
-                observation.rotation_reference_armor * local_rotation.t());
+            const cv::Vec3d attitude =
+                vehicle_body_attitude(observation, armor_number);
             VehicleState inferred = reference;
             inferred.yaw_rad = unwrap_yaw(attitude[0], reference.yaw_rad);
             inferred.pitch_rad = attitude[1];
@@ -142,6 +138,16 @@ namespace auto_aim {
         return reference_rad + wrap_angle(measured_rad - reference_rad);
     }
 
+    cv::Vec3d vehicle_body_attitude(const VehicleObservation &observation,
+                                    std::size_t armor_number) {
+        const double offset = 2 * std::numbers::pi *
+                              static_cast<double>(armor_number) / 4;
+        const cv::Matx33d local_rotation =
+            yaw_rotation(offset) * plate_tilt_rotation();
+        return euler_zyx(
+            observation.rotation_reference_armor * local_rotation.t());
+    }
+
     VehicleObservation vehicle_observation(const ArmorPose &armor,
                                            const TrackerFrameTransform &transform) {
         const cv::Matx33d rotation_reference_camera =
@@ -161,23 +167,30 @@ namespace auto_aim {
         };
     }
 
-    std::vector<VehicleArmor> generate_vehicle_armors(const VehicleState &state) {
+    VehicleArmor generate_vehicle_armor(const VehicleState &state,
+                                        std::size_t armor_number) {
         if (state.armor_count != 4 || state.radius_forward_m <= 0 ||
-            state.radius_lateral_m <= 0)
+            state.radius_lateral_m <= 0 || armor_number >= 4)
             throw std::invalid_argument(
                 "Vehicle must have four armors and positive forward and lateral radii");
+        const cv::Matx33d vehicle_rotation = body_rotation(state);
+        const double offset = 2 * std::numbers::pi *
+                              static_cast<double>(armor_number) / 4;
+        const cv::Matx33d rotation = vehicle_rotation * yaw_rotation(offset) *
+                                     plate_tilt_rotation();
+        const cv::Vec3d normal = rotation * cv::Vec3d(1, 0, 0);
+        const cv::Vec3d local_position = local_armor_position(state, armor_number);
+        return {armor_number, state.center_m + vehicle_rotation * local_position,
+                std::atan2(normal[1], normal[0]), rotation};
+    }
+
+    std::vector<VehicleArmor> generate_vehicle_armors(const VehicleState &state) {
+        if (state.armor_count != 4)
+            throw std::invalid_argument("Vehicle must have four armors");
         std::vector<VehicleArmor> armors;
         armors.reserve(4);
-        const cv::Matx33d vehicle_rotation = body_rotation(state);
-        for (std::size_t number = 0; number < 4; ++number) {
-            const double offset = 2 * std::numbers::pi * static_cast<double>(number) / 4;
-            const cv::Matx33d rotation = vehicle_rotation * yaw_rotation(offset) *
-                                         plate_tilt_rotation();
-            const cv::Vec3d normal = rotation * cv::Vec3d(1, 0, 0);
-            const cv::Vec3d local_position = local_armor_position(state, number);
-            armors.push_back({number, state.center_m + vehicle_rotation * local_position,
-                              std::atan2(normal[1], normal[0]), rotation});
-        }
+        for (std::size_t number = 0; number < 4; ++number)
+            armors.push_back(generate_vehicle_armor(state, number));
         return armors;
     }
 
@@ -398,9 +411,8 @@ namespace auto_aim {
         const std::vector<ArmorPose> &armors, const TrackerFrameTransform &transform,
         VehicleLayout layout, TrackerClock::time_point sampled_at,
         double max_match_distance_m, std::chrono::milliseconds lost_timeout,
-        double position_gain, double velocity_smoothing, double radius_smoothing,
         double max_velocity_mps, double max_angular_rate_radps,
-        double center_innovation_margin_m) {
+        double center_innovation_margin_m, VehicleImmUkfConfig imm_config) {
         if (layout.armor_count != 4 || layout.initial_radius_m <= 0)
             throw std::invalid_argument("Vehicle layout must contain four armors and a positive radius");
         if (lost_timeout.count() <= 0 || max_match_distance_m <= 0 ||
@@ -411,6 +423,8 @@ namespace auto_aim {
                                              (previous ? previous->label : std::string{});
         const std::string color = selected ? selected->last_armor.detection.color :
                                              (previous ? previous->color : std::string{});
+        imm_config.max_velocity_mps = max_velocity_mps;
+        imm_config.max_angular_rate_radps = max_angular_rate_radps;
 
         // 换板后单板轨迹 id 会变化 只要类别一致就继续沿用整车状态
         const bool same_vehicle = previous && previous->label == label &&
@@ -421,8 +435,7 @@ namespace auto_aim {
             track.state.armor_count = 4;
             track.state.radius_forward_m = layout.initial_radius_m;
             track.state.radius_lateral_m = layout.initial_radius_m;
-            const cv::Vec3d attitude = euler_zyx(
-                observation.rotation_reference_armor * plate_tilt_rotation().t());
+            const cv::Vec3d attitude = vehicle_body_attitude(observation, 0);
             track.state.yaw_rad = attitude[0];
             track.state.pitch_rad = attitude[1];
             track.state.roll_rad = attitude[2];
@@ -437,6 +450,7 @@ namespace auto_aim {
             track.color = color;
             track.last_observed_at = sampled_at;
             track.observed = true;
+            track.filter.initialize(track.state, imm_config);
             return track;
         };
 
@@ -447,9 +461,15 @@ namespace auto_aim {
             return std::nullopt;
         }
 
+        VehicleImmUkf filter = previous->filter;
+        if (!filter.initialized())
+            filter.initialize(previous->state, imm_config);
+        else
+            filter.set_config(imm_config);
+        filter.predict_to(sampled_at);
+        const VehicleState predicted = filter.estimate();
         const double elapsed = std::chrono::duration<double>(
             sampled_at - previous->state.sampled_at).count();
-        const VehicleState predicted = predict_vehicle(previous->state, sampled_at);
         const double gap = std::max(0.0, elapsed);
         const double distance_gate = max_match_distance_m +
                                      cv::norm(predicted.velocity_mps) * gap;
@@ -545,15 +565,16 @@ namespace auto_aim {
         if (associations.empty()) {
             // 短暂漏检只做预测 超过丢失时间才丢弃整车状态
             result.state = predicted;
+            result.filter = filter;
             result.observed = false;
             if (sampled_at - result.last_observed_at >= lost_timeout)
                 return std::nullopt;
             return result;
         }
 
-        result.state = update_vehicle(previous->state, observations, associations, sampled_at,
-                                      position_gain, velocity_smoothing, radius_smoothing,
-                                      max_velocity_mps, max_angular_rate_radps);
+        filter.update(observations, associations);
+        result.filter = filter;
+        result.state = filter.estimate();
         result.last_observed_at = sampled_at;
         result.observed = true;
         const auto predicted_armors = generate_vehicle_armors(result.state);

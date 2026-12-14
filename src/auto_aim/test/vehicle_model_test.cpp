@@ -150,8 +150,9 @@ namespace auto_aim {
             initialized, selected, {selected.last_armor},
             second, {4, 0.2}, start + 10ms, 0.4, 150ms);
         ASSERT_TRUE(updated);
-        EXPECT_NEAR(cv::norm(updated->state.velocity_mps), 0, 1e-9);
-        EXPECT_NEAR(cv::norm(updated->state.center_m - initialized->state.center_m), 0, 1e-9);
+        EXPECT_NEAR(cv::norm(updated->state.velocity_mps), 0, 0.05);
+        EXPECT_NEAR(cv::norm(updated->state.center_m - initialized->state.center_m),
+                    0, 0.005);
     }
 
     TEST(VehicleModelTest, InitializesAndUpdatesWholeVehicleFromSelectedTrack) {
@@ -174,12 +175,14 @@ namespace auto_aim {
                       selected.last_armor.rotation_vector);
         selected.filtered_position_camera_m = selected.last_armor.position_camera_m;
         const auto second = track_vehicle(first, selected, {selected.last_armor}, {},
-                                          {4, 0.2}, start + 100ms, 0.4, 150ms,
-                                          1.0, 1.0);
+                                          {4, 0.2}, start + 100ms, 0.4, 150ms);
         ASSERT_TRUE(second);
         EXPECT_EQ(second->selected_track_id, 7U);
-        EXPECT_NEAR(second->state.yaw_rad, 0.1, 1e-9);
-        EXPECT_NEAR(second->state.center_m[0], 2.0 * std::cos(0.1), 1e-9);
+        EXPECT_NEAR(second->state.yaw_rad, 0.1, 0.01);
+        EXPECT_NEAR(cv::norm(second->state.center_m -
+                             cv::Vec3d(2.0 * std::cos(0.1),
+                                       2.0 * std::sin(0.1), 0)),
+                    0, 0.03);
     }
 
     TEST(VehicleModelTest, FitsCenterAndYawFromAssociatedPlatePositionsAndNormals) {
@@ -437,7 +440,7 @@ namespace auto_aim {
 
         const auto next = track_vehicle(
             previous, selected, {pose}, {}, {4, 0.2}, sampled_at, 0.4, 150ms,
-            0.7, 0.05, 0.3, 8.0, 12.0, 0.08);
+            8.0, 12.0, 0.08);
 
         ASSERT_TRUE(next);
         ASSERT_EQ(next->association_count, 1U);

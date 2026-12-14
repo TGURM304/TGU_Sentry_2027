@@ -159,6 +159,27 @@ namespace auto_aim {
                     declare_parameter("tracker_max_angular_rate_radps", 12.0, descriptor);
             tracker_config_ = tracker_config;
             tracker_ = std::make_unique<Tracker>(tracker_config);
+            vehicle_imm_config_.mode_transition_probability =
+                    declare_parameter("vehicle_imm_mode_transition_probability", 0.03,
+                                      descriptor);
+            vehicle_imm_config_.translational_acceleration_noise_mps2 =
+                    declare_parameter("vehicle_imm_translational_acceleration_noise_mps2",
+                                      2.0, descriptor);
+            vehicle_imm_config_.angular_acceleration_noise_radps2 =
+                    declare_parameter("vehicle_imm_angular_acceleration_noise_radps2",
+                                      5.0, descriptor);
+            vehicle_imm_config_.position_measurement_sigma_m =
+                    declare_parameter("vehicle_imm_position_measurement_sigma_m",
+                                      0.04, descriptor);
+            vehicle_imm_config_.attitude_measurement_sigma_rad =
+                    declare_parameter("vehicle_imm_attitude_measurement_sigma_rad",
+                                      0.12, descriptor);
+            vehicle_imm_config_.attitude_random_walk_radps =
+                    declare_parameter("vehicle_imm_attitude_random_walk_radps",
+                                      0.12, descriptor);
+            vehicle_imm_config_.geometry_random_walk_mps =
+                    declare_parameter("vehicle_imm_geometry_random_walk_mps",
+                                      0.01, descriptor);
             vehicle_radius_m_ = declare_parameter("vehicle_radius_m", 0.2, descriptor);
             vehicle_match_distance_m_ = tracker_config.max_match_distance_m;
             if (vehicle_radius_m_ <= 0)
@@ -560,20 +581,15 @@ namespace auto_aim {
                     VehicleLayout layout;
                     layout.initial_radius_m = vehicle_radius_m_;
                     // 选中的单板轨迹丢失时整车状态仍按模型预测到丢失超时
-                    // 高速转动时单板姿态限幅会让整车落后 用原始 PnP 保留转动相位
-                    // 低速时使用单板轨迹的连续姿态抑制平移场景的 PnP 跳变
-                    const bool spinning = vehicle_track_ &&
-                        std::abs(vehicle_track_->state.yaw_rate_radps) > 3.0;
+                    // 已匹配单板使用轨迹里选过候选解并限幅后的姿态 整车滤波在此基础上继续收敛
                     vehicle_track_ = track_vehicle(
-                        vehicle_track_, selected_target,
-                        spinning ? pnp_observations : tracking.observed_armors,
+                        vehicle_track_, selected_target, tracking.observed_armors,
                         tracker_transform, layout, image->camera.received_at,
                         vehicle_match_distance_m_, tracker_config_.lost_timeout,
-                        tracker_config_.position_gain, tracker_config_.velocity_smoothing,
-                        tracker_config_.radius_smoothing,
                         tracker_config_.max_velocity_mps,
                         tracker_config_.max_angular_rate_radps,
-                        tracker_config_.center_innovation_margin_m);
+                        tracker_config_.center_innovation_margin_m,
+                        vehicle_imm_config_);
                     std::optional<std::size_t> predicted_armor_number;
                     const auto solution = vehicle_track_
                         ? aim_solver_->solve_vehicle(
@@ -581,7 +597,7 @@ namespace auto_aim {
                                 ? std::optional<cv::Vec3d>{
                                     selected_target->filtered_position_camera_m}
                                 : std::nullopt,
-                            vehicle_track_->state, vehicle_track_->armor_number,
+                            *vehicle_track_,
                             tracker_transform, image_age_s)
                         : std::nullopt;
                     if (solution) {
@@ -743,9 +759,9 @@ namespace auto_aim {
                                         const auto horizon = std::chrono::duration_cast<
                                             SteadyClock::duration>(std::chrono::duration<double>(
                                                 aim_message.prediction_horizon_s));
-                                        const auto future = predict_vehicle(
-                                            vehicle_track_->state,
-                                            vehicle_track_->state.sampled_at + horizon);
+                                        const auto future =
+                                            vehicle_track_->filter.predict(
+                                                vehicle_track_->state.sampled_at + horizon);
                                         const auto future_armors = generate_vehicle_armors(future);
                                         snapshot.predicted_armor = make_overlay(future_armors[
                                             predicted_armor_number.value_or(
@@ -984,6 +1000,19 @@ namespace auto_aim {
                                           vehicle_track_->association_yaw_error_rad);
                     add_diagnostic_number(status, "vehicle_normal_error_rad",
                                           vehicle_track_->association_normal_error_rad);
+                    const auto mode_probabilities =
+                        vehicle_track_->filter.mode_probabilities();
+                    for (std::size_t mode = 0;
+                         mode < mode_probabilities.size(); ++mode) {
+                        const std::string prefix =
+                            "vehicle_imm_mode_" + std::to_string(mode);
+                        add_diagnostic_number(status, prefix + "_translation_acceleration",
+                            mode_probabilities[mode].translation_acceleration);
+                        add_diagnostic_number(status, prefix + "_angular_acceleration",
+                            mode_probabilities[mode].angular_acceleration);
+                        add_diagnostic_number(status, prefix + "_probability",
+                            mode_probabilities[mode].probability);
+                    }
                 }
             }
             message.status.push_back(std::move(status));
@@ -994,6 +1023,7 @@ namespace auto_aim {
         std::unique_ptr<PoseSolver> pose_solver_;
         std::unique_ptr<Tracker> tracker_;
         TrackerConfig tracker_config_;
+        VehicleImmUkfConfig vehicle_imm_config_;
         std::unique_ptr<AimSolver> aim_solver_;
         std::unique_ptr<DebugRenderer> debug_renderer_;
         std::unique_ptr<Camera> camera_;

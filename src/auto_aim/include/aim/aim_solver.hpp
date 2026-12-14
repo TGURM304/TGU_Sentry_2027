@@ -54,6 +54,10 @@ namespace auto_aim {
             const std::optional<cv::Vec3d> &observed_position_camera_m,
             const VehicleState &vehicle, std::size_t armor_number,
             const TrackerFrameTransform &transform, double image_age_s) const;
+        std::optional<AimSolution> solve_vehicle(
+            const std::optional<cv::Vec3d> &observed_position_camera_m,
+            const VehicleTrack &vehicle, const TrackerFrameTransform &transform,
+            double image_age_s) const;
 
     private:
         AimSolverConfig config_;

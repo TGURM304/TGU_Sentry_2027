@@ -199,8 +199,23 @@ namespace auto_aim {
         const std::optional<cv::Vec3d> &observed_position_camera_m,
         const VehicleState &vehicle, std::size_t armor_number,
         const TrackerFrameTransform &transform, double image_age_s) const {
-        if (!std::isfinite(image_age_s) || image_age_s < 0 || armor_number >= 4)
+        if (armor_number >= 4) return std::nullopt;
+        VehicleTrack track;
+        track.state = vehicle;
+        track.armor_number = armor_number;
+        track.filter.initialize(vehicle);
+        return solve_vehicle(observed_position_camera_m, track, transform, image_age_s);
+    }
+
+    std::optional<AimSolution> AimSolver::solve_vehicle(
+        const std::optional<cv::Vec3d> &observed_position_camera_m,
+        const VehicleTrack &vehicle, const TrackerFrameTransform &transform,
+        double image_age_s) const {
+        if (!std::isfinite(image_age_s) || image_age_s < 0 ||
+            vehicle.armor_number >= 4)
             return std::nullopt;
+        const std::size_t armor_number = vehicle.armor_number;
+        const VehicleState &current_state = vehicle.state;
         const cv::Matx33d rotation_reference_camera =
             transform.rotation_reference_imu * transform.rotation_imu_camera;
         const cv::Vec3d camera_origin =
@@ -209,9 +224,12 @@ namespace auto_aim {
             return rotation_reference_camera.t() * (armor.position_m - camera_origin);
         };
         const auto state_at = [&](double horizon_s) {
-            return predict_vehicle(vehicle, vehicle.sampled_at +
+            const auto target_time = current_state.sampled_at +
                 std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                    std::chrono::duration<double>(horizon_s)));
+                    std::chrono::duration<double>(horizon_s));
+            if (vehicle.filter.initialized())
+                return vehicle.filter.predict(target_time);
+            return predict_vehicle(current_state, target_time);
         };
         const cv::Vec3d muzzle_reference = camera_origin + rotation_reference_camera *
             (config_.rotation_pitch_camera.t() *
