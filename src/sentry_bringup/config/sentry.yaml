@@ -90,8 +90,10 @@ auto_aim:
   tracker_confirmation_ms: 30
   tracker_lost_timeout_ms: 150
   tracker_position_gain: 0.7
-  tracker_velocity_gain: 0.05
+  tracker_velocity_smoothing: 0.05
+  tracker_max_velocity_mps: 8.0
   tracker_switch_margin_m: 0.4
+  tracker_switch_margin_rad: 0.08
   tracker_switch_hold_ms: 80
   tracker_max_angular_rate_radps: 12.0
 

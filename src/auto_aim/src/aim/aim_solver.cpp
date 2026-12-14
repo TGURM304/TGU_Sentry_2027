@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 namespace auto_aim {
     namespace {
@@ -95,8 +96,10 @@ namespace auto_aim {
 
     std::optional<AimSolution> AimSolver::solve(
         const cv::Vec3d &position_camera_m,
-        const std::optional<cv::Matx33d> &rotation_reference_imu) const {
-        if (!finite(position_camera_m)) return std::nullopt;
+        const std::optional<cv::Matx33d> &rotation_reference_imu,
+        const cv::Vec3d &velocity_camera_mps, double image_age_s) const {
+        if (!finite(position_camera_m) || !finite(velocity_camera_mps) ||
+            !std::isfinite(image_age_s) || image_age_s < 0) return std::nullopt;
         AimSolution solution;
         solution.position_pitch_m =
                 config_.rotation_pitch_camera * position_camera_m +
@@ -114,47 +117,84 @@ namespace auto_aim {
 
         if (!rotation_reference_imu || config_.projectile_speed_mps == 0) return solution;
 
-        // 参考系 Z 轴须与重力反向，IMU 姿态按图像时刻插值
-        const cv::Vec3d target_reference =
-                *rotation_reference_imu * config_.rotation_pitch_imu.t() * from_muzzle_pitch;
-        const double distance = std::hypot(target_reference[0], target_reference[1]);
-        if (!finite(target_reference) || distance <= 1e-6) return solution;
-        constexpr int max_iterations = 20;
-        constexpr double height_tolerance_m = 0.001;
-        constexpr double max_pitch_rad = 80.0 * std::numbers::pi / 180.0;
-        double pitch = std::atan2(target_reference[2], distance);
-        double previous_pitch = pitch;
-        double previous_error_m = 0;
-        bool has_previous = false;
-        for (int iteration = 0; iteration < max_iterations; ++iteration) {
-            if (std::abs(pitch) > max_pitch_rad) break;
-            const auto sample = simulate_flight(
-                config_.projectile_speed_mps, pitch, distance, config_.gravity_mps2,
-                config_.air_resistance_coefficient_per_m);
-            if (!sample) break;
-            const double height_error_m = target_reference[2] - sample->height_m;
-            if (std::abs(height_error_m) < height_tolerance_m) {
-                solution.ballistic_yaw_pitch_reference_rad = {
-                    std::atan2(target_reference[1], target_reference[0]), pitch
+        // 速度与目标位置一起转到图像时刻的重力参考系
+        const cv::Matx33d rotation_reference_pitch =
+                *rotation_reference_imu * config_.rotation_pitch_imu.t();
+        const cv::Vec3d position_reference = rotation_reference_pitch * from_muzzle_pitch;
+        const cv::Vec3d velocity_reference =
+                rotation_reference_pitch * config_.rotation_pitch_camera * velocity_camera_mps;
+        if (!finite(position_reference) || !finite(velocity_reference)) return solution;
+
+        // 每次用预测落点重新解算弹道，再用新的飞行时间更新落点
+        const auto solve_ballistic = [this](const cv::Vec3d &target)
+            -> std::optional<std::pair<cv::Vec2d, double>> {
+            const double distance = std::hypot(target[0], target[1]);
+            if (!finite(target) || distance <= 1e-6) return std::nullopt;
+            constexpr int max_iterations = 20;
+            constexpr double height_tolerance_m = 0.001;
+            constexpr double max_pitch_rad = 80.0 * std::numbers::pi / 180.0;
+            double pitch = std::atan2(target[2], distance);
+            double previous_pitch = pitch;
+            double previous_error_m = 0;
+            bool has_previous = false;
+            for (int iteration = 0; iteration < max_iterations; ++iteration) {
+                if (std::abs(pitch) > max_pitch_rad) break;
+                const auto sample = simulate_flight(
+                    config_.projectile_speed_mps, pitch, distance, config_.gravity_mps2,
+                    config_.air_resistance_coefficient_per_m);
+                if (!sample) break;
+                const double height_error_m = target[2] - sample->height_m;
+                if (std::abs(height_error_m) < height_tolerance_m)
+                    return std::pair{cv::Vec2d{std::atan2(target[1], target[0]), pitch},
+                                     sample->time_s};
+                double next_pitch = pitch + std::atan2(height_error_m, distance);
+                if (has_previous && std::abs(height_error_m - previous_error_m) > 1e-9) {
+                    const double secant_pitch =
+                            pitch - height_error_m * (pitch - previous_pitch) /
+                            (height_error_m - previous_error_m);
+                    if (std::isfinite(secant_pitch) &&
+                        std::abs(secant_pitch - pitch) < 0.35 &&
+                        std::abs(secant_pitch) <= max_pitch_rad)
+                        next_pitch = secant_pitch;
+                }
+                previous_pitch = pitch;
+                previous_error_m = height_error_m;
+                has_previous = true;
+                pitch = next_pitch;
+            }
+            return std::nullopt;
+        };
+        constexpr int max_lead_iterations = 8;
+        constexpr double time_tolerance_s = 0.0001;
+        double flight_time_s = 0;
+        for (int iteration = 0; iteration < max_lead_iterations; ++iteration) {
+            const auto target = position_reference +
+                                velocity_reference * (image_age_s + flight_time_s);
+            const auto ballistic = solve_ballistic(target);
+            if (!ballistic) return solution;
+            const double next_flight_time_s = ballistic->second;
+            if (std::abs(next_flight_time_s - flight_time_s) < time_tolerance_s) {
+                const double horizon_s = image_age_s + flight_time_s;
+                const cv::Vec3d predicted_pitch = solution.position_pitch_m +
+                    config_.rotation_pitch_camera * velocity_camera_mps * horizon_s;
+                const cv::Vec3d predicted_muzzle = config_.rotation_pitch_muzzle.t() *
+                    (predicted_pitch - config_.position_pitch_muzzle_m);
+                if (!finite(predicted_muzzle) || predicted_muzzle[0] <= 0)
+                    return solution;
+                solution.predicted_position_pitch_m = predicted_pitch;
+                solution.lead_yaw_pitch_muzzle_rad = {
+                    std::atan2(predicted_muzzle[1], predicted_muzzle[0]),
+                    std::atan2(predicted_muzzle[2],
+                               std::hypot(predicted_muzzle[0], predicted_muzzle[1]))
                 };
-                solution.flight_time_s = sample->time_s;
-                break;
+                solution.prediction_horizon_s = horizon_s;
+                solution.ballistic_yaw_pitch_reference_rad = ballistic->first;
+                solution.flight_time_s = next_flight_time_s;
+                solution.ballistic_pitch_offset_rad = ballistic->first[1] -
+                    std::atan2(target[2], std::hypot(target[0], target[1]));
+                return solution;
             }
-            double next_pitch = pitch + std::atan2(height_error_m, distance);
-            // 使用相邻两次弹道高度估计斜率，远距离时避免固定步长收敛过慢
-            if (has_previous && std::abs(height_error_m - previous_error_m) > 1e-9) {
-                const double secant_pitch =
-                        pitch - height_error_m * (pitch - previous_pitch) /
-                        (height_error_m - previous_error_m);
-                if (std::isfinite(secant_pitch) &&
-                    std::abs(secant_pitch - pitch) < 0.35 &&
-                    std::abs(secant_pitch) <= max_pitch_rad)
-                    next_pitch = secant_pitch;
-            }
-            previous_pitch = pitch;
-            previous_error_m = height_error_m;
-            has_previous = true;
-            pitch = next_pitch;
+            flight_time_s = next_flight_time_s;
         }
         return solution;
     }

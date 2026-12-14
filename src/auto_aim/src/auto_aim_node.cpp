@@ -133,10 +133,14 @@ namespace auto_aim {
                     Milliseconds{declare_parameter("tracker_lost_timeout_ms", 150, descriptor)};
             tracker_config.position_gain =
                     declare_parameter("tracker_position_gain", 0.7, descriptor);
-            tracker_config.velocity_gain =
-                    declare_parameter("tracker_velocity_gain", 0.05, descriptor);
+            tracker_config.velocity_smoothing =
+                    declare_parameter("tracker_velocity_smoothing", 0.05, descriptor);
+            tracker_config.max_velocity_mps =
+                    declare_parameter("tracker_max_velocity_mps", 8.0, descriptor);
             tracker_config.switch_margin_m =
                     declare_parameter("tracker_switch_margin_m", 0.4, descriptor);
+            tracker_config.switch_margin_rad =
+                    declare_parameter("tracker_switch_margin_rad", 0.08, descriptor);
             tracker_config.switch_hold =
                     Milliseconds{declare_parameter("tracker_switch_hold_ms", 80, descriptor)};
             tracker_config.max_angular_rate_radps =
@@ -527,22 +531,25 @@ namespace auto_aim {
                     aim_message.position_frame_id = pitch_frame_id_;
                     aim_message.ballistic_reference_frame_id = imu_reference_frame_id_;
                     aim_message.projectile_speed_mps = projectile_speed_mps_;
-                    if (tracking.selected_track_id && selected_observed) {
+                    if (tracking.selected_track_id) {
                         const auto selected = std::find_if(
                             tracking.targets.begin(), tracking.targets.end(),
                             [&tracking](const TrackedTarget &target) {
                                 return target.track_id == *tracking.selected_track_id;
                             });
                         if (selected != tracking.targets.end()) {
+                            const double image_age_s = std::chrono::duration<double>(
+                                SteadyClock::now() - image->camera.received_at).count();
                             const auto solution = aim_solver_->solve(
                                 selected->filtered_position_camera_m,
                                 tracking_available
                                     ? std::optional<cv::Matx33d>{
                                         tracker_transform.rotation_reference_imu
                                     }
-                                    : std::nullopt);
+                                    : std::nullopt,
+                                selected->velocity_camera_mps, image_age_s);
                             if (solution) {
-                                aim_message.valid = true;
+                                aim_message.valid = selected->observed;
                                 aim_message.track_id = selected->track_id;
                                 aim_message.observation_yaw_rad =
                                         solution->observation_yaw_pitch_rad[0];
@@ -551,6 +558,21 @@ namespace auto_aim {
                                 aim_message.position_pitch.x = solution->position_pitch_m[0];
                                 aim_message.position_pitch.y = solution->position_pitch_m[1];
                                 aim_message.position_pitch.z = solution->position_pitch_m[2];
+                                if (solution->lead_yaw_pitch_muzzle_rad) {
+                                    aim_message.lead_valid = true;
+                                    aim_message.lead_yaw_rad =
+                                        (*solution->lead_yaw_pitch_muzzle_rad)[0];
+                                    aim_message.lead_pitch_rad =
+                                        (*solution->lead_yaw_pitch_muzzle_rad)[1];
+                                    aim_message.predicted_position_pitch.x =
+                                        (*solution->predicted_position_pitch_m)[0];
+                                    aim_message.predicted_position_pitch.y =
+                                        (*solution->predicted_position_pitch_m)[1];
+                                    aim_message.predicted_position_pitch.z =
+                                        (*solution->predicted_position_pitch_m)[2];
+                                    aim_message.prediction_horizon_s =
+                                        *solution->prediction_horizon_s;
+                                }
                                 if (solution->ballistic_yaw_pitch_reference_rad) {
                                     aim_message.ballistic_valid = true;
                                     aim_message.ballistic_yaw_rad =
@@ -558,6 +580,8 @@ namespace auto_aim {
                                     aim_message.ballistic_pitch_rad =
                                             (*solution->ballistic_yaw_pitch_reference_rad)[1];
                                     aim_message.flight_time_s = *solution->flight_time_s;
+                                    aim_message.ballistic_pitch_offset_rad =
+                                        *solution->ballistic_pitch_offset_rad;
                                 }
                             }
                         }

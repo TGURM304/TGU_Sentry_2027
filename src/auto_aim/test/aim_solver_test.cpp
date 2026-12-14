@@ -117,6 +117,46 @@ namespace auto_aim {
         EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], std::atan2(0.2, 2.0), 1e-9);
     }
 
+    TEST(AimSolverTest, LeadsMovingTargetAcrossImageAgeAndFlightTime) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20.0;
+        config.air_resistance_coefficient_per_m = 0.0;
+        const AimSolver solver(config);
+        const auto solution = solver.solve({10, 0, 0}, cv::Matx33d::eye(),
+                                           {0, 2, 0}, 0.1);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->lead_yaw_pitch_muzzle_rad);
+        ASSERT_TRUE(solution->predicted_position_pitch_m);
+        ASSERT_TRUE(solution->prediction_horizon_s);
+        ASSERT_TRUE(solution->ballistic_yaw_pitch_reference_rad);
+        ASSERT_TRUE(solution->flight_time_s);
+        EXPECT_NEAR(*solution->prediction_horizon_s, 0.1 + *solution->flight_time_s, 0.0001);
+        EXPECT_NEAR((*solution->predicted_position_pitch_m)[1],
+                    2 * *solution->prediction_horizon_s, 0.0001);
+        EXPECT_NEAR((*solution->lead_yaw_pitch_muzzle_rad)[0],
+                    std::atan2((*solution->predicted_position_pitch_m)[1], 10), 1e-6);
+        EXPECT_NEAR((*solution->ballistic_yaw_pitch_reference_rad)[0],
+                    (*solution->lead_yaw_pitch_muzzle_rad)[0], 1e-6);
+        EXPECT_GT((*solution->ballistic_yaw_pitch_reference_rad)[1],
+                  (*solution->lead_yaw_pitch_muzzle_rad)[1]);
+        ASSERT_TRUE(solution->ballistic_pitch_offset_rad);
+        EXPECT_NEAR(*solution->ballistic_pitch_offset_rad,
+                    (*solution->ballistic_yaw_pitch_reference_rad)[1] -
+                    (*solution->lead_yaw_pitch_muzzle_rad)[1], 1e-6);
+    }
+
+    TEST(AimSolverTest, KeepsObservationWhenPredictionIsUnavailable) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20.0;
+        const AimSolver solver(config);
+        const auto solution = solver.solve({10, 0, 0}, std::nullopt, {0, 2, 0}, 0.1);
+        ASSERT_TRUE(solution);
+        EXPECT_FALSE(solution->lead_yaw_pitch_muzzle_rad);
+        EXPECT_FALSE(solution->ballistic_yaw_pitch_reference_rad);
+        EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], 0, 1e-9);
+        EXPECT_FALSE(solver.solve({10, 0, 0}, cv::Matx33d::eye(), {0, 2, 0}, -0.1));
+    }
+
     TEST(AimSolverTest, RejectsInvalidAirResistance) {
         AimSolverConfig config;
         config.air_resistance_coefficient_per_m = -0.001;

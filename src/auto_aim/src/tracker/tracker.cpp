@@ -30,6 +30,15 @@ namespace auto_aim {
             return std::acos(std::clamp(cosine, -1.0, 1.0));
         }
 
+        double aim_score(const TrackedTarget &target) {
+            const auto &p = target.filtered_position_camera_m;
+            const double horizontal = std::hypot(p[0], p[1]);
+            if (p[0] <= 0 || horizontal <= 1e-6) return INFINITY;
+            const double yaw = std::atan2(p[1], p[0]);
+            const double pitch = std::atan2(p[2], horizontal);
+            return yaw * yaw + pitch * pitch;
+        }
+
         bool finite_transform(const TrackerFrameTransform &transform) {
             const auto finite = [](double value) { return std::isfinite(value); };
             return std::all_of(std::begin(transform.rotation_reference_imu.val),
@@ -45,9 +54,11 @@ namespace auto_aim {
         if (!std::isfinite(config_.max_match_distance_m) || config_.max_match_distance_m <= 0 ||
             config_.confirmation_duration.count() <= 0 || config_.lost_timeout.count() <= 0 ||
             !std::isfinite(config_.position_gain) || config_.position_gain <= 0 ||
-            config_.position_gain > 1 || !std::isfinite(config_.velocity_gain) ||
-            config_.velocity_gain < 0 || config_.velocity_gain > 1 ||
+            config_.position_gain > 1 || !std::isfinite(config_.velocity_smoothing) ||
+            config_.velocity_smoothing < 0 || config_.velocity_smoothing > 1 ||
+            !std::isfinite(config_.max_velocity_mps) || config_.max_velocity_mps <= 0 ||
             !std::isfinite(config_.switch_margin_m) || config_.switch_margin_m < 0 ||
+            !std::isfinite(config_.switch_margin_rad) || config_.switch_margin_rad < 0 ||
             config_.switch_hold.count() <= 0 || !std::isfinite(config_.max_angular_rate_radps) ||
             config_.max_angular_rate_radps <= 0)
             throw std::invalid_argument("Invalid tracker thresholds or filter gains");
@@ -165,8 +176,12 @@ namespace auto_aim {
                     std::chrono::duration<double>(captured_at - track.target.last_observed_at).count();
             track.position_reference_m += config_.position_gain * residual;
             if (since_observation > 0)
-                track.velocity_reference_mps +=
-                        config_.velocity_gain / since_observation * residual;
+                track.velocity_reference_mps =
+                    (1.0 - config_.velocity_smoothing) * track.velocity_reference_mps +
+                    config_.velocity_smoothing / since_observation * residual;
+            const double speed = cv::norm(track.velocity_reference_mps);
+            if (speed > config_.max_velocity_mps)
+                track.velocity_reference_mps *= config_.max_velocity_mps / speed;
             cv::Matx33d previous_rotation, observed_rotation;
             cv::Rodrigues(track.target.last_armor.rotation_vector, previous_rotation);
             cv::Rodrigues(observed.rotation_vector, observed_rotation);
@@ -231,8 +246,7 @@ namespace auto_aim {
                 const bool right_available =
                         right.target.observed && right.target.state == TrackState::tracking;
                 if (left_available != right_available) return left_available;
-                return left.target.filtered_position_camera_m[0] <
-                       right.target.filtered_position_camera_m[0];
+                return aim_score(left.target) < aim_score(right.target);
             });
         if (best != tracks_.end() && best->target.observed &&
             best->target.state == TrackState::tracking) {
@@ -242,7 +256,9 @@ namespace auto_aim {
             } else if (best->target.track_id != *selected_track_id_ &&
                        (!selected->target.observed ||
                         best->target.filtered_position_camera_m[0] + config_.switch_margin_m <
-                        selected->target.filtered_position_camera_m[0])) {
+                        selected->target.filtered_position_camera_m[0] ||
+                        aim_score(best->target) + config_.switch_margin_rad *
+                            config_.switch_margin_rad < aim_score(selected->target))) {
                 if (pending_switch_id_ != best->target.track_id) {
                     pending_switch_id_ = best->target.track_id;
                     pending_switch_at_ = captured_at;

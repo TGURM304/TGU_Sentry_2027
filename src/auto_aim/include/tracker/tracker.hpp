@@ -17,10 +17,12 @@ namespace auto_aim {
         std::chrono::milliseconds confirmation_duration{30};
         std::chrono::milliseconds lost_timeout{150};
         double position_gain = 0.7;
-        double velocity_gain = 0.05;
+        double velocity_smoothing = 0.05;
         double switch_margin_m = 0.4;
         std::chrono::milliseconds switch_hold{80};
         double max_angular_rate_radps = 12.0;
+        double max_velocity_mps = 8.0;
+        double switch_margin_rad = 0.08;
     };
 
     // 以 IMU 为原点做姿态稳定，原点仍随机器人平移
