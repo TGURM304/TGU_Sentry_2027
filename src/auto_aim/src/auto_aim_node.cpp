@@ -558,9 +558,13 @@ namespace auto_aim {
                     VehicleLayout layout;
                     layout.initial_radius_m = vehicle_radius_m_;
                     // 选中的单板轨迹丢失时整车状态仍按模型预测到丢失超时
-                    // 已匹配单板改用轨迹里选过候选解并限幅后的姿态 与单板输出保持一致
+                    // 高速转动时单板姿态限幅会让整车落后 用原始 PnP 保留转动相位
+                    // 低速时使用单板轨迹的连续姿态抑制平移场景的 PnP 跳变
+                    const bool spinning = vehicle_track_ &&
+                        std::abs(vehicle_track_->state.yaw_rate_radps) > 3.0;
                     vehicle_track_ = track_vehicle(
-                        vehicle_track_, selected_target, tracking.observed_armors,
+                        vehicle_track_, selected_target,
+                        spinning ? pnp_observations : tracking.observed_armors,
                         tracker_transform, layout, image->camera.received_at,
                         vehicle_match_distance_m_, tracker_config_.lost_timeout,
                         tracker_config_.position_gain, tracker_config_.velocity_smoothing,

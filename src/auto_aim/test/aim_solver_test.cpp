@@ -181,16 +181,16 @@ namespace auto_aim {
         ASSERT_TRUE(solution->predicted_position_pitch_m);
         ASSERT_TRUE(solution->prediction_horizon_s);
         ASSERT_TRUE(solution->ballistic_yaw_pitch_reference_rad);
-        // 命中时刻 yaw 旋转 90 度后 1 号板正对枪口
+        // 命中时刻 3 号板朝向枪口 远侧的 1 号板不能被选中
         ASSERT_TRUE(solution->predicted_armor_number);
-        EXPECT_EQ(*solution->predicted_armor_number, 1U);
+        EXPECT_EQ(*solution->predicted_armor_number, 3U);
         const double horizon = *solution->prediction_horizon_s;
         EXPECT_NEAR((*solution->predicted_position_pitch_m)[0],
-                    10 + 0.2 * std::sin(std::numbers::pi * horizon), 1e-6);
+                    10 - 0.2 * std::sin(std::numbers::pi * horizon), 1e-6);
         EXPECT_NEAR((*solution->predicted_position_pitch_m)[1],
-                    -0.2 * std::cos(std::numbers::pi * horizon), 1e-6);
+                    0.2 * std::cos(std::numbers::pi * horizon), 1e-6);
         EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], std::atan2(0.1, 9.8), 1e-9);
-        EXPECT_GT((*solution->lead_yaw_pitch_muzzle_rad)[0], 0);
+        EXPECT_LT((*solution->lead_yaw_pitch_muzzle_rad)[0], 0);
     }
 
     TEST(AimSolverTest, PredictsWithoutObservationAndKeepsObservedPlateAngles) {
@@ -208,11 +208,30 @@ namespace auto_aim {
         ASSERT_TRUE(solution);
         ASSERT_TRUE(solution->predicted_position_pitch_m);
         ASSERT_TRUE(solution->predicted_armor_number);
-        // 车辆 yaw 为 pi 时 2 号板朝向枪口
-        EXPECT_EQ(*solution->predicted_armor_number, 2U);
+        // 车辆 yaw 为 pi 时 0 号板朝向枪口
+        EXPECT_EQ(*solution->predicted_armor_number, 0U);
         // 无观测时观测角来自模型当前板位
         EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], 0, 1e-9);
         EXPECT_FALSE(solver.solve_vehicle(std::nullopt, vehicle, 4, {}, 0.05));
+    }
+
+    TEST(AimSolverTest, SelectsArmorFacingOffsetMuzzleInsteadOfCameraCenter) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20.0;
+        config.position_pitch_muzzle_m = {0, 3, 0};
+        const AimSolver solver(config);
+        VehicleState vehicle;
+        vehicle.center_m = {2, 0, 0};
+        vehicle.radius_forward_m = 0.2;
+        vehicle.radius_lateral_m = 0.2;
+        vehicle.yaw_rad = std::numbers::pi;
+        vehicle.sampled_at = std::chrono::steady_clock::time_point{} +
+                             std::chrono::seconds{1};
+        // 枪口在相机左侧 偏离中心方向时 3 号板更朝向枪口
+        const auto solution = solver.solve_vehicle(std::nullopt, vehicle, 2, {}, 0.05);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->predicted_armor_number);
+        EXPECT_EQ(*solution->predicted_armor_number, 3U);
     }
 
     TEST(AimSolverTest, RejectsInvalidAirResistance) {

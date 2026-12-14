@@ -213,20 +213,34 @@ namespace auto_aim {
                 std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                     std::chrono::duration<double>(horizon_s)));
         };
-        // 命中时刻选择法向朝向枪口的板 相邻板交界处保持上一板号避免抖动
-        const auto choose_armor = [](const std::vector<VehicleArmor> &armors,
-                                     const cv::Vec3d &center, std::size_t preferred) {
-            const double bearing = std::atan2(center[1], center[0]);
-            std::size_t best = preferred < armors.size() ? preferred : 0;
-            double best_delta = std::abs(std::remainder(armors[best].yaw_rad - bearing,
-                                                        2 * std::numbers::pi));
+        const cv::Vec3d muzzle_reference = camera_origin + rotation_reference_camera *
+            (config_.rotation_pitch_camera.t() *
+             (config_.position_pitch_muzzle_m - config_.position_pitch_camera_m));
+        // 从每块板指向枪口的方向与朝外法向比较 背面板不参与选择
+        const auto choose_armor = [&](const std::vector<VehicleArmor> &armors,
+                                      std::size_t preferred) -> std::optional<std::size_t> {
+            const auto facing = [&](const VehicleArmor &armor) {
+                const cv::Vec3d toward_muzzle = muzzle_reference - armor.position_m;
+                const double distance = cv::norm(toward_muzzle);
+                if (distance <= 1e-6) return -1.0;
+                return (armor.rotation_reference_armor * cv::Vec3d(1, 0, 0))
+                    .dot(toward_muzzle / distance);
+            };
+            std::optional<std::size_t> best;
+            double best_angle = std::numbers::pi / 2;
             for (const auto &armor : armors) {
-                const double delta = std::abs(std::remainder(armor.yaw_rad - bearing,
-                                                             2 * std::numbers::pi));
-                if (delta + 0.15 < best_delta) {
+                const double alignment = facing(armor);
+                if (alignment <= 0) continue;
+                const double angle = std::acos(std::clamp(alignment, -1.0, 1.0));
+                if (!best || angle < best_angle) {
                     best = armor.number;
-                    best_delta = delta;
+                    best_angle = angle;
                 }
+            }
+            if (preferred < armors.size() && facing(armors[preferred]) > 0 && best) {
+                const double preferred_angle = std::acos(std::clamp(
+                    facing(armors[preferred]), -1.0, 1.0));
+                if (preferred_angle <= best_angle + 0.15) return preferred;
             }
             return best;
         };
@@ -243,10 +257,13 @@ namespace auto_aim {
             const double horizon_s = image_age_s + flight_time_s;
             const auto predicted_state = state_at(horizon_s);
             const auto predicted_armors = generate_vehicle_armors(predicted_state);
-            chosen = choose_armor(predicted_armors, predicted_state.center_m, chosen);
+            const auto visible = choose_armor(predicted_armors, chosen);
+            if (!visible) return result;
+            chosen = *visible;
             const auto predicted = solve(armor_camera(predicted_armors[chosen]));
-            if (!predicted || !predicted->flight_time_s) break;
+            if (!predicted || !predicted->flight_time_s) return result;
             if (std::abs(*predicted->flight_time_s - flight_time_s) < 0.0001) {
+                result->predicted_armor_number = chosen;
                 result->predicted_position_pitch_m = predicted->position_pitch_m;
                 result->lead_yaw_pitch_muzzle_rad = predicted->observation_yaw_pitch_rad;
                 result->prediction_horizon_s = horizon_s;
@@ -258,7 +275,6 @@ namespace auto_aim {
             }
             flight_time_s = *predicted->flight_time_s;
         }
-        result->predicted_armor_number = chosen;
         return result;
     }
 } // namespace auto_aim
