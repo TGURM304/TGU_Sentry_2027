@@ -27,12 +27,29 @@ namespace backend {
     }
 
     KeyframeMap::KeyframeMap(double resolution, int min_hits, int clear_misses,
-                             double ray_range, zlio::Vec3 origin)
+                             double ray_range, zlio::Vec3 origin, std::optional<int> stable_hits,
+                             double temporary_timeout)
         : inverse_leaf_(1.0f / resolution), min_hits_(min_hits), clear_misses_(clear_misses),
+          stable_hits_(stable_hits.value_or(min_hits)),
           ray_cells_(ray_range * inverse_leaf_), origin_(origin) {
+        if (stable_hits_ < min_hits ||
+            !(temporary_timeout >= 1e-9 && temporary_timeout < zlio::seconds(std::numeric_limits<zlio::Time>::max())))
+            throw std::invalid_argument("稳定命中帧数不能小于显示帧数，临时体素超时须为正且可表示");
+        timeout_ = zlio::nanoseconds(temporary_timeout);
         if (!(inverse_leaf_ > 0 && std::isfinite(inverse_leaf_)) || min_hits < 1 ||
             clear_misses < 1 || !(ray_cells_ >= 0 && ray_cells_ <= 4096) || !origin.allFinite())
             throw std::invalid_argument("地图过滤参数无效，光线长度最多为 4096 个体素");
+    }
+
+    bool KeyframeMap::expired(const Moment &moment, zlio::Time now) const {
+        return moment.hits < stable_hits_ && now - moment.last_hit >= timeout_;
+    }
+
+    // 读取和再次命中时即时判断过期，定期回收无人再访问的体素
+    void KeyframeMap::cleanup(zlio::Time now) {
+        if (now - last_cleanup_ < timeout_) return;
+        std::erase_if(voxels_, [&](const auto &item) { return expired(item.second, now); });
+        last_cleanup_ = now;
     }
 
     // 补充观测随前一个关键帧一起优化，不单独进入位姿图
@@ -47,11 +64,13 @@ namespace backend {
             throw std::invalid_argument("补充观测缺少关键帧或时间未递增");
         const auto &anchor = frames_[keys_.back()];
         frame.map_pose = observationPose(anchor, anchor.map_pose, frame.odom_pose);
+        cleanup(frame.stamp);
         project(voxels_, frame, frame.map_pose, frames_.size() + 1);
         frames_.push_back(std::move(frame));
     }
 
     void KeyframeMap::add(Keyframe frame) {
+        cleanup(frame.stamp);
         project(voxels_, frame, frame.map_pose, frames_.size() + 1);
         keys_.push_back(frames_.size());
         frames_.push_back(std::move(frame));
@@ -70,6 +89,8 @@ namespace backend {
         }
         for (size_t k = 0; k < size(); ++k)
             frames_[keys_[k]].map_pose = poses[k];
+        if (!frames_.empty())
+            std::erase_if(next, [&](const auto &item) { return expired(item.second, stamp()); });
         voxels_.swap(next);
     }
 
@@ -126,8 +147,10 @@ namespace backend {
             const zlio::Vec3 cell = (world * inverse_leaf_).cast<double>();
             auto &moment = grid[keyOf(cell)];
             if (moment.last_seen != id) {
+                if (expired(moment, frame.stamp)) moment = {};
                 moment.last_seen = id;
-                if (moment.hits < min_hits_) ++moment.hits;
+                moment.last_hit = frame.stamp;
+                if (moment.hits < stable_hits_) ++moment.hits;
                 moment.misses = 0;
                 if (ray_cells_ > 0 && id > 1) rays.push_back(cell);
             }
@@ -138,17 +161,17 @@ namespace backend {
         for (const auto &end : rays) clearRay(grid, start, end, id);
     }
 
-    std::vector<zlio::Vec3> KeyframeMap::centroids() const {
+    std::vector<zlio::Vec3> KeyframeMap::centroids(bool stable_only) const {
         std::vector<zlio::Vec3> points;
         points.reserve(voxels_.size());
         for (const auto &[key, moment] : voxels_)
-            if (moment.hits >= min_hits_)
+            if (moment.hits >= (stable_only ? stable_hits_ : min_hits_) && !expired(moment, stamp()))
                 points.push_back(moment.sum / static_cast<double>(moment.count));
         return points;
     }
 
     MapSnapshot KeyframeMap::snapshot() const {
-        MapSnapshot result{centroids(), {}};
+        MapSnapshot result{centroids(true), {}};
         result.trajectory.reserve(size());
         for (const auto i : keys_)
             result.trajectory.emplace_back(frames_[i].stamp, frames_[i].map_pose);

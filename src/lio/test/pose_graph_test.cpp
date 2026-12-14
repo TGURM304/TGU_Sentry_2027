@@ -4,6 +4,35 @@
 #include "backend/keyframe_map.hpp"
 #include "backend/pose_graph.hpp"
 
+TEST(KeyframeMap, OccludedTrailExpiresAndOnlyStablePointsAreSaved) {
+    backend::KeyframeMap map(.1, 2, 2, 8., zlio::Vec3::Zero(), 3, 1.5);
+    const Eigen::Vector3f wall(0, 4.05f, 0), far(3.05f, 0, 0), near(1.05f, 0, 0);
+    map.add({zlio::nanoseconds(1.), {}, {}, {wall, far, far}});
+    map.observe({zlio::nanoseconds(1.1), {}, {}, {wall, far}});
+    EXPECT_EQ(map.centroids().size(), 2u);
+    EXPECT_TRUE(map.snapshot().points.empty());
+    map.observe({zlio::nanoseconds(1.2), {}, {}, {wall, near}});
+    map.observe({zlio::nanoseconds(2.5), {}, {}, {near}});
+    EXPECT_EQ(map.centroids().size(), 3u);
+    ASSERT_EQ(map.snapshot().points.size(), 1u);
+    map.observe({zlio::nanoseconds(2.6), {}, {}, {{0, -1, 0}}});
+    EXPECT_EQ(map.centroids().size(), 2u);
+    map.observe({zlio::nanoseconds(2.7), {}, {}, {far}});
+    EXPECT_EQ(map.centroids().size(), 2u);
+    zlio::Pose corrected;
+    corrected.position.x() = 5;
+    map.rebuild({corrected});
+    EXPECT_EQ(map.centroids().size(), 2u);
+    const auto snapshot = map.snapshot();
+    ASSERT_EQ(snapshot.points.size(), 1u);
+    EXPECT_NEAR(snapshot.points.front().x(), 5., 1e-5);
+    EXPECT_NEAR(snapshot.points.front().y(), 4.05, 1e-5);
+    map.observe({zlio::nanoseconds(6.), {}, {}, {{0, 6, 0}}});
+    EXPECT_EQ(map.centroids().size(), 1u);
+    map.observe({zlio::nanoseconds(6.1), {}, {}, {{0, 6, 0}}});
+    EXPECT_TRUE(map.snapshot().points.empty());
+}
+
 TEST(KeyframeMap, StationaryObservationsFollowKeyframes) {
     backend::KeyframeMap map(.1, 2, 2, 8.);
     const Eigen::Vector3f near(1.05f, 0, 0), far(3.05f, 0, 0);
@@ -33,18 +62,18 @@ TEST(KeyframeMap, StationaryObservationsFollowKeyframes) {
 }
 
 TEST(KeyframeMap, FilterRebuildAndSave) {
-    backend::KeyframeMap map(.1, 2, 3, 8.);
+    backend::KeyframeMap map(.1, 2, 3, 8., zlio::Vec3::Zero(), 3);
     const Eigen::Vector3f near(1.05f, 0, 0), far(3.05f, 0, 0);
     map.add({1, {}, {}, {near, near, {0, 2, 0}}});
     EXPECT_TRUE(map.centroids().empty());
     map.add({2, {}, {}, {far, near}});
     ASSERT_EQ(map.centroids().size(), 1u);
     map.add({3, {}, {}, {far, {4, 0, 0}, {5, 0, 0}}});
-    map.add({4, {}, {}, {far}});
+    map.add({4, {}, {}, {far, {0, 1, 0}}});
     EXPECT_EQ(map.centroids().size(), 2u);
-    map.add({5, {}, {}, {far}});
-    ASSERT_EQ(map.centroids().size(), 1u);
-    EXPECT_NEAR(map.centroids().front().x(), 3.05, 1e-5);
+    map.add({5, {}, {}, {far, {0, 1, 0}}});
+    ASSERT_EQ(map.centroids().size(), 2u);
+    for (const auto &point : map.centroids()) EXPECT_GT(std::abs(point.x() - 1.05), .1);
     zlio::Pose pose;
     pose.position.x() = -4;
     map.rebuild(std::vector<zlio::Pose>(map.size(), pose));

@@ -34,7 +34,8 @@ public:
     BackendNode() : Node("backend"),
         map_(positive("map_resolution", 0.1), declare_parameter<int>("map_min_hits", 2),
              declare_parameter<int>("map_clear_misses", 3), declare_parameter("raycast_range", 8.0),
-             lidarOrigin()) {
+             lidarOrigin(), declare_parameter<int>("map_stable_hits", 10),
+             positive("map_temporary_timeout", 1.5)) {
         body_ = declare_parameter("imu_frame", "lidar_imu_link");
         mount_ = zlio::ros::mountingPose(
             declare_parameter<std::vector<double>>("base_from_imu.translation", {0., 0., 0.}),
@@ -130,6 +131,7 @@ private:
                 if (!map_complete_) throw std::runtime_error("上次建图更新失败，无法保存");
                 snapshot = map_.snapshot();
             }
+            if (snapshot.points.empty()) throw std::runtime_error("暂无稳定体素，请继续采集后再保存");
             snapshot.save(directory);
             response.success = true;
             response.message = "已保存 " + std::to_string(snapshot.points.size()) + " 个点，" +
@@ -273,7 +275,7 @@ private:
             const auto points = map_.centroids();
             Cloud cloud;
             if (points.empty()) {
-                // 尚无稳定体素或旧点全部清除时，避免在空缓冲区上构造迭代器
+                // 尚无可显示体素或旧点全部清除时，避免在空缓冲区上构造迭代器
                 cloud.header = header;
                 cloud.header.frame_id = "map";
                 cloud.height = 1;
