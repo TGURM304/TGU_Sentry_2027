@@ -23,6 +23,12 @@ namespace auto_aim {
         cv::Vec3d velocity_camera_mps;
     };
 
+    // 整车 IMM 当前主导模型 名称如 CA-CW 与对应概率
+    struct DebugImmMode {
+        std::string name;
+        double probability = 0;
+    };
+
     struct DebugSnapshot {
         bool camera_connected = false, stale = true;
         std::optional<bool> imu_available, extrinsics_available;
@@ -43,6 +49,7 @@ namespace auto_aim {
         std::optional<double> prediction_horizon_s;
         std::optional<double> model_radius_forward_m, model_radius_lateral_m;
         std::optional<double> model_yaw_rate_radps;
+        std::optional<DebugImmMode> imm_mode;
         // 当前选中装甲板中心及瞬时速度 均为图像时刻相机机体系
         std::optional<DebugMotion> selected_motion;
     };

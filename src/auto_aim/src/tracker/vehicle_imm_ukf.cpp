@@ -742,6 +742,22 @@ namespace auto_aim {
         return predicted.estimate();
     }
 
+    std::string vehicle_imm_mode_name(std::size_t mode) {
+        switch (mode % VehicleImmUkf::kModeCount) {
+            case 0: return "CV-CW";
+            case 1: return "CA-CW";
+            case 2: return "CV-CA";
+            default: return "CA-CA";
+        }
+    }
+
+    std::size_t VehicleImmUkf::dominant_mode() const {
+        std::size_t best = 0;
+        for (std::size_t mode = 1; mode < kModeCount; ++mode)
+            if (modes_[mode].probability > modes_[best].probability) best = mode;
+        return best;
+    }
+
     std::array<VehicleImmUkf::ModeProbability, VehicleImmUkf::kModeCount>
     VehicleImmUkf::mode_probabilities() const {
         std::array<ModeProbability, kModeCount> result{};

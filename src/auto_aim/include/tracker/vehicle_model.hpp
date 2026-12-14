@@ -77,6 +77,8 @@ namespace auto_aim {
         VehicleState estimate() const;
         VehicleState predict(TrackerClock::time_point sampled_at) const;
         std::array<ModeProbability, kModeCount> mode_probabilities() const;
+        // 概率最高的模型序号 供调试界面显示当前整车使用的运动模型
+        std::size_t dominant_mode() const;
 
     private:
         struct Mode {
@@ -90,6 +92,10 @@ namespace auto_aim {
         TrackerClock::time_point sampled_at_{};
         bool initialized_ = false;
     };
+
+    // IMM 模型名称 序号 0 到 3 对应 CV-CW CA-CW CV-CA CA-CA
+    // 前段表示平移是否使用加速度 后段表示 yaw 是否使用角加速度
+    std::string vehicle_imm_mode_name(std::size_t mode);
 
     struct VehicleArmor {
         std::size_t number;

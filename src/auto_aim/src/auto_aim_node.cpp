@@ -754,6 +754,14 @@ namespace auto_aim {
                                         vehicle_track_->state.radius_lateral_m;
                                     snapshot.model_yaw_rate_radps =
                                         vehicle_track_->state.yaw_rate_radps;
+                                    if (vehicle_track_->filter.initialized()) {
+                                        const std::size_t dominant =
+                                            vehicle_track_->filter.dominant_mode();
+                                        snapshot.imm_mode = DebugImmMode{
+                                            vehicle_imm_mode_name(dominant),
+                                            vehicle_track_->filter
+                                                .mode_probabilities()[dominant].probability};
+                                    }
                                     if (aim_message.lead_valid &&
                                         aim_message.prediction_horizon_s > 0) {
                                         const auto horizon = std::chrono::duration_cast<

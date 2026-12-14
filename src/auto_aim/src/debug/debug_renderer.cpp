@@ -326,6 +326,11 @@ namespace auto_aim {
                              cv::norm(snapshot.selected_motion->velocity_camera_mps))
                 : "N/A");
         const auto &angles = snapshot.observed_yaw_pitch_rad;
+        // 整车 IMM 当前主导模型 名称为匀速或匀加速与匀速角速度或匀角加速度的组合
+        row("IMM", snapshot.imm_mode
+                ? cv::format("%s %.0f%%", snapshot.imm_mode->name.c_str(),
+                             snapshot.imm_mode->probability * 100)
+                : "N/A");
         row("Yaw +left", angles ? cv::format("%+.1f deg", (*angles)[0] * 180 / CV_PI) : "N/A");
         row("Pitch +up", angles ? cv::format("%+.1f deg", (*angles)[1] * 180 / CV_PI) : "N/A");
         row("Frame", "camera X forward");
