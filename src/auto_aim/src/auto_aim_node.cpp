@@ -160,15 +160,18 @@ namespace auto_aim {
             vehicle_imm_config_.angular_acceleration_noise_radps2 =
                     declare_parameter("vehicle_imm_angular_acceleration_noise_radps2",
                                       5.0, descriptor);
-            vehicle_imm_config_.position_measurement_sigma_m =
-                    declare_parameter("vehicle_imm_position_measurement_sigma_m",
-                                      0.04, descriptor);
+            vehicle_imm_config_.angle_measurement_sigma_rad =
+                    declare_parameter("vehicle_imm_angle_measurement_sigma_rad",
+                                      0.040, descriptor);
+            vehicle_imm_config_.range_measurement_sigma_ratio =
+                    declare_parameter("vehicle_imm_range_measurement_sigma_ratio",
+                                      0.024, descriptor);
             vehicle_imm_config_.attitude_measurement_sigma_rad =
                     declare_parameter("vehicle_imm_attitude_measurement_sigma_rad",
                                       0.12, descriptor);
             vehicle_imm_config_.attitude_random_walk_radps =
                     declare_parameter("vehicle_imm_attitude_random_walk_radps",
-                                      0.12, descriptor);
+                                      0.02, descriptor);
             vehicle_imm_config_.geometry_random_walk_mps =
                     declare_parameter("vehicle_imm_geometry_random_walk_mps",
                                       0.01, descriptor);
@@ -997,6 +1000,9 @@ namespace auto_aim {
                                           vehicle_track_->association_center_residual_m);
                     add_diagnostic_number(status, "vehicle_nis",
                                           vehicle_track_->filter.last_nis());
+                    add_diagnostic_number(
+                        status, "vehicle_innovation_condition_number",
+                        vehicle_track_->filter.last_innovation_condition_number());
                     add_diagnostic_number(status, "vehicle_nis_failure_rate",
                                           vehicle_track_->filter.nis_failure_rate());
                     add_diagnostic_number(status, "vehicle_yaw_error_rad",

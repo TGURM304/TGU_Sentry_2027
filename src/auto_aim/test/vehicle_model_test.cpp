@@ -16,9 +16,13 @@ namespace auto_aim {
         constexpr double kTilt = 15.0 * std::numbers::pi / 180.0;
 
         VehicleObservation observation_from(const VehicleArmor &armor) {
+            const double range_xy = std::hypot(armor.position_m[0], armor.position_m[1]);
             return {armor.position_m, armor.yaw_rad,
                     armor.rotation_reference_armor * cv::Vec3d(1, 0, 0),
-                    armor.rotation_reference_armor};
+                    armor.rotation_reference_armor, 0,
+                    std::atan2(armor.position_m[1], armor.position_m[0]),
+                    std::atan2(armor.position_m[2], range_xy),
+                    cv::norm(armor.position_m), 1.0};
         }
 
         cv::Matx33d rotation_z(double yaw) {
@@ -95,6 +99,68 @@ namespace auto_aim {
         EXPECT_NEAR(observed.position_m[1], 0.2, 1e-9);
         EXPECT_NEAR(observed.yaw_rad, std::numbers::pi / 2, 1e-9);
         EXPECT_NEAR(cv::norm(observed.normal_reference - cv::Vec3d(0, 1, 0)), 0, 1e-9);
+        EXPECT_NEAR(observed.bearing_yaw_rad, std::atan2(0.2, 2.1), 1e-9);
+        EXPECT_NEAR(observed.bearing_pitch_rad, std::atan2(0.1, std::hypot(2.1, 0.2)), 1e-9);
+        EXPECT_NEAR(observed.distance_m, cv::norm(cv::Vec3d(2.1, 0.2, 0.1)), 1e-9);
+        EXPECT_NEAR(observed.alignment,
+                    std::abs(observed.normal_reference.dot(observed.position_m) /
+                             observed.distance_m),
+                    1e-9);
+    }
+
+    TEST(VehicleModelTest, AlignmentIsPositiveForEitherFacingDirection) {
+        ArmorPose armor;
+        armor.position_camera_m = {2, 0, 0};
+        TrackerFrameTransform transform;
+
+        armor.rotation_vector = {0, 0, std::numbers::pi};
+        const auto facing_camera = vehicle_observation(armor, transform);
+        EXPECT_NEAR(facing_camera.alignment, 1.0, 1e-9);
+
+        armor.rotation_vector = {0, 0, 0};
+        const auto facing_away = vehicle_observation(armor, transform);
+        EXPECT_NEAR(facing_away.alignment, 1.0, 1e-9);
+    }
+
+    TEST(VehicleModelTest, PolarMeasurementMatchesCartesian) {
+        for (const cv::Vec3d center : {cv::Vec3d(3, 1, 0.2),
+                                       cv::Vec3d(-4, 0.001, -0.3),
+                                       cv::Vec3d(0.1, -3, 1.5)}) {
+            VehicleState state;
+            state.center_m = center;
+            state.yaw_rad = 2.9;
+            state.pitch_rad = 0.3;
+            state.roll_rad = -0.2;
+            for (const auto &armor : generate_vehicle_armors(state)) {
+                const auto observation = vehicle_observation(armor_from(armor, {}), {});
+                const double horizontal =
+                    observation.distance_m * std::cos(observation.bearing_pitch_rad);
+                const cv::Vec3d reconstructed{
+                    horizontal * std::cos(observation.bearing_yaw_rad),
+                    horizontal * std::sin(observation.bearing_yaw_rad),
+                    observation.distance_m * std::sin(observation.bearing_pitch_rad)};
+                EXPECT_NEAR(cv::norm(reconstructed - armor.position_m), 0, 1e-12);
+            }
+        }
+    }
+
+    TEST(VehicleModelTest, RecoversBodyEulerAnglesForEveryArmor) {
+        for (const double yaw : {-3.14, -1.2, 0.0, 2.1, 3.14})
+            for (const double pitch : {-0.5, 0.0, 0.5})
+                for (const double roll : {-0.5, 0.0, 0.5}) {
+                    VehicleState state;
+                    state.yaw_rad = yaw;
+                    state.pitch_rad = pitch;
+                    state.roll_rad = roll;
+                    for (const auto &armor : generate_vehicle_armors(state)) {
+                        const auto attitude = vehicle_body_attitude(
+                            observation_from(armor), armor.number);
+                        EXPECT_NEAR(std::remainder(attitude[0] - yaw,
+                                                   2 * std::numbers::pi), 0, 1e-12);
+                        EXPECT_NEAR(attitude[1], pitch, 1e-12);
+                        EXPECT_NEAR(attitude[2], roll, 1e-12);
+                    }
+                }
     }
 
     TEST(VehicleModelTest, GeneratesFourCoplanarArmorCentersAndFixedTilt) {
@@ -269,7 +335,8 @@ namespace auto_aim {
         const auto start = TrackerClock::time_point{} + 1s;
         const auto poses = poses_from(truth, {0, 1});
         std::optional<VehicleTrack> track;
-        for (int frame = 0; frame <= 200; ++frame) {
+        // 侧视板的俯仰噪声增大后 需累计更多双板观测以约束高度差
+        for (int frame = 0; frame <= 600; ++frame) {
             track = track_frame(track, poses, start + 10ms * frame);
             ASSERT_TRUE(track) << "frame " << frame;
         }

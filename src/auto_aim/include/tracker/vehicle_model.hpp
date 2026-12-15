@@ -41,7 +41,10 @@ namespace auto_aim {
         double mode_transition_probability = 0.03;
         double translational_acceleration_noise_mps2 = 2.0;
         double angular_acceleration_noise_radps2 = 5.0;
-        double position_measurement_sigma_m = 0.04;
+        // 方位与俯仰观测标准差 单位弧度
+        double angle_measurement_sigma_rad = 0.040;
+        // 距离观测标准差为该系数乘距离平方 单位每米
+        double range_measurement_sigma_ratio = 0.024;
         double attitude_measurement_sigma_rad = 0.12;
         // 底盘倾角随机游走强度 决定倾角跟随板面姿态的响应速度 过小会停在初值
         // 单板姿态在斜视和侧视时噪声很大 取秒级时间常数 只跟持续倾斜
@@ -50,8 +53,6 @@ namespace auto_aim {
         double geometry_random_walk_mps = 0.01;
         int nis_window = 100;
         double nis_failure_rate = 0.4;
-        // 板面法向与视线夹角余弦的下限 侧视时倾角观测噪声按该值放大
-        double min_attitude_alignment = 0.3;
         double max_velocity_mps = 8.0;
         double max_angular_rate_radps = 12.0;
     };
@@ -79,6 +80,8 @@ namespace auto_aim {
                     const std::vector<struct VehicleAssociation> &associations);
         VehicleState estimate() const;
         double last_nis() const;
+        // 最近一次更新中所有关联和模式的创新协方差最大条件数 无有效关联时为零
+        double last_innovation_condition_number() const;
         double nis_failure_rate() const;
         bool diverged() const;
         VehicleState predict(TrackerClock::time_point sampled_at) const;
@@ -98,6 +101,7 @@ namespace auto_aim {
         TrackerClock::time_point sampled_at_{};
         std::deque<bool> recent_nis_failures_{};
         double last_nis_ = 0;
+        double last_innovation_condition_number_ = 0;
         bool initialized_ = false;
     };
 
@@ -119,6 +123,12 @@ namespace auto_aim {
         cv::Matx33d rotation_reference_armor;
         // PnP 重投影误差 用作观测噪声 误差越大对整车状态的修正权重越小
         double reprojection_rms_px = 0;
+        // 相对参考系原点的方位 俯仰和距离
+        double bearing_yaw_rad = 0;
+        double bearing_pitch_rad = 0;
+        double distance_m = 0;
+        // 板面法向与视线的夹角余弦绝对值 越大越正视
+        double alignment = 0;
     };
 
     struct VehicleAssociation {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -22,8 +23,6 @@ namespace auto_aim {
         constexpr std::size_t kHeightOffset = 16;
         // 底盘俯仰侧倾的物理上限 用于限制单帧姿态异常造成的整车轮廓倾斜
         constexpr double kMaxChassisTiltRad = 30.0 * std::numbers::pi / 180.0;
-        // 单帧倾角修正上限 单板姿态偶发野值不能把整车轮廓直接推倒
-        constexpr double kMaxTiltInnovationRad = 6.0 * std::numbers::pi / 180.0;
         constexpr double kAlpha = 0.7;
         constexpr double kBeta = 2.0;
         constexpr double kKappa = 0.0;
@@ -60,8 +59,10 @@ namespace auto_aim {
                 config.translational_acceleration_noise_mps2 <= 0 ||
                 !std::isfinite(config.angular_acceleration_noise_radps2) ||
                 config.angular_acceleration_noise_radps2 <= 0 ||
-                !std::isfinite(config.position_measurement_sigma_m) ||
-                config.position_measurement_sigma_m <= 0 ||
+                !std::isfinite(config.angle_measurement_sigma_rad) ||
+                config.angle_measurement_sigma_rad <= 0 ||
+                !std::isfinite(config.range_measurement_sigma_ratio) ||
+                config.range_measurement_sigma_ratio <= 0 ||
                 !std::isfinite(config.attitude_measurement_sigma_rad) ||
                 config.attitude_measurement_sigma_rad <= 0 ||
                 !std::isfinite(config.attitude_random_walk_radps) ||
@@ -71,9 +72,6 @@ namespace auto_aim {
                 config.nis_window <= 0 ||
                 !std::isfinite(config.nis_failure_rate) ||
                 config.nis_failure_rate <= 0 || config.nis_failure_rate > 1 ||
-                !std::isfinite(config.min_attitude_alignment) ||
-                config.min_attitude_alignment <= 0 ||
-                config.min_attitude_alignment > 1 ||
                 !std::isfinite(config.max_velocity_mps) ||
                 config.max_velocity_mps <= 0 ||
                 !std::isfinite(config.max_angular_rate_radps) ||
@@ -269,16 +267,6 @@ namespace auto_aim {
                 covariance(row, row) = std::clamp(
                     covariance(row, row), 1e-10, limits[row]);
             }
-            // 相关系数裁剪到 ±1 使裁剪后的矩阵仍满足半正定
-            for (int row = 0; row < dimension; ++row)
-                for (int column = row + 1; column < dimension; ++column) {
-                    const double bound =
-                        std::sqrt(covariance(row, row) * covariance(column, column));
-                    const double clipped =
-                        std::clamp(covariance(row, column), -bound, bound);
-                    covariance(row, column) = clipped;
-                    covariance(column, row) = clipped;
-                }
             return covariance;
         }
 
@@ -387,15 +375,12 @@ namespace auto_aim {
         MeasurementVector predict_measurement(const StateVector &vector,
                                                TrackerClock::time_point sampled_at,
                                                std::size_t armor_number) {
-            VehicleState state = vehicle_state(vector, sampled_at);
+            const VehicleState state = vehicle_state(vector, sampled_at);
             const VehicleArmor armor = generate_vehicle_armor(state, armor_number);
-            VehicleObservation predicted_observation;
-            predicted_observation.rotation_reference_armor =
-                armor.rotation_reference_armor;
-            const cv::Vec3d attitude =
-                vehicle_body_attitude(predicted_observation, armor_number);
-            return {armor.position_m[0], armor.position_m[1], armor.position_m[2],
-                    attitude[0], attitude[1], attitude[2]};
+            const cv::Vec3d &position = armor.position_m;
+            return {std::atan2(position[1], position[0]),
+                    std::atan2(position[2], std::hypot(position[0], position[1])),
+                    cv::norm(position), state.yaw_rad, state.pitch_rad, state.roll_rad};
         }
 
         double observation_scale(const VehicleObservation &observation) {
@@ -405,8 +390,8 @@ namespace auto_aim {
         MeasurementVector observed_measurement(const VehicleObservation &observation,
                                               std::size_t armor_number) {
             const cv::Vec3d attitude = vehicle_body_attitude(observation, armor_number);
-            return {observation.position_m[0], observation.position_m[1],
-                    observation.position_m[2], attitude[0], attitude[1], attitude[2]};
+            return {observation.bearing_yaw_rad, observation.bearing_pitch_rad,
+                    observation.distance_m, attitude[0], attitude[1], attitude[2]};
         }
 
         void constrain_mode(Filter::StateVector &mean,
@@ -439,7 +424,8 @@ namespace auto_aim {
                                   bool update_forward_radius,
                                   bool update_lateral_radius,
                                   bool update_height,
-                                  double &position_nis) {
+                                  double &position_nis,
+                                  double &condition_number) {
             const SigmaPoints state_points = make_sigma_points(mean, covariance);
             MeasurementSigmaPoints measurement_points{};
             for (std::size_t index = 0; index < state_points.size(); ++index)
@@ -450,28 +436,28 @@ namespace auto_aim {
             for (std::size_t index = 0; index < measurement_points.size(); ++index) {
                 const double weight = state_weight(index, false);
                 for (int component = 0; component < 6; ++component)
-                    if (component != 3)
+                    if (component != 0 && component != 3)
                         measurement_mean[component] +=
                             weight * measurement_points[index][component];
             }
-            double yaw_sine = 0;
-            double yaw_cosine = 0;
-            for (std::size_t index = 0; index < measurement_points.size(); ++index) {
-                const double weight = state_weight(index, false);
-                yaw_sine += weight * std::sin(measurement_points[index][3]);
-                yaw_cosine += weight * std::cos(measurement_points[index][3]);
+            // 方位角与车身 yaw 都跨越正负 pi 均值与残差必须使用同一角度空间
+            for (const int component : {0, 3}) {
+                double sine = 0;
+                double cosine = 0;
+                for (std::size_t index = 0; index < measurement_points.size(); ++index) {
+                    const double weight = state_weight(index, false);
+                    sine += weight * std::sin(measurement_points[index][component]);
+                    cosine += weight * std::cos(measurement_points[index][component]);
+                }
+                measurement_mean[component] = std::atan2(sine, cosine);
             }
-            measurement_mean[3] = std::atan2(yaw_sine, yaw_cosine);
 
             MeasurementVector innovation =
                 observed_measurement(observation, association.armor_number) -
                 measurement_mean;
+            innovation[0] = wrap_angle(innovation[0]);
             for (int component = 3; component < 6; ++component)
                 innovation[component] = wrap_angle(innovation[component]);
-            // 单帧倾角残差限幅 单板斜视时的偶发野值只允许缓慢修正整车倾角
-            for (int component = 4; component < 6; ++component)
-                innovation[component] = std::clamp(innovation[component],
-                                                   -kMaxTiltInnovationRad, kMaxTiltInnovationRad);
 
             MeasurementMatrix innovation_covariance = MeasurementMatrix::zeros();
             CrossCovariance cross_covariance = CrossCovariance::zeros();
@@ -480,6 +466,7 @@ namespace auto_aim {
                 state_difference[kYaw] = wrap_angle(state_difference[kYaw]);
                 MeasurementVector measurement_difference =
                     measurement_points[index] - measurement_mean;
+                measurement_difference[0] = wrap_angle(measurement_difference[0]);
                 for (int component = 3; component < 6; ++component)
                     measurement_difference[component] =
                         wrap_angle(measurement_difference[component]);
@@ -491,23 +478,19 @@ namespace auto_aim {
             }
 
             const double scale = observation_scale(observation);
-            const double position_variance =
-                std::pow(config.position_measurement_sigma_m * scale, 2);
+            const double distance = std::max(observation.distance_m, 0.5);
+            const double alignment = std::max(observation.alignment, 0.15);
+            const double angle_variance =
+                std::pow(config.angle_measurement_sigma_rad * scale / alignment, 2);
+            const double range_variance =
+                std::pow(config.range_measurement_sigma_ratio *
+                         distance * distance * scale, 2);
             const double attitude_variance =
-                std::pow(config.attitude_measurement_sigma_rad * scale, 2);
-            // 板面越接近侧视 其俯仰侧倾越不可信 按视线与法向的夹角放大倾角噪声
-            const double distance = cv::norm(observation.position_m);
-            const double alignment = distance > 1e-6
-                ? std::abs(observation.normal_reference.dot(observation.position_m)) / distance
-                : 0.0;
-            const double tilt_variance = std::pow(
-                config.attitude_measurement_sigma_rad * scale /
-                std::max(alignment, config.min_attitude_alignment), 2);
-            for (int component = 0; component < 6; ++component) {
-                double variance = component < 3 ? position_variance : attitude_variance;
-                if (component == 4 || component == 5) variance = tilt_variance;
-                innovation_covariance(component, component) += variance;
-            }
+                std::pow(config.attitude_measurement_sigma_rad * scale / alignment, 2);
+            for (int component = 0; component < 6; ++component)
+                innovation_covariance(component, component) +=
+                    component < 2 ? angle_variance :
+                    component == 2 ? range_variance : attitude_variance;
             for (int row = 0; row < 6; ++row)
                 for (int column = row + 1; column < 6; ++column) {
                     const double symmetric =
@@ -519,6 +502,13 @@ namespace auto_aim {
             for (int index = 0; index < 6; ++index)
                 innovation_covariance(index, index) =
                     std::max(innovation_covariance(index, index), 1e-9);
+
+            cv::Mat singular_values;
+            cv::SVD::compute(cv::Mat(innovation_covariance), singular_values);
+            const double smallest = singular_values.at<double>(5);
+            condition_number = smallest > 0
+                ? singular_values.at<double>(0) / smallest
+                : std::numeric_limits<double>::infinity();
 
             const MeasurementMatrix inverse =
                 innovation_covariance.inv(cv::DECOMP_SVD);
@@ -570,6 +560,7 @@ namespace auto_aim {
         sampled_at_ = state.sampled_at;
         recent_nis_failures_.clear();
         last_nis_ = 0;
+        last_innovation_condition_number_ = 0;
         const StateVector initial_mean = state_vector(state);
         StateVector variance = StateVector::all(0);
         variance[0] = variance[1] = variance[2] = 0.04 * 0.04;
@@ -592,6 +583,10 @@ namespace auto_aim {
 
     double VehicleImmUkf::last_nis() const {
         return last_nis_;
+    }
+
+    double VehicleImmUkf::last_innovation_condition_number() const {
+        return last_innovation_condition_number_;
     }
 
     double VehicleImmUkf::nis_failure_rate() const {
@@ -686,6 +681,7 @@ namespace auto_aim {
     void VehicleImmUkf::update(
         const std::vector<VehicleObservation> &observations,
         const std::vector<VehicleAssociation> &associations) {
+        last_innovation_condition_number_ = 0;
         if (!initialized_ || associations.empty()) return;
 
         std::size_t accepted_position_count = 0;
@@ -715,11 +711,15 @@ namespace auto_aim {
                     association.armor_number >= 4)
                     continue;
                 double position_nis = 0;
+                double condition_number = 0;
                 log_likelihood += measurement_update(
                     modes_[mode].mean, modes_[mode].covariance,
                     observations[association.observation_index], association,
                     sampled_at_, config_, update_forward_radius,
-                    update_lateral_radius, update_height, position_nis);
+                    update_lateral_radius, update_height, position_nis,
+                    condition_number);
+                last_innovation_condition_number_ =
+                    std::max(last_innovation_condition_number_, condition_number);
                 association_nis[index] +=
                     prior_probabilities[mode].probability * position_nis;
             }

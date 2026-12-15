@@ -127,13 +127,21 @@ namespace auto_aim {
         const cv::Matx33d rotation_reference_armor =
             rotation_reference_camera * rotation_camera_armor;
         const cv::Vec3d normal = rotation_reference_armor * cv::Vec3d(1, 0, 0);
-        return {
+        const cv::Vec3d position =
             rotation_reference_camera * armor.position_camera_m +
-                transform.rotation_reference_imu * transform.position_imu_camera_m,
+            transform.rotation_reference_imu * transform.position_imu_camera_m;
+        const double range_xy = std::hypot(position[0], position[1]);
+        const double distance = cv::norm(position);
+        return {
+            position,
             std::atan2(normal[1], normal[0]),
             normal,
             rotation_reference_armor,
-            armor.reprojection_rms_px
+            armor.reprojection_rms_px,
+            std::atan2(position[1], position[0]),
+            std::atan2(position[2], range_xy),
+            distance,
+            distance > 1e-6 ? std::abs(normal.dot(position / distance)) : 0.0
         };
     }
 

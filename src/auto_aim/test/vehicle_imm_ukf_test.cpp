@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <limits>
+#include <numbers>
 
 #include <gtest/gtest.h>
 
@@ -9,10 +11,22 @@ using namespace std::chrono_literals;
 
 namespace auto_aim {
     namespace {
+        void refresh_polar_position(VehicleObservation &observation) {
+            const auto &position = observation.position_m;
+            observation.bearing_yaw_rad = std::atan2(position[1], position[0]);
+            observation.bearing_pitch_rad =
+                std::atan2(position[2], std::hypot(position[0], position[1]));
+            observation.distance_m = cv::norm(position);
+        }
+
         VehicleObservation observation_from(const VehicleArmor &armor) {
+            const double range_xy = std::hypot(armor.position_m[0], armor.position_m[1]);
             return {armor.position_m, armor.yaw_rad,
                     armor.rotation_reference_armor * cv::Vec3d(1, 0, 0),
-                    armor.rotation_reference_armor, 0.5};
+                    armor.rotation_reference_armor, 0.5,
+                    std::atan2(armor.position_m[1], armor.position_m[0]),
+                    std::atan2(armor.position_m[2], range_xy),
+                    cv::norm(armor.position_m), 1.0};
         }
 
         VehicleObservation observation_for(const VehicleState &state,
@@ -91,7 +105,7 @@ namespace auto_aim {
         EXPECT_DOUBLE_EQ(filter.nis_failure_rate(), 1.0);
     }
 
-    TEST(VehicleImmUkfTest, RepeatedOutliersIncreaseNisFailureRate) {
+    TEST(VehicleImmUkfTest, OutlierContributesToNisAfterManeuver) {
         VehicleState truth;
         truth.center_m = {1.0, 0.2, 2.0};
         truth.velocity_mps = {0.4, -0.1, 0.0};
@@ -118,11 +132,11 @@ namespace auto_aim {
         const auto rejected_at = truth.sampled_at + 810ms;
         filter.predict_to(rejected_at);
         const auto predicted = filter.estimate();
-        const auto probabilities_before = filter.mode_probabilities();
+        const double previous_failures = filter.nis_failure_rate() * 80;
         VehicleState outlier = predicted;
+        outlier.center_m[1] += 1.0;
         outlier.yaw_rad += 0.08;
         auto observation = observation_for(outlier, 0);
-        observation.position_m[0] += 1.0;
         const std::vector<VehicleAssociation> outlier_association{
             {0, 0, 1.0, 0.08, 0.08}
         };
@@ -133,7 +147,7 @@ namespace auto_aim {
         const auto probabilities_after = filter.mode_probabilities();
         EXPECT_GT(cv::norm(updated.center_m - predicted.center_m), 0);
         EXPECT_GT(filter.last_nis(), 7.815);
-        EXPECT_GT(filter.nis_failure_rate(), 0.35);
+        EXPECT_NEAR(filter.nis_failure_rate(), (previous_failures + 1) / 81, 1e-12);
         double probability_sum = 0;
         for (const auto &mode : probabilities_after)
             probability_sum += mode.probability;
@@ -186,13 +200,119 @@ namespace auto_aim {
             auto observation = observation_for(predicted, 0);
             observation.position_m[0] += 0.005 * std::sin(frame * 0.1);
             observation.position_m[1] += 0.005 * std::cos(frame * 0.1);
+            refresh_polar_position(observation);
             filter.update({observation}, associations);
 
             const auto next = filter.predict(sampled_at + 10ms);
             EXPECT_TRUE(std::isfinite(next.center_m[0]));
             EXPECT_TRUE(std::isfinite(next.yaw_rad));
+            EXPECT_LT(filter.last_innovation_condition_number(), 1e10);
         }
     }
+
+    TEST(VehicleImmUkfTest, UsesPolarFieldsForPositionUpdate) {
+        VehicleState state;
+        state.center_m = {4.0, 0.3, 0.2};
+        VehicleImmUkf control;
+        control.initialize(state);
+        VehicleImmUkf filter = control;
+        VehicleState measured = state;
+        measured.center_m += cv::Vec3d(0.1, -0.03, 0.02);
+        auto observation = observation_for(measured, 0);
+        const std::vector<VehicleAssociation> associations{{0, 0}};
+        control.update({observation}, associations);
+        // 笛卡尔位置仅供关联和调试 滤波只读取已构造的极坐标及对齐度
+        observation.position_m = {100, -100, 100};
+        filter.update({observation}, associations);
+        EXPECT_NEAR(cv::norm(filter.estimate().center_m -
+                             control.estimate().center_m), 0, 1e-12);
+        EXPECT_DOUBLE_EQ(filter.last_nis(), control.last_nis());
+        EXPECT_GT(cv::norm(filter.estimate().center_m - state.center_m), 0.001);
+    }
+
+    TEST(VehicleImmUkfTest, PreservesUpdateAcrossBearingAndBodyYawWrap) {
+        VehicleState state;
+        state.center_m = {4.0, 0.005, 0.2};
+        VehicleState rotated = state;
+        rotated.center_m[0] *= -1;
+        rotated.center_m[1] *= -1;
+        rotated.yaw_rad += std::numbers::pi;
+        VehicleImmUkf first;
+        VehicleImmUkf second;
+        first.initialize(state);
+        second.initialize(rotated);
+        state.center_m[1] -= 0.01;
+        rotated.center_m[1] += 0.01;
+        state.yaw_rad += 0.01;
+        rotated.yaw_rad += 0.01;
+        const std::vector<VehicleAssociation> associations{{0, 0}};
+        first.update({observation_for(state, 0)}, associations);
+        second.update({observation_for(rotated, 0)}, associations);
+        const auto a = first.estimate();
+        const auto b = second.estimate();
+        EXPECT_NEAR(a.center_m[0], -b.center_m[0], 1e-8);
+        EXPECT_NEAR(a.center_m[1], -b.center_m[1], 1e-8);
+        EXPECT_NEAR(a.center_m[2], b.center_m[2], 1e-8);
+        EXPECT_NEAR(std::remainder(b.yaw_rad - a.yaw_rad - std::numbers::pi,
+                                   2 * std::numbers::pi), 0, 1e-8);
+        EXPECT_NEAR(first.last_nis(), second.last_nis(), 1e-8);
+        EXPECT_LT(second.last_innovation_condition_number(), 1e10);
+    }
+
+    TEST(VehicleImmUkfTest, DownweightsGrazingAngleAndAttitude) {
+        VehicleState state;
+        state.center_m = {4.0, 0.0, 0.2};
+        VehicleImmUkf frontal;
+        frontal.initialize(state);
+        VehicleImmUkf grazing = frontal;
+        VehicleState measured = state;
+        measured.yaw_rad = 0.15;
+        auto observation = observation_for(measured, 0);
+        observation.bearing_yaw_rad += 0.03;
+        const std::vector<VehicleAssociation> associations{{0, 0}};
+        frontal.update({observation}, associations);
+        observation.alignment = 0;
+        grazing.update({observation}, associations);
+        EXPECT_LT(std::abs(grazing.estimate().center_m[1]),
+                  std::abs(frontal.estimate().center_m[1]));
+        EXPECT_LT(std::abs(grazing.estimate().yaw_rad),
+                  std::abs(frontal.estimate().yaw_rad));
+        EXPECT_LT(grazing.last_innovation_condition_number(), 1e10);
+    }
+
+    TEST(VehicleImmUkfTest, RangeUncertaintyGrowsWithSquaredDistance) {
+        const auto correction_at = [](double distance) {
+            VehicleState state;
+            state.center_m = {distance, 0, 0};
+            VehicleImmUkf filter;
+            filter.initialize(state);
+            auto observation = observation_for(state, 0);
+            observation.distance_m += 0.1;
+            filter.update({observation}, {{0, 0}});
+            return filter.estimate().center_m[0] - distance;
+        };
+        const double near = correction_at(2.0);
+        const double far = correction_at(8.0);
+        EXPECT_GT(near, 0);
+        EXPECT_GT(far, 0);
+        EXPECT_LT(far, near * 0.2);
+    }
+
+    TEST(VehicleImmUkfTest, ValidatesPolarNoiseConfiguration) {
+        VehicleState state;
+        VehicleImmUkf filter;
+        for (const double invalid : {0.0, -0.01,
+                 std::numeric_limits<double>::infinity(),
+                 std::numeric_limits<double>::quiet_NaN()}) {
+            VehicleImmUkfConfig config;
+            config.angle_measurement_sigma_rad = invalid;
+            EXPECT_THROW(filter.initialize(state, config), std::invalid_argument);
+            config = {};
+            config.range_measurement_sigma_ratio = invalid;
+            EXPECT_THROW(filter.initialize(state, config), std::invalid_argument);
+        }
+    }
+
     TEST(VehicleImmUkfTest, TracksChangingChassisTilt) {
         VehicleState truth;
         truth.center_m = {2.0, 0.0, 0.0};

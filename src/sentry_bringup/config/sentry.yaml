@@ -99,7 +99,10 @@ auto_aim:
   vehicle_imm_mode_transition_probability: 0.03
   vehicle_imm_translational_acceleration_noise_mps2: 2.0
   vehicle_imm_angular_acceleration_noise_radps2: 5.0
-  vehicle_imm_position_measurement_sigma_m: 0.04
+  # 方位与俯仰的测量标准差 单位弧度 斜视时按法向与视线夹角放大
+  vehicle_imm_angle_measurement_sigma_rad: 0.040
+  # 距离测量标准差为该系数乘距离平方 单位每米
+  vehicle_imm_range_measurement_sigma_ratio: 0.024
   vehicle_imm_attitude_measurement_sigma_rad: 0.12
   # 倾角随机游走 决定整车模型跟随板面俯仰侧倾的速度 过小会让倾角停在初值
   vehicle_imm_attitude_random_walk_radps: 0.02
