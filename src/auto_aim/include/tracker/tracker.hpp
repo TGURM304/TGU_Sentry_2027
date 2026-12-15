@@ -16,7 +16,6 @@ namespace auto_aim {
         double max_match_distance_m = 0.4;
         std::chrono::milliseconds confirmation_duration{30};
         std::chrono::milliseconds lost_timeout{150};
-        double center_innovation_margin_m = 0.08;
         double switch_margin_m = 0.4;
         std::chrono::milliseconds switch_hold{80};
         double max_angular_rate_radps = 12.0;

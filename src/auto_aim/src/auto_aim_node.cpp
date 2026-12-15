@@ -141,8 +141,6 @@ namespace auto_aim {
                     Milliseconds{declare_parameter("tracker_lost_timeout_ms", 150, descriptor)};
             tracker_config.max_velocity_mps =
                     declare_parameter("tracker_max_velocity_mps", 8.0, descriptor);
-            tracker_config.center_innovation_margin_m =
-                    declare_parameter("tracker_center_innovation_margin_m", 0.08, descriptor);
             tracker_config.switch_margin_m =
                     declare_parameter("tracker_switch_margin_m", 0.4, descriptor);
             tracker_config.switch_margin_rad =
@@ -174,6 +172,10 @@ namespace auto_aim {
             vehicle_imm_config_.geometry_random_walk_mps =
                     declare_parameter("vehicle_imm_geometry_random_walk_mps",
                                       0.01, descriptor);
+            vehicle_imm_config_.nis_window =
+                    declare_parameter("vehicle_nis_window", 100, descriptor);
+            vehicle_imm_config_.nis_failure_rate =
+                    declare_parameter("vehicle_nis_failure_rate", 0.4, descriptor);
             vehicle_radius_m_ = declare_parameter("vehicle_radius_m", 0.2, descriptor);
             vehicle_match_distance_m_ = tracker_config.max_match_distance_m;
             if (vehicle_radius_m_ <= 0)
@@ -582,7 +584,6 @@ namespace auto_aim {
                         vehicle_match_distance_m_, tracker_config_.lost_timeout,
                         tracker_config_.max_velocity_mps,
                         tracker_config_.max_angular_rate_radps,
-                        tracker_config_.center_innovation_margin_m,
                         vehicle_imm_config_);
                     std::optional<std::size_t> predicted_armor_number;
                     const auto solution = vehicle_track_
@@ -994,10 +995,10 @@ namespace auto_aim {
                                           vehicle_track_->associated_armor_number);
                     add_diagnostic_number(status, "vehicle_center_residual_m",
                                           vehicle_track_->association_center_residual_m);
-                    add_diagnostic_number(status, "vehicle_center_gate_m",
-                                          vehicle_track_->center_innovation_gate_m);
-                    add_diagnostic_number(status, "vehicle_center_update_accepted",
-                                          vehicle_track_->center_update_accepted);
+                    add_diagnostic_number(status, "vehicle_nis",
+                                          vehicle_track_->filter.last_nis());
+                    add_diagnostic_number(status, "vehicle_nis_failure_rate",
+                                          vehicle_track_->filter.nis_failure_rate());
                     add_diagnostic_number(status, "vehicle_yaw_error_rad",
                                           vehicle_track_->association_yaw_error_rad);
                     add_diagnostic_number(status, "vehicle_normal_error_rad",

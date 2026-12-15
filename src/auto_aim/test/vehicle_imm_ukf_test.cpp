@@ -57,7 +57,7 @@ namespace auto_aim {
             observation_for(state, 0)
         };
         const std::vector<VehicleAssociation> associations{
-            {0, 0, true, 0, 0, 0}
+            {0, 0, 0, 0, 0}
         };
         filter.update(observations, associations);
         const auto updated = filter.estimate();
@@ -66,7 +66,7 @@ namespace auto_aim {
         EXPECT_NEAR(updated.height_offset_m, state.height_offset_m, 1e-12);
     }
 
-    TEST(VehicleImmUkfTest, CenterRejectedObservationUpdatesAttitudeOnly) {
+    TEST(VehicleImmUkfTest, OutlierUpdatesFilterAndContributesToNis) {
         VehicleState state;
         state.center_m = {1.0, 0.2, 2.0};
         state.yaw_rad = 0.2;
@@ -81,15 +81,17 @@ namespace auto_aim {
             observation_for(measured, 0)
         };
         const std::vector<VehicleAssociation> associations{
-            {0, 0, false, 1.0, 0.1, 0.1}
+            {0, 0, 1.0, 0.1, 0.1}
         };
         filter.update(observations, associations);
         const auto updated = filter.estimate();
-        EXPECT_NEAR(updated.center_m[0], state.center_m[0], 1e-9);
+        EXPECT_GT(updated.center_m[0], state.center_m[0]);
         EXPECT_GT(updated.yaw_rad, state.yaw_rad);
+        EXPECT_GT(filter.last_nis(), 7.815);
+        EXPECT_DOUBLE_EQ(filter.nis_failure_rate(), 1.0);
     }
 
-    TEST(VehicleImmUkfTest, RejectedCenterCannotChangeTranslationOrModeWeights) {
+    TEST(VehicleImmUkfTest, RepeatedOutliersIncreaseNisFailureRate) {
         VehicleState truth;
         truth.center_m = {1.0, 0.2, 2.0};
         truth.velocity_mps = {0.4, -0.1, 0.0};
@@ -101,7 +103,7 @@ namespace auto_aim {
         VehicleImmUkf filter;
         filter.initialize(truth);
         const std::vector<VehicleAssociation> accepted_association{
-            {0, 0, true, 0, 0, 0}
+            {0, 0, 0, 0, 0}
         };
         for (int frame = 1; frame <= 80; ++frame) {
             const auto sampled_at = truth.sampled_at + frame * 10ms;
@@ -121,20 +123,47 @@ namespace auto_aim {
         outlier.yaw_rad += 0.08;
         auto observation = observation_for(outlier, 0);
         observation.position_m[0] += 1.0;
-        const std::vector<VehicleAssociation> rejected_association{
-            {0, 0, false, 1.0, 0.08, 0.08}
+        const std::vector<VehicleAssociation> outlier_association{
+            {0, 0, 1.0, 0.08, 0.08}
         };
 
-        filter.update({observation}, rejected_association);
+        filter.update({observation}, outlier_association);
 
         const auto updated = filter.estimate();
         const auto probabilities_after = filter.mode_probabilities();
-        EXPECT_NEAR(cv::norm(updated.center_m - predicted.center_m), 0, 1e-9);
-        EXPECT_NEAR(cv::norm(updated.velocity_mps - predicted.velocity_mps), 0, 1e-9);
-        EXPECT_GT(updated.yaw_rad, predicted.yaw_rad);
-        for (std::size_t mode = 0; mode < probabilities_before.size(); ++mode)
-            EXPECT_NEAR(probabilities_after[mode].probability,
-                        probabilities_before[mode].probability, 1e-12);
+        EXPECT_GT(cv::norm(updated.center_m - predicted.center_m), 0);
+        EXPECT_GT(filter.last_nis(), 7.815);
+        EXPECT_GT(filter.nis_failure_rate(), 0.35);
+        double probability_sum = 0;
+        for (const auto &mode : probabilities_after)
+            probability_sum += mode.probability;
+        EXPECT_NEAR(probability_sum, 1.0, 1e-12);
+    }
+
+    TEST(VehicleImmUkfTest, TracksNisFailuresInConfiguredWindow) {
+        VehicleState state;
+        state.sampled_at = TrackerClock::time_point{};
+        VehicleImmUkfConfig config;
+        config.nis_window = 3;
+        config.nis_failure_rate = 0.4;
+        VehicleImmUkf filter;
+        filter.initialize(state, config);
+
+        const auto observation = observation_for(state, 0);
+        const std::vector<VehicleAssociation> associations{{0, 0, 0, 0, 0}};
+        filter.update({observation}, associations);
+        EXPECT_FALSE(filter.diverged());
+
+        filter.update({observation}, associations);
+        filter.update({observation}, associations);
+        EXPECT_FALSE(filter.diverged());
+
+        VehicleState outlier = state;
+        outlier.center_m[0] += 1.0;
+        filter.update({observation_for(outlier, 0)}, associations);
+        filter.update({observation_for(outlier, 0)}, associations);
+        EXPECT_TRUE(filter.diverged());
+        EXPECT_NEAR(filter.nis_failure_rate(), 2.0 / 3.0, 1e-12);
     }
 
     TEST(VehicleImmUkfTest, RepeatedSinglePlateUpdatesRemainStable) {
@@ -147,7 +176,7 @@ namespace auto_aim {
         VehicleImmUkf filter;
         filter.initialize(state);
         const std::vector<VehicleAssociation> associations{
-            {0, 0, true, 0, 0, 0}
+            {0, 0, 0, 0, 0}
         };
 
         for (int frame = 1; frame <= 300; ++frame) {
@@ -171,7 +200,7 @@ namespace auto_aim {
         VehicleImmUkf filter;
         filter.initialize(truth);
         const std::vector<VehicleAssociation> associations{
-            {0, 0, true, 0, 0, 0}
+            {0, 0, 0, 0, 0}
         };
         // 底盘在 0.6 秒内倾斜到 0.2 弧度 之后保持 估计值需在数秒内跟上实际板面姿态
         for (int frame = 1; frame <= 260; ++frame) {
@@ -194,7 +223,7 @@ namespace auto_aim {
         VehicleImmUkf filter;
         filter.initialize(truth);
         const std::vector<VehicleAssociation> associations{
-            {0, 0, true, 0, 0, 0}
+            {0, 0, 0, 0, 0}
         };
         // 长时间平稳后倾角突变 协方差不能塌缩到不响应观测 1.5 秒内需跟上
         for (int frame = 1; frame <= 450; ++frame) {
@@ -216,7 +245,7 @@ namespace auto_aim {
         VehicleImmUkf filter;
         filter.initialize(truth);
         const std::vector<VehicleAssociation> associations{
-            {0, 0, true, 0, 0, 0}
+            {0, 0, 0, 0, 0}
         };
         // 高速自转期间倾角恒定时 估计值不能随转角漂移
         for (int frame = 1; frame <= 200; ++frame) {
@@ -242,8 +271,8 @@ namespace auto_aim {
         VehicleImmUkf filter;
         filter.initialize(initial);
         const std::vector<VehicleAssociation> associations{
-            {0, 0, true, 0, 0, 0},
-            {1, 1, true, 0, 0, 0}
+            {0, 0, 0, 0, 0},
+            {1, 1, 0, 0, 0}
         };
         for (int frame = 1; frame <= 300; ++frame) {
             const auto sampled_at = truth.sampled_at + frame * 10ms;

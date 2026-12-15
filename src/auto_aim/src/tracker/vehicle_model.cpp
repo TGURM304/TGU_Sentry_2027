@@ -265,7 +265,7 @@ namespace auto_aim {
         std::vector<VehicleAssociation> result;
         result.reserve(best.candidates.size());
         for (const auto &candidate : best.candidates) {
-            result.push_back({candidate.observation, candidate.armor, true,
+            result.push_back({candidate.observation, candidate.armor,
                               candidate.center_residual, candidate.yaw_error,
                               candidate.normal_error});
         }
@@ -279,11 +279,10 @@ namespace auto_aim {
         VehicleLayout layout, TrackerClock::time_point sampled_at,
         double max_match_distance_m, std::chrono::milliseconds lost_timeout,
         double max_velocity_mps, double max_angular_rate_radps,
-        double center_innovation_margin_m, VehicleImmUkfConfig imm_config) {
+        VehicleImmUkfConfig imm_config) {
         if (layout.armor_count != 4 || layout.initial_radius_m <= 0)
             throw std::invalid_argument("Vehicle layout must contain four armors and a positive radius");
-        if (lost_timeout.count() <= 0 || max_match_distance_m <= 0 ||
-            !std::isfinite(center_innovation_margin_m) || center_innovation_margin_m < 0)
+        if (lost_timeout.count() <= 0 || max_match_distance_m <= 0)
             throw std::invalid_argument("Vehicle track thresholds must be positive");
 
         const std::string label = selected ? selected->last_armor.detection.label :
@@ -380,11 +379,6 @@ namespace auto_aim {
             }
         }
 
-        const double observation_gap = std::max(
-            0.0, std::chrono::duration<double>(
-                     sampled_at - previous->last_observed_at).count());
-        const double center_innovation_gate =
-            max_velocity_mps * observation_gap + center_innovation_margin_m;
         const auto predicted_armors_before_update = generate_vehicle_armors(predicted);
         for (auto &association : associations) {
             const auto &observation = observations[association.observation_index];
@@ -398,17 +392,12 @@ namespace auto_aim {
             association.normal_error_rad = normal_angle(
                 observation.normal_reference,
                 predicted_armor.rotation_reference_armor * cv::Vec3d(1, 0, 0));
-            association.center_update_accepted =
-                std::isfinite(association.center_residual_m) &&
-                association.center_residual_m <= center_innovation_gate;
         }
 
         VehicleTrack result = *previous;
         result.selected_track_id = selected ? selected->track_id
                                             : result.selected_track_id;
         result.association_count = associations.size();
-        result.center_innovation_gate_m = center_innovation_gate;
-        result.center_update_accepted = false;
         if (!associations.empty()) {
             result.associated_armor_number = associations.front().armor_number;
             result.association_center_residual_m = 0;
@@ -421,7 +410,6 @@ namespace auto_aim {
                     result.association_yaw_error_rad, association.yaw_error_rad);
                 result.association_normal_error_rad = std::max(
                     result.association_normal_error_rad, association.normal_error_rad);
-                result.center_update_accepted |= association.center_update_accepted;
             }
         } else {
             result.associated_armor_number = 4;
@@ -440,6 +428,7 @@ namespace auto_aim {
         }
 
         filter.update(observations, associations);
+        if (filter.diverged()) return std::nullopt;
         result.filter = filter;
         result.state = filter.estimate();
         result.last_observed_at = sampled_at;

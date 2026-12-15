@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <deque>
 #include <array>
 #include <string>
 #include <vector>
@@ -47,6 +48,8 @@ namespace auto_aim {
         double attitude_random_walk_radps = 0.02;
         // 前后左右半径和高度差的随机游走强度 保证实车尺寸变化仍能被观测修正
         double geometry_random_walk_mps = 0.01;
+        int nis_window = 100;
+        double nis_failure_rate = 0.4;
         // 板面法向与视线夹角余弦的下限 侧视时倾角观测噪声按该值放大
         double min_attitude_alignment = 0.3;
         double max_velocity_mps = 8.0;
@@ -75,6 +78,9 @@ namespace auto_aim {
         void update(const std::vector<VehicleObservation> &observations,
                     const std::vector<struct VehicleAssociation> &associations);
         VehicleState estimate() const;
+        double last_nis() const;
+        double nis_failure_rate() const;
+        bool diverged() const;
         VehicleState predict(TrackerClock::time_point sampled_at) const;
         std::array<ModeProbability, kModeCount> mode_probabilities() const;
         // 概率最高的模型序号 供调试界面显示当前整车使用的运动模型
@@ -90,6 +96,8 @@ namespace auto_aim {
         std::array<Mode, kModeCount> modes_{};
         VehicleImmUkfConfig config_{};
         TrackerClock::time_point sampled_at_{};
+        std::deque<bool> recent_nis_failures_{};
+        double last_nis_ = 0;
         bool initialized_ = false;
     };
 
@@ -116,7 +124,6 @@ namespace auto_aim {
     struct VehicleAssociation {
         std::size_t observation_index;
         std::size_t armor_number;
-        bool center_update_accepted = true;
         double center_residual_m = 0;
         double yaw_error_rad = 0;
         double normal_error_rad = 0;
@@ -142,8 +149,6 @@ namespace auto_aim {
         double association_center_residual_m = 0;
         double association_yaw_error_rad = 0;
         double association_normal_error_rad = 0;
-        double center_innovation_gate_m = 0;
-        bool center_update_accepted = false;
     };
 
     double unwrap_yaw(double measured_rad, double reference_rad);
@@ -170,6 +175,5 @@ namespace auto_aim {
         double max_match_distance_m, std::chrono::milliseconds lost_timeout,
         double max_velocity_mps = 8.0,
         double max_angular_rate_radps = 12.0,
-        double center_innovation_margin_m = 0.08,
         VehicleImmUkfConfig imm_config = {});
 } // namespace auto_aim

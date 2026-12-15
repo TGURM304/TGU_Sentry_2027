@@ -56,8 +56,6 @@ namespace auto_aim {
     Tracker::Tracker(TrackerConfig config) : config_(config) {
         if (!std::isfinite(config_.max_match_distance_m) || config_.max_match_distance_m <= 0 ||
             config_.confirmation_duration.count() <= 0 || config_.lost_timeout.count() <= 0 ||
-            !std::isfinite(config_.center_innovation_margin_m) ||
-            config_.center_innovation_margin_m < 0 ||
             !std::isfinite(config_.max_velocity_mps) || config_.max_velocity_mps <= 0 ||
             !std::isfinite(config_.switch_margin_m) || config_.switch_margin_m < 0 ||
             !std::isfinite(config_.switch_margin_rad) || config_.switch_margin_rad < 0 ||

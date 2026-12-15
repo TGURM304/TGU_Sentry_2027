@@ -219,7 +219,6 @@ namespace auto_aim {
             ASSERT_TRUE(track) << "frame " << frame;
         }
         EXPECT_EQ(track->association_count, 2U);
-        EXPECT_TRUE(track->center_update_accepted);
         EXPECT_NEAR(cv::norm(track->state.center_m - actual.center_m), 0, 0.015);
         EXPECT_NEAR(track->state.yaw_rad, actual.yaw_rad, 0.015);
     }
@@ -280,7 +279,6 @@ namespace auto_aim {
                                             track->state.sampled_at + 10ms);
         ASSERT_TRUE(same_group);
         EXPECT_EQ(same_group->association_count, 2U);
-        EXPECT_TRUE(same_group->center_update_accepted);
         // 模式权重变化可能让融合高度差有微小变化
         EXPECT_NEAR(same_group->state.height_offset_m, track->state.height_offset_m, 1e-6);
     }
@@ -426,52 +424,40 @@ namespace auto_aim {
         const auto next = track_frame(initial, poses, start + 100ms);
         ASSERT_TRUE(next);
         EXPECT_EQ(next->association_count, 1U);
-        EXPECT_TRUE(next->center_update_accepted);
         EXPECT_NEAR(next->state.radius_forward_m, initial->state.radius_forward_m, 1e-12);
         EXPECT_NEAR(next->state.radius_lateral_m, initial->state.radius_lateral_m, 1e-12);
         EXPECT_NEAR(next->state.height_offset_m, initial->state.height_offset_m, 1e-12);
     }
 
-    TEST(VehicleModelTest, RejectsSinglePlateCenterSpikeButKeepsYawUpdate) {
-        const auto start = std::chrono::steady_clock::time_point{} + 1s;
-        const auto sampled_at = start + 33ms;
-        VehicleTrack previous;
-        previous.state.center_m = {3.0, 0.5, 0};
-        previous.state.radius_forward_m = 0.2;
-        previous.state.radius_lateral_m = 0.25;
-        previous.state.yaw_rad = 0.1;
-        previous.state.yaw_rate_radps = 6.0;
-        previous.state.sampled_at = start;
-        previous.selected_track_id = 1;
-        previous.label = "three";
-        previous.color = "red";
-        previous.last_observed_at = start;
-        previous.observed = true;
-
-        const auto predicted = predict_vehicle(previous.state, sampled_at);
-        VehicleState actual = predicted;
-        actual.yaw_rad += 0.04;
-        auto pose = armor_from(generate_vehicle_armors(actual)[0], {});
-        pose.position_camera_m += cv::Vec3d(0.38, 0, 0);
-
+    TEST(VehicleModelTest, ResetsVehicleTrackAfterNisDivergence) {
+        const auto start = TrackerClock::time_point{} + 1s;
+        VehicleState truth;
+        truth.center_m = {3.0, 0.5, 0};
+        const auto stable_poses = poses_from(truth, {0});
         TrackedTarget selected;
-        selected.track_id = 2;
-        selected.observed = false;
-        selected.last_armor.detection.label = "three";
-        selected.last_armor.detection.color = "red";
+        selected.track_id = 1;
+        selected.observed = true;
+        selected.last_armor = stable_poses.front();
 
-        const auto next = track_vehicle(
-            previous, selected, {pose}, {}, {4, 0.2}, sampled_at, 0.4, 150ms,
-            8.0, 12.0, 0.08);
+        VehicleImmUkfConfig config;
+        config.nis_window = 3;
+        config.nis_failure_rate = 0.4;
+        auto track = track_vehicle(std::nullopt, selected, stable_poses, {},
+                                   {4, 0.2}, start, 0.4, 150ms,
+                                   8.0, 12.0, config);
+        ASSERT_TRUE(track);
 
-        ASSERT_TRUE(next);
-        ASSERT_EQ(next->association_count, 1U);
-        EXPECT_FALSE(next->center_update_accepted);
-        EXPECT_GT(next->association_center_residual_m, next->center_innovation_gate_m);
-        EXPECT_NEAR(cv::norm(next->state.center_m - predicted.center_m), 0, 1e-9);
-        EXPECT_NEAR(cv::norm(next->state.velocity_mps - previous.state.velocity_mps), 0, 1e-9);
-        EXPECT_GT(std::abs(next->state.yaw_rad - predicted.yaw_rad), 1e-4);
-        EXPECT_TRUE(next->observed);
+        auto outlier = stable_poses.front();
+        outlier.position_camera_m[0] += 1.0;
+        selected.last_armor = outlier;
+        std::vector<ArmorPose> outlier_poses{outlier};
+        for (int frame = 1; frame <= 3; ++frame) {
+            track = track_vehicle(track, selected, outlier_poses, {},
+                                  {4, 0.2}, start + 10ms * frame, 0.4, 150ms,
+                                  8.0, 12.0, config);
+            if (frame < 3) ASSERT_TRUE(track) << "frame " << frame;
+        }
+        EXPECT_FALSE(track);
     }
 
     TEST(VehicleModelTest, TracksSpinningVehicleAcrossPlateSwitchAndYawWrap) {

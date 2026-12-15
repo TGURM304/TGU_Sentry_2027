@@ -68,6 +68,9 @@ namespace auto_aim {
                 config.attitude_random_walk_radps <= 0 ||
                 !std::isfinite(config.geometry_random_walk_mps) ||
                 config.geometry_random_walk_mps <= 0 ||
+                config.nis_window <= 0 ||
+                !std::isfinite(config.nis_failure_rate) ||
+                config.nis_failure_rate <= 0 || config.nis_failure_rate > 1 ||
                 !std::isfinite(config.min_attitude_alignment) ||
                 config.min_attitude_alignment <= 0 ||
                 config.min_attitude_alignment > 1 ||
@@ -435,7 +438,8 @@ namespace auto_aim {
                                   const VehicleImmUkfConfig &config,
                                   bool update_forward_radius,
                                   bool update_lateral_radius,
-                                  bool update_height) {
+                                  bool update_height,
+                                  double &position_nis) {
             const SigmaPoints state_points = make_sigma_points(mean, covariance);
             MeasurementSigmaPoints measurement_points{};
             for (std::size_t index = 0; index < state_points.size(); ++index)
@@ -500,25 +504,9 @@ namespace auto_aim {
                 config.attitude_measurement_sigma_rad * scale /
                 std::max(alignment, config.min_attitude_alignment), 2);
             for (int component = 0; component < 6; ++component) {
-                const bool position_component = component < 3;
-                if (association.center_update_accepted) {
-                    double variance = position_component ? position_variance
-                                                         : attitude_variance;
-                    if (component == 4 || component == 5) variance = tilt_variance;
-                    innovation_covariance(component, component) += variance;
-                } else if (position_component) {
-                    innovation[component] = 0;
-                    for (int other = 0; other < 6; ++other) {
-                        innovation_covariance(component, other) = 0;
-                        innovation_covariance(other, component) = 0;
-                    }
-                    innovation_covariance(component, component) = 1;
-                    for (int state_index = 0;
-                         state_index < static_cast<int>(Filter::kStateDimension);
-                         ++state_index) {
-                        cross_covariance(state_index, component) = 0;
-                    }
-                }
+                double variance = component < 3 ? position_variance : attitude_variance;
+                if (component == 4 || component == 5) variance = tilt_variance;
+                innovation_covariance(component, component) += variance;
             }
             for (int row = 0; row < 6; ++row)
                 for (int column = row + 1; column < 6; ++column) {
@@ -539,12 +527,19 @@ namespace auto_aim {
             double mahalanobis = innovation.dot(inverse * innovation);
             mahalanobis = std::clamp(mahalanobis, 0.0, 1e6);
 
+            const cv::Matx33d position_covariance(
+                innovation_covariance(0, 0), innovation_covariance(0, 1),
+                innovation_covariance(0, 2), innovation_covariance(1, 0),
+                innovation_covariance(1, 1), innovation_covariance(1, 2),
+                innovation_covariance(2, 0), innovation_covariance(2, 1),
+                innovation_covariance(2, 2));
+            const cv::Vec3d position_innovation(
+                innovation[0], innovation[1], innovation[2]);
+            position_nis = position_innovation.dot(
+                position_covariance.inv(cv::DECOMP_SVD) * position_innovation);
+            position_nis = std::clamp(position_nis, 0.0, 1e6);
+
             cv::Matx<double, 17, 6> gain = cross_covariance * inverse;
-            if (!association.center_update_accepted)
-                for (int state_index = static_cast<int>(kCenterX);
-                     state_index < static_cast<int>(kYaw); ++state_index)
-                    for (int component = 0; component < 6; ++component)
-                        gain(state_index, component) = 0;
             for (int row = static_cast<int>(kForwardRadius);
                  row <= static_cast<int>(kHeightOffset); ++row) {
                 const bool observable =
@@ -573,6 +568,8 @@ namespace auto_aim {
         validate_config(config);
         config_ = config;
         sampled_at_ = state.sampled_at;
+        recent_nis_failures_.clear();
+        last_nis_ = 0;
         const StateVector initial_mean = state_vector(state);
         StateVector variance = StateVector::all(0);
         variance[0] = variance[1] = variance[2] = 0.04 * 0.04;
@@ -591,6 +588,23 @@ namespace auto_aim {
             mode.probability = 1.0 / static_cast<double>(kModeCount);
         }
         initialized_ = true;
+    }
+
+    double VehicleImmUkf::last_nis() const {
+        return last_nis_;
+    }
+
+    double VehicleImmUkf::nis_failure_rate() const {
+        if (recent_nis_failures_.empty()) return 0;
+        const auto failures = std::count(recent_nis_failures_.begin(),
+                                         recent_nis_failures_.end(), true);
+        return static_cast<double>(failures) /
+               static_cast<double>(recent_nis_failures_.size());
+    }
+
+    bool VehicleImmUkf::diverged() const {
+        return recent_nis_failures_.size() >= static_cast<std::size_t>(config_.nis_window) &&
+               nis_failure_rate() > config_.nis_failure_rate;
     }
 
     void VehicleImmUkf::set_config(const VehicleImmUkfConfig &config) {
@@ -678,7 +692,9 @@ namespace auto_aim {
         bool forward_seen = false;
         bool lateral_seen = false;
         for (const auto &association : associations) {
-            if (!association.center_update_accepted) continue;
+            if (association.observation_index >= observations.size() ||
+                association.armor_number >= 4)
+                continue;
             ++accepted_position_count;
             forward_seen |= association.armor_number % 2 == 0;
             lateral_seen |= association.armor_number % 2 == 1;
@@ -688,22 +704,50 @@ namespace auto_aim {
         const bool update_lateral_radius = enough_geometry && lateral_seen;
         const bool update_height = enough_geometry && forward_seen && lateral_seen;
         std::array<double, kModeCount> log_probabilities{};
+        std::vector<double> association_nis(associations.size(), 0);
+        const auto prior_probabilities = modes_;
 
         for (std::size_t mode = 0; mode < kModeCount; ++mode) {
             double log_likelihood = 0;
-            for (const auto &association : associations) {
+            for (std::size_t index = 0; index < associations.size(); ++index) {
+                const auto &association = associations[index];
                 if (association.observation_index >= observations.size() ||
                     association.armor_number >= 4)
                     continue;
+                double position_nis = 0;
                 log_likelihood += measurement_update(
                     modes_[mode].mean, modes_[mode].covariance,
                     observations[association.observation_index], association,
                     sampled_at_, config_, update_forward_radius,
-                    update_lateral_radius, update_height);
+                    update_lateral_radius, update_height, position_nis);
+                association_nis[index] +=
+                    prior_probabilities[mode].probability * position_nis;
             }
             log_probabilities[mode] =
                 std::log(std::max(modes_[mode].probability, 1e-300)) +
                 log_likelihood;
+        }
+
+        constexpr double kPositionNisThreshold = 7.815;
+        double total_nis = 0;
+        std::size_t valid_nis_count = 0;
+        bool frame_failed = false;
+        for (std::size_t index = 0; index < associations.size(); ++index) {
+            const auto &association = associations[index];
+            if (association.observation_index >= observations.size() ||
+                association.armor_number >= 4)
+                continue;
+            const double nis = association_nis[index];
+            last_nis_ = nis;
+            total_nis += nis;
+            ++valid_nis_count;
+            frame_failed |= !std::isfinite(nis) || nis > kPositionNisThreshold;
+        }
+        if (valid_nis_count != 0) {
+            last_nis_ = total_nis / static_cast<double>(valid_nis_count);
+            recent_nis_failures_.push_back(frame_failed);
+            if (recent_nis_failures_.size() > static_cast<std::size_t>(config_.nis_window))
+                recent_nis_failures_.pop_front();
         }
 
         if (accepted_position_count == 0) return;
