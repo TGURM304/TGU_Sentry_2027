@@ -554,7 +554,41 @@ namespace auto_aim {
 
     void VehicleImmUkf::set_config(const VehicleImmUkfConfig &config) {
         validate_config(config);
-        config_ = config;
+        // 几何属于目标 配置只提供先验 已学习的几何不随参数刷新重置
+        VehicleImmUkfConfig merged = config;
+        merged.radius_forward_m = config_.radius_forward_m;
+        merged.radius_lateral_m = config_.radius_lateral_m;
+        merged.height_offset_m = config_.height_offset_m;
+        config_ = merged;
+    }
+
+    void VehicleImmUkf::set_geometry(double radius_forward_m,
+                                     double radius_lateral_m,
+                                     double height_offset_m) {
+        if (!initialized_) {
+            config_.radius_forward_m = radius_forward_m;
+            config_.radius_lateral_m = radius_lateral_m;
+            config_.height_offset_m = height_offset_m;
+            return;
+        }
+        // 四块板均匀分布 半径变化两两抵消 只有高度差会移动板组质心
+        // 中心反向补偿后各板预测位置不变 避免几何修正把整车轮廓拽跳
+        VehicleState before = estimate();
+        VehicleState after = before;
+        after.radius_forward_m = radius_forward_m;
+        after.radius_lateral_m = radius_lateral_m;
+        after.height_offset_m = height_offset_m;
+        cv::Vec3d shift{0, 0, 0};
+        for (std::size_t number = 0; number < 4; ++number)
+            shift += generate_vehicle_armor(after, number).position_m -
+                     generate_vehicle_armor(before, number).position_m;
+        shift *= 0.25;
+        config_.radius_forward_m = radius_forward_m;
+        config_.radius_lateral_m = radius_lateral_m;
+        config_.height_offset_m = height_offset_m;
+        for (auto &mode : modes_)
+            for (int axis = 0; axis < 3; ++axis)
+                mode.mean[static_cast<int>(kCenterX) + axis] -= shift[axis];
     }
 
     bool VehicleImmUkf::initialized() const {

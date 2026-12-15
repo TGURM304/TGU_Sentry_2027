@@ -290,7 +290,8 @@ namespace auto_aim {
         EXPECT_NEAR(track->state.yaw_rad, actual.yaw_rad, 0.015);
     }
 
-    TEST(VehicleModelTest, UsesCalibratedRadiiFromInitializationThroughTwoPlateUpdates) {
+    // 半径由目标级几何估计在线微调 配置值只作先验 长时间跟踪后仍应贴近真值
+    TEST(VehicleModelTest, KeepsRadiiNearPriorWithTwoPlateUpdates) {
         VehicleState truth;
         truth.center_m = {2.0, 0.3, 0};
         truth.radius_forward_m = 0.24;
@@ -305,8 +306,8 @@ namespace auto_aim {
         for (int frame = 0; frame <= 200; ++frame) {
             track = track_frame(track, poses, start + 10ms * frame, config);
             ASSERT_TRUE(track) << "frame " << frame;
-            EXPECT_DOUBLE_EQ(track->state.radius_forward_m, truth.radius_forward_m);
-            EXPECT_DOUBLE_EQ(track->state.radius_lateral_m, truth.radius_lateral_m);
+            EXPECT_NEAR(track->state.radius_forward_m, truth.radius_forward_m, 1e-3);
+            EXPECT_NEAR(track->state.radius_lateral_m, truth.radius_lateral_m, 1e-3);
             EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
         }
         EXPECT_EQ(track->association_count, 2U);
@@ -329,8 +330,8 @@ namespace auto_aim {
         EXPECT_NEAR(armors[3].position_m[2], state.center_m[2] + 0.06, 1e-12);
     }
 
-    // 高度差固定为标定值 换到同组观测时仍保持相同几何
-    TEST(VehicleModelTest, KeepsCalibratedHeightOffsetWithBothGroupsAndOneGroup) {
+    // 高度差由目标级几何估计在线微调 换到同组观测时仍应贴近真值
+    TEST(VehicleModelTest, KeepsHeightOffsetNearPriorWithBothGroupsAndOneGroup) {
         VehicleState truth;
         truth.center_m = {2.0, 0.3, 0.2};
         truth.radius_forward_m = 0.24;
@@ -347,14 +348,14 @@ namespace auto_aim {
         for (int frame = 0; frame <= 200; ++frame) {
             track = track_frame(track, poses, start + 10ms * frame, config);
             ASSERT_TRUE(track) << "frame " << frame;
-            EXPECT_DOUBLE_EQ(track->state.height_offset_m, truth.height_offset_m);
+            EXPECT_NEAR(track->state.height_offset_m, truth.height_offset_m, 1e-3);
         }
         EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
         const auto same_group = track_frame(track, poses_from(truth, {0, 2}),
                                             track->state.sampled_at + 10ms, config);
         ASSERT_TRUE(same_group);
         EXPECT_EQ(same_group->association_count, 2U);
-        EXPECT_DOUBLE_EQ(same_group->state.height_offset_m, truth.height_offset_m);
+        EXPECT_NEAR(same_group->state.height_offset_m, truth.height_offset_m, 1e-3);
         EXPECT_NEAR(cv::norm(same_group->state.center_m - truth.center_m), 0, 0.015);
     }
 
@@ -675,5 +676,62 @@ namespace auto_aim {
         const auto expired = track_vehicle(recovered, std::nullopt, {},
                                            {}, {4}, sampled_at + 400ms, 0.4, 150ms);
         EXPECT_FALSE(expired);
+    }
+
+    // 目标前后左右半径与高度差与先验不同时 按板对相对位置在线学习
+    TEST(VehicleModelTest, EstimatesTargetGeometryFromPlatePairs) {
+        VehicleState truth;
+        truth.center_m = {3.0, 0.0, 0.0};
+        truth.radius_forward_m = 0.24;
+        truth.radius_lateral_m = 0.16;
+        truth.height_offset_m = 0.03;
+        truth.sampled_at = TrackerClock::now();
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = 0.2;
+        config.radius_lateral_m = 0.2;
+        config.height_offset_m = 0.0;
+
+        std::optional<VehicleTrack> track;
+        auto sampled_at = truth.sampled_at;
+        for (int frame = 0; frame < 150; ++frame) {
+            sampled_at += 33ms;
+            VehicleState current = truth;
+            current.yaw_rad = 0.05 * static_cast<double>(frame);
+            current.sampled_at = sampled_at;
+            track = track_frame(track, poses_from(current, {0, 1}), sampled_at, config);
+            ASSERT_TRUE(track.has_value());
+        }
+        EXPECT_GT(track->geometry.sample_count, 0u);
+        EXPECT_NEAR(track->geometry.parameters[0], truth.radius_forward_m, 0.02);
+        EXPECT_NEAR(track->geometry.parameters[1], truth.radius_lateral_m, 0.02);
+        EXPECT_NEAR(track->geometry.parameters[2], truth.height_offset_m, 0.01);
+    }
+
+    // 单板没有相对位置约束 几何保持先验不动
+    TEST(VehicleModelTest, KeepsGeometryPriorWhileOnlySinglePlateVisible) {
+        VehicleState truth;
+        truth.center_m = {3.0, 0.0, 0.0};
+        truth.radius_forward_m = 0.24;
+        truth.radius_lateral_m = 0.16;
+        truth.sampled_at = TrackerClock::now();
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = 0.2;
+        config.radius_lateral_m = 0.2;
+        config.height_offset_m = 0.0;
+
+        std::optional<VehicleTrack> track;
+        auto sampled_at = truth.sampled_at;
+        for (int frame = 0; frame < 60; ++frame) {
+            sampled_at += 33ms;
+            VehicleState current = truth;
+            current.yaw_rad = 0.03 * static_cast<double>(frame);
+            current.sampled_at = sampled_at;
+            track = track_frame(track, poses_from(current, {0}), sampled_at, config);
+            ASSERT_TRUE(track.has_value());
+        }
+        EXPECT_EQ(track->geometry.sample_count, 0u);
+        EXPECT_NEAR(track->geometry.parameters[0], config.radius_forward_m, 1e-9);
+        EXPECT_NEAR(track->geometry.parameters[1], config.radius_lateral_m, 1e-9);
+        EXPECT_NEAR(track->geometry.parameters[2], config.height_offset_m, 1e-9);
     }
 } // namespace auto_aim

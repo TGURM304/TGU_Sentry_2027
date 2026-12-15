@@ -75,6 +75,10 @@ namespace auto_aim {
         void initialize(const VehicleState &state,
                         const VehicleImmUkfConfig &config = {});
         void set_config(const VehicleImmUkfConfig &config);
+        // 目标级几何更新 半径变化对四块板对称 只有高度差会移动板组质心
+        // 中心按平均板位移动反向补偿 预测轮廓不因几何修正而跳动
+        void set_geometry(double radius_forward_m, double radius_lateral_m,
+                          double height_offset_m);
         bool initialized() const;
         void predict_to(TrackerClock::time_point sampled_at);
         void update(const std::vector<VehicleObservation> &observations,
@@ -149,9 +153,26 @@ namespace auto_aim {
         std::size_t armor_count = 4;
     };
 
+    // 目标级几何 按目标在线估计 换目标或重建轨迹时回到配置先验
+    // 三个量只由关联板之间的相对位置约束 与整车中心无关
+    struct VehicleGeometry {
+        // 前后半径 左右半径 左右组高度差
+        cv::Vec3d parameters{0.2, 0.2, 0.0};
+        // 递推最小二乘的信息矩阵与信息向量
+        cv::Matx33d information = cv::Matx33d::eye();
+        cv::Vec3d information_vector{0, 0, 0};
+        std::size_t sample_count = 0;
+        int consecutive_rejects = 0;
+
+        // 以配置值为先验重建估计器
+        void reset(double radius_forward_m, double radius_lateral_m,
+                   double height_offset_m);
+    };
+
     struct VehicleTrack {
         VehicleState state;
         VehicleImmUkf filter;
+        VehicleGeometry geometry;
         std::uint64_t selected_track_id = 0;
         std::size_t armor_number = 0;
         std::string label;
@@ -179,6 +200,14 @@ namespace auto_aim {
     std::vector<VehicleAssociation> associate_vehicle_armors(
         const VehicleState &state, const std::vector<VehicleObservation> &observations,
         double max_distance_m, double max_yaw_difference_rad);
+    // 用同一帧关联板之间的相对位置估计目标几何
+    // 相对位置与整车中心无关 运动状态误差不进入几何方程
+    // 没有可解板对时保持原估计并返回 false
+    bool accumulate_geometry(const std::vector<VehicleObservation> &observations,
+                             const std::vector<VehicleAssociation> &associations,
+                             const VehicleState &state,
+                             const VehicleImmUkfConfig &config,
+                             VehicleGeometry &geometry);
     // 关联成功即更新同一整车状态 关联失败只做预测
     // 选中单板轨迹更换时先用模型验证是否同一整车 只有超过 lost_timeout 无任何观测才返回空
     std::optional<VehicleTrack> track_vehicle(

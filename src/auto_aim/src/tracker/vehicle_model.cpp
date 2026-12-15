@@ -280,6 +280,100 @@ namespace auto_aim {
         return result;
     }
 
+    void VehicleGeometry::reset(double radius_forward_m, double radius_lateral_m,
+                                double height_offset_m) {
+        constexpr double kPriorSigma = 0.06;
+        const double weight = 1.0 / (kPriorSigma * kPriorSigma);
+        parameters = {radius_forward_m, radius_lateral_m, height_offset_m};
+        information = cv::Matx33d::eye() * weight;
+        information_vector = parameters * weight;
+        sample_count = 0;
+        consecutive_rejects = 0;
+    }
+
+    bool accumulate_geometry(const std::vector<VehicleObservation> &observations,
+                             const std::vector<VehicleAssociation> &associations,
+                             const VehicleState &state,
+                             const VehicleImmUkfConfig &config,
+                             VehicleGeometry &geometry) {
+        constexpr double kForgetting = 0.99;
+        constexpr double kMinRadiusM = 0.12, kMaxRadiusM = 0.30, kMaxHeightM = 0.10;
+        constexpr int kMaxConsecutiveRejects = 30;
+        // 板号到三个几何量的系数 偶数板用前后半径 奇数板用左右半径并带高度差
+        const auto coefficients = [](std::size_t number) {
+            const double offset = 2.0 * std::numbers::pi *
+                                  static_cast<double>(number) / 4.0;
+            const cv::Vec3d radial{std::cos(offset), std::sin(offset), 0};
+            const cv::Vec3d height{0, 0, 1};
+            const bool lateral = number % 2 == 1;
+            return std::array<cv::Vec3d, 3>{
+                lateral ? cv::Vec3d{0, 0, 0} : radial,
+                lateral ? radial : cv::Vec3d{0, 0, 0},
+                lateral ? height : cv::Vec3d{0, 0, 0}};
+        };
+
+        std::vector<VehicleAssociation> valid;
+        std::array<bool, 4> seen{};
+        for (const auto &association : associations) {
+            if (association.observation_index >= observations.size() ||
+                association.armor_number >= 4 || seen[association.armor_number])
+                continue;
+            seen[association.armor_number] = true;
+            valid.push_back(association);
+        }
+        // 单板没有相对位置约束 保持原估计
+        if (valid.size() < 2) return false;
+
+        const cv::Matx33d rotation = body_rotation(state);
+        cv::Matx33d information = geometry.information * kForgetting;
+        cv::Vec3d information_vector = geometry.information_vector * kForgetting;
+        const auto sigma = [&](const VehicleObservation &observation) {
+            const double distance = std::max(observation.distance_m, 0.5);
+            const double alignment = std::max(observation.alignment, 0.15);
+            return std::hypot(
+                config.angle_measurement_sigma_rad * distance / alignment,
+                config.range_measurement_sigma_ratio * distance * distance);
+        };
+        for (std::size_t left = 0; left < valid.size(); ++left)
+            for (std::size_t right = left + 1; right < valid.size(); ++right) {
+                const auto &first = observations[valid[left].observation_index];
+                const auto &second = observations[valid[right].observation_index];
+                const auto first_coefficients = coefficients(valid[left].armor_number);
+                const auto second_coefficients = coefficients(valid[right].armor_number);
+                cv::Matx33d matrix;
+                for (int column = 0; column < 3; ++column)
+                    for (int row = 0; row < 3; ++row)
+                        matrix(row, column) = second_coefficients[column][row] -
+                                              first_coefficients[column][row];
+                const cv::Vec3d value = rotation.t() * (second.position_m - first.position_m);
+                const double variance = sigma(first) * sigma(first) +
+                                        sigma(second) * sigma(second);
+                information += matrix.t() * matrix / variance;
+                information_vector += matrix.t() * value / variance;
+            }
+
+        const cv::Vec3d solution = information.inv(cv::DECOMP_SVD) * information_vector;
+        const bool finite = std::isfinite(solution[0]) && std::isfinite(solution[1]) &&
+                            std::isfinite(solution[2]);
+        const bool physical = finite &&
+                              solution[0] > kMinRadiusM && solution[0] < kMaxRadiusM &&
+                              solution[1] > kMinRadiusM && solution[1] < kMaxRadiusM &&
+                              std::abs(solution[2]) < kMaxHeightM;
+        if (!physical) {
+            // 标签或姿态异常时方程会把几何拖出物理范围 丢弃本帧
+            if (++geometry.consecutive_rejects > kMaxConsecutiveRejects)
+                geometry.reset(config.radius_forward_m, config.radius_lateral_m,
+                               config.height_offset_m);
+            return false;
+        }
+        geometry.parameters = solution;
+        geometry.information = information;
+        geometry.information_vector = information_vector;
+        ++geometry.sample_count;
+        geometry.consecutive_rejects = 0;
+        return true;
+    }
+
     std::optional<VehicleTrack> track_vehicle(
         const std::optional<VehicleTrack> &previous,
         const std::optional<TrackedTarget> &selected,
@@ -327,6 +421,10 @@ namespace auto_aim {
             track.last_observed_at = sampled_at;
             track.observed = true;
             track.filter.initialize(track.state, imm_config);
+            // 新目标从配置先验开始学习几何
+            track.geometry.reset(imm_config.radius_forward_m,
+                                 imm_config.radius_lateral_m,
+                                 imm_config.height_offset_m);
             return track;
         };
 
@@ -437,6 +535,13 @@ namespace auto_aim {
             return result;
         }
 
+        // 几何按目标在线估计 只用关联板之间的相对位置 与运动状态解耦
+        // 估计有更新时同步到滤波器 半径变化对四块板对称 只有高度差会移动质心
+        if (accumulate_geometry(observations, associations, predicted, imm_config,
+                                result.geometry))
+            filter.set_geometry(result.geometry.parameters[0],
+                                result.geometry.parameters[1],
+                                result.geometry.parameters[2]);
         filter.update(observations, associations);
         if (filter.diverged()) return std::nullopt;
         result.filter = filter;

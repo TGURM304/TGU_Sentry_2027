@@ -389,7 +389,7 @@ namespace auto_aim {
         EXPECT_NEAR(estimated.roll_rad, truth.roll_rad, 0.03);
     }
 
-    TEST(VehicleImmUkfTest, ConfigOwnsGeometryDuringUpdatesAndPrediction) {
+    TEST(VehicleImmUkfTest, PreservesLearnedGeometryWhenConfigRefreshes) {
         VehicleState truth;
         truth.center_m = {2.0, 0.0, 0.0};
         truth.radius_forward_m = 0.3;
@@ -427,9 +427,18 @@ namespace auto_aim {
         config.radius_lateral_m = 0.18;
         config.height_offset_m = 0.02;
         filter.set_config(config);
-        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, config.radius_forward_m);
-        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, config.radius_lateral_m);
-        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, config.height_offset_m);
+        // 几何归目标级估算器所有 参数刷新不能把已学习的几何改回配置值
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, truth.radius_forward_m);
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, truth.radius_lateral_m);
+        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, truth.height_offset_m);
+        // 几何修正只移动板组质心 中心需要反向补偿 高度差变化一半落到中心
+        filter.set_geometry(0.22, 0.18, 0.02);
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, 0.22);
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, 0.18);
+        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, 0.02);
+        EXPECT_NEAR(filter.estimate().center_m[2], -0.03, 5e-3);
+        EXPECT_NEAR(filter.estimate().center_m[0], truth.center_m[0], 0.02);
+        EXPECT_NEAR(filter.estimate().center_m[1], truth.center_m[1], 0.02);
     }
 
     TEST(VehicleImmUkfTest, RejectsInvalidGeometryWithoutReplacingCurrentConfig) {
