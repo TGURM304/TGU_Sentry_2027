@@ -106,14 +106,17 @@ auto_aim:
   vehicle_imm_attitude_measurement_sigma_rad: 0.12
   # 倾角随机游走 决定整车模型跟随板面俯仰侧倾的速度 过小会让倾角停在初值
   vehicle_imm_attitude_random_walk_radps: 0.02
-  # 半径与两组板高度差的随机游走 保证实车尺寸变化仍能被修正
-  vehicle_imm_geometry_random_walk_mps: 0.01
   # 连续采样的 NIS 失败率超过该阈值时重建整车轨迹
   vehicle_nis_window: 100
   vehicle_nis_failure_rate: 0.4
 
-  # 前后和左右半径的初始值 单板观测保持该值 双板观测后按实际整车在线修正
-  vehicle_radius_m: 0.2
+  # 首次观测定义为前后组的 0 号板 非等半径或高度差目标需保证首板组与标定一致
+  # 前后板到整车中心的距离 需实测 单位米
+  vehicle_radius_forward_m: 0.2
+  # 左右板到整车中心的距离 需实测 单位米
+  vehicle_radius_lateral_m: 0.2
+  # 左右组相对前后组的高度差 左右组高为正 需实测 单位米
+  vehicle_height_offset_m: 0.0
 
   small_armor_width_m: 0.135
   big_armor_width_m: 0.230

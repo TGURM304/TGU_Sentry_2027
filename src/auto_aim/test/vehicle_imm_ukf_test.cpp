@@ -36,6 +36,8 @@ namespace auto_aim {
     }
 
     TEST(VehicleImmUkfTest, PredictsConstantTranslationAndRotation) {
+        static_assert(VehicleImmUkf::kStateDimension == 13);
+        static_assert(VehicleImmUkf::kModeCount == 2);
         VehicleState state;
         state.center_m = {1.0, -0.3, 2.0};
         state.velocity_mps = {1.2, -0.4, 0.1};
@@ -55,9 +57,13 @@ namespace auto_aim {
         for (const auto &mode : filter.mode_probabilities())
             probability_sum += mode.probability;
         EXPECT_NEAR(probability_sum, 1.0, 1e-12);
+        EXPECT_EQ(vehicle_imm_mode_name(0), "CV");
+        EXPECT_EQ(vehicle_imm_mode_name(1), "CA");
+        EXPECT_DOUBLE_EQ(filter.mode_probabilities()[0].translation_acceleration, 0);
+        EXPECT_DOUBLE_EQ(filter.mode_probabilities()[1].translation_acceleration, 1);
     }
 
-    TEST(VehicleImmUkfTest, SinglePlateDoesNotChangeUnobservableGeometry) {
+    TEST(VehicleImmUkfTest, SinglePlateKeepsConfiguredGeometry) {
         VehicleState state;
         state.center_m = {1.0, 0.2, 2.0};
         state.radius_forward_m = 0.23;
@@ -66,7 +72,11 @@ namespace auto_aim {
         state.sampled_at = TrackerClock::time_point{};
 
         VehicleImmUkf filter;
-        filter.initialize(state);
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = state.radius_forward_m;
+        config.radius_lateral_m = state.radius_lateral_m;
+        config.height_offset_m = state.height_offset_m;
+        filter.initialize(state, config);
         const std::vector<VehicleObservation> observations{
             observation_for(state, 0)
         };
@@ -379,17 +389,25 @@ namespace auto_aim {
         EXPECT_NEAR(estimated.roll_rad, truth.roll_rad, 0.03);
     }
 
-    TEST(VehicleImmUkfTest, EstimatesRadiiFromTwoPlateGroups) {
+    TEST(VehicleImmUkfTest, ConfigOwnsGeometryDuringUpdatesAndPrediction) {
         VehicleState truth;
         truth.center_m = {2.0, 0.0, 0.0};
         truth.radius_forward_m = 0.3;
         truth.radius_lateral_m = 0.12;
+        truth.height_offset_m = -0.04;
         truth.sampled_at = TrackerClock::time_point{};
         VehicleState initial = truth;
         initial.radius_forward_m = 0.2;
         initial.radius_lateral_m = 0.2;
         VehicleImmUkf filter;
-        filter.initialize(initial);
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = truth.radius_forward_m;
+        config.radius_lateral_m = truth.radius_lateral_m;
+        config.height_offset_m = truth.height_offset_m;
+        filter.initialize(initial, config);
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, truth.radius_forward_m);
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, truth.radius_lateral_m);
+        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, truth.height_offset_m);
         const std::vector<VehicleAssociation> associations{
             {0, 0, 0, 0, 0},
             {1, 1, 0, 0, 0}
@@ -400,8 +418,115 @@ namespace auto_aim {
             filter.update({observation_for(truth, 0), observation_for(truth, 1)},
                           associations);
         }
-        const auto estimated = filter.estimate();
-        EXPECT_NEAR(estimated.radius_forward_m, 0.3, 0.02);
-        EXPECT_NEAR(estimated.radius_lateral_m, 0.12, 0.02);
+        const auto estimated = filter.predict(truth.sampled_at + 3500ms);
+        EXPECT_DOUBLE_EQ(estimated.radius_forward_m, truth.radius_forward_m);
+        EXPECT_DOUBLE_EQ(estimated.radius_lateral_m, truth.radius_lateral_m);
+        EXPECT_DOUBLE_EQ(estimated.height_offset_m, truth.height_offset_m);
+        EXPECT_NEAR(cv::norm(estimated.center_m - truth.center_m), 0, 0.015);
+        config.radius_forward_m = 0.22;
+        config.radius_lateral_m = 0.18;
+        config.height_offset_m = 0.02;
+        filter.set_config(config);
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, config.radius_forward_m);
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, config.radius_lateral_m);
+        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, config.height_offset_m);
+    }
+
+    TEST(VehicleImmUkfTest, RejectsInvalidGeometryWithoutReplacingCurrentConfig) {
+        VehicleImmUkf filter;
+        filter.initialize({});
+        for (const double invalid : {0.0, -0.01,
+                 std::numeric_limits<double>::infinity(),
+                 std::numeric_limits<double>::quiet_NaN()}) {
+            VehicleImmUkfConfig config;
+            config.radius_forward_m = invalid;
+            EXPECT_THROW(filter.initialize({}, config), std::invalid_argument);
+            EXPECT_THROW(filter.set_config(config), std::invalid_argument);
+            config = {};
+            config.radius_lateral_m = invalid;
+            EXPECT_THROW(filter.initialize({}, config), std::invalid_argument);
+            EXPECT_THROW(filter.set_config(config), std::invalid_argument);
+        }
+        for (const double invalid : {std::numeric_limits<double>::infinity(),
+                 std::numeric_limits<double>::quiet_NaN()}) {
+            VehicleImmUkfConfig config;
+            config.height_offset_m = invalid;
+            EXPECT_THROW(filter.initialize({}, config), std::invalid_argument);
+            EXPECT_THROW(filter.set_config(config), std::invalid_argument);
+        }
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, 0.2);
+        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, 0.2);
+        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, 0);
+    }
+
+    TEST(VehicleImmUkfTest, SinglePlateMasksAccelerationAndStillUpdatesModes) {
+        VehicleState truth;
+        truth.center_m = {4.0, 0.2, 0.3};
+        VehicleImmUkf filter;
+        filter.initialize(truth);
+        for (int frame = 1; frame <= 100; ++frame) {
+            filter.predict_to(truth.sampled_at + frame * 20ms);
+            VehicleState moving = truth;
+            const double time = frame * 0.02;
+            moving.center_m += 0.5 * time * time * cv::Vec3d(0.4, -0.2, 0.1);
+            filter.update({observation_for(moving, 0)}, {{0, 0}});
+            EXPECT_NEAR(cv::norm(filter.acceleration_mps2()), 0, 1e-12);
+        }
+        EXPECT_GT(cv::norm(filter.estimate().velocity_mps), 0.1);
+        const auto modes = filter.mode_probabilities();
+        EXPECT_NEAR(modes[0].probability + modes[1].probability, 1, 1e-12);
+        EXPECT_GT(std::abs(modes[0].probability - 0.5), 1e-5);
+        EXPECT_TRUE(std::isfinite(filter.last_nis()));
+    }
+
+    TEST(VehicleImmUkfTest, DuplicateAndInvalidAssociationsDoNotEnableAcceleration) {
+        VehicleState state;
+        state.center_m = {4.0, 0.2, 0.3};
+        VehicleImmUkf control;
+        control.initialize(state);
+        control.predict_to(state.sampled_at + 100ms);
+        VehicleImmUkf filter = control;
+        state.center_m += cv::Vec3d(0.1, -0.02, 0.03);
+        const std::vector<VehicleObservation> observations{
+            observation_for(state, 0), observation_for(state, 1)};
+        control.update(observations, {{0, 0}});
+        filter.update(observations, {{4, 1}, {0, 4}, {0, 0}, {0, 0},
+                                     {0, 1}, {1, 0}});
+        EXPECT_NEAR(cv::norm(filter.acceleration_mps2()), 0, 1e-12);
+        EXPECT_NEAR(cv::norm(filter.estimate().center_m -
+                             control.estimate().center_m), 0, 1e-12);
+        EXPECT_DOUBLE_EQ(filter.last_nis(), control.last_nis());
+        EXPECT_DOUBLE_EQ(filter.mode_probabilities()[1].probability,
+                         control.mode_probabilities()[1].probability);
+        const auto before = filter.estimate();
+        filter.update(observations, {{9, 1}, {0, 4}});
+        EXPECT_DOUBLE_EQ(filter.last_innovation_condition_number(), 0);
+        EXPECT_NEAR(cv::norm(filter.estimate().center_m - before.center_m), 0, 1e-12);
+    }
+
+    TEST(VehicleImmUkfTest, TwoPlatesLearnAccelerationThenSinglePlatePreservesCaState) {
+        VehicleState truth;
+        truth.center_m = {4.0, 0.2, 0.3};
+        VehicleImmUkf filter;
+        filter.initialize(truth);
+        VehicleState moving = truth;
+        for (int frame = 1; frame <= 100; ++frame) {
+            filter.predict_to(truth.sampled_at + frame * 20ms);
+            const double time = frame * 0.02;
+            moving.center_m = truth.center_m +
+                0.5 * time * time * cv::Vec3d(0.4, -0.2, 0.1);
+            filter.update({observation_for(moving, 0), observation_for(moving, 1)},
+                          {{0, 0}, {1, 1}});
+        }
+        EXPECT_GT(cv::norm(filter.acceleration_mps2()), 0.05);
+        filter.predict_to(truth.sampled_at + 2020ms);
+        const auto before = filter.acceleration_mps2() /
+                            filter.mode_probabilities()[1].probability;
+        moving.center_m += cv::Vec3d(0.04, -0.02, 0.03);
+        filter.update({observation_for(moving, 0)}, {{0, 0}});
+        // 观测可改变模式权重 CA 模式自身的加速度仍需保持预测值
+        const auto after = filter.acceleration_mps2() /
+                           filter.mode_probabilities()[1].probability;
+        EXPECT_NEAR(cv::norm(after - before), 0, 1e-10);
     }
 } // namespace auto_aim

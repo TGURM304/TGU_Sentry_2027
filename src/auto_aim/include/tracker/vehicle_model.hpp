@@ -28,10 +28,10 @@ namespace auto_aim {
         double pitch_rad = 0;
         double roll_rad = 0;
         double yaw_rate_radps = 0;
-        // 前后板和左右板分别到整车中心的距离 从配置初值开始由多板观测在线估计
+        // 前后板和左右板分别到整车中心的距离 使用配置中的标定值
         double radius_forward_m = 0.2;
         double radius_lateral_m = 0.2;
-        // 左右两组板相对前后两组板的高度差 单组板观测无法修正
+        // 左右两组板相对前后两组板的高度差 使用配置中的标定值
         double height_offset_m = 0;
         std::size_t armor_count = 4;
         TrackerClock::time_point sampled_at{};
@@ -49,8 +49,10 @@ namespace auto_aim {
         // 底盘倾角随机游走强度 决定倾角跟随板面姿态的响应速度 过小会停在初值
         // 单板姿态在斜视和侧视时噪声很大 取秒级时间常数 只跟持续倾斜
         double attitude_random_walk_radps = 0.02;
-        // 前后左右半径和高度差的随机游走强度 保证实车尺寸变化仍能被观测修正
-        double geometry_random_walk_mps = 0.01;
+        // 整车几何由标定给出 不参与滤波 首次观测定义为前后组的 0 号板
+        double radius_forward_m = 0.2;
+        double radius_lateral_m = 0.2;
+        double height_offset_m = 0;
         int nis_window = 100;
         double nis_failure_rate = 0.4;
         double max_velocity_mps = 8.0;
@@ -59,15 +61,14 @@ namespace auto_aim {
 
     class VehicleImmUkf {
     public:
-        static constexpr std::size_t kModeCount = 4;
-        static constexpr std::size_t kStateDimension = 17;
+        static constexpr std::size_t kModeCount = 2;
+        static constexpr std::size_t kStateDimension = 13;
 
         using StateVector = cv::Vec<double, kStateDimension>;
         using StateMatrix = cv::Matx<double, kStateDimension, kStateDimension>;
 
         struct ModeProbability {
             double translation_acceleration;
-            double angular_acceleration;
             double probability;
         };
 
@@ -79,6 +80,8 @@ namespace auto_aim {
         void update(const std::vector<VehicleObservation> &observations,
                     const std::vector<struct VehicleAssociation> &associations);
         VehicleState estimate() const;
+        // 模式加权的平移加速度 供诊断与回放检查单板屏蔽效果
+        cv::Vec3d acceleration_mps2() const;
         double last_nis() const;
         // 最近一次更新中所有关联和模式的创新协方差最大条件数 无有效关联时为零
         double last_innovation_condition_number() const;
@@ -105,8 +108,7 @@ namespace auto_aim {
         bool initialized_ = false;
     };
 
-    // IMM 模型名称 序号 0 到 3 对应 CV-CW CA-CW CV-CA CA-CA
-    // 前段表示平移是否使用加速度 后段表示 yaw 是否使用角加速度
+    // IMM 模型名称 序号 0 和 1 对应平移 CV 和 CA yaw 均使用匀角速度
     std::string vehicle_imm_mode_name(std::size_t mode);
 
     struct VehicleArmor {
@@ -141,8 +143,6 @@ namespace auto_aim {
 
     struct VehicleLayout {
         std::size_t armor_count = 4;
-        // 前后和左右半径共用的初始值 单板观测无法修正 双板关联后开始估计
-        double initial_radius_m = 0.2;
     };
 
     struct VehicleTrack {

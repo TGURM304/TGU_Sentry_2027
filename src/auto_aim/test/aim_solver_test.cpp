@@ -239,4 +239,24 @@ namespace auto_aim {
         config.air_resistance_coefficient_per_m = -0.001;
         EXPECT_THROW((void) AimSolver{config}, std::invalid_argument);
     }
+
+    TEST(AimSolverTest, KeepsCalibratedGeometryInVehicleStatePrediction) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20.0;
+        const AimSolver solver(config);
+        VehicleState vehicle;
+        vehicle.center_m = {4, 0, 0.2};
+        vehicle.radius_forward_m = 0.27;
+        vehicle.radius_lateral_m = 0.16;
+        vehicle.height_offset_m = 0.06;
+        vehicle.yaw_rad = std::numbers::pi / 2;
+        const auto solution = solver.solve_vehicle(std::nullopt, vehicle, 1, {}, 0.05);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->predicted_armor_number);
+        ASSERT_EQ(*solution->predicted_armor_number, 1U);
+        ASSERT_TRUE(solution->predicted_position_pitch_m);
+        const auto armor = generate_vehicle_armor(vehicle, 1);
+        EXPECT_NEAR(cv::norm(*solution->predicted_position_pitch_m - armor.position_m),
+                    0, 1e-6);
+    }
 } // namespace auto_aim

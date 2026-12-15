@@ -203,7 +203,11 @@ namespace auto_aim {
         VehicleTrack track;
         track.state = vehicle;
         track.armor_number = armor_number;
-        track.filter.initialize(vehicle);
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = vehicle.radius_forward_m;
+        config.radius_lateral_m = vehicle.radius_lateral_m;
+        config.height_offset_m = vehicle.height_offset_m;
+        track.filter.initialize(vehicle, config);
         return solve_vehicle(observed_position_camera_m, track, transform, image_age_s);
     }
 

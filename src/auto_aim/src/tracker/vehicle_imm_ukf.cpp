@@ -15,12 +15,8 @@ namespace auto_aim {
         constexpr std::size_t kAccelerationX = 6;
         constexpr std::size_t kYaw = 9;
         constexpr std::size_t kYawRate = 10;
-        constexpr std::size_t kYawAcceleration = 11;
-        constexpr std::size_t kPitch = 12;
-        constexpr std::size_t kRoll = 13;
-        constexpr std::size_t kForwardRadius = 14;
-        constexpr std::size_t kLateralRadius = 15;
-        constexpr std::size_t kHeightOffset = 16;
+        constexpr std::size_t kPitch = 11;
+        constexpr std::size_t kRoll = 12;
         // 底盘俯仰侧倾的物理上限 用于限制单帧姿态异常造成的整车轮廓倾斜
         constexpr double kMaxChassisTiltRad = 30.0 * std::numbers::pi / 180.0;
         constexpr double kAlpha = 0.7;
@@ -32,7 +28,7 @@ namespace auto_aim {
         using StateMatrix = Filter::StateMatrix;
         using MeasurementVector = cv::Vec<double, 6>;
         using MeasurementMatrix = cv::Matx<double, 6, 6>;
-        using CrossCovariance = cv::Matx<double, 17, 6>;
+        using CrossCovariance = cv::Matx<double, Filter::kStateDimension, 6>;
         using SigmaPoints = std::array<StateVector, 2 * Filter::kStateDimension + 1>;
         using MeasurementSigmaPoints =
             std::array<MeasurementVector, 2 * Filter::kStateDimension + 1>;
@@ -67,8 +63,11 @@ namespace auto_aim {
                 config.attitude_measurement_sigma_rad <= 0 ||
                 !std::isfinite(config.attitude_random_walk_radps) ||
                 config.attitude_random_walk_radps <= 0 ||
-                !std::isfinite(config.geometry_random_walk_mps) ||
-                config.geometry_random_walk_mps <= 0 ||
+                !std::isfinite(config.radius_forward_m) ||
+                config.radius_forward_m <= 0 ||
+                !std::isfinite(config.radius_lateral_m) ||
+                config.radius_lateral_m <= 0 ||
+                !std::isfinite(config.height_offset_m) ||
                 config.nis_window <= 0 ||
                 !std::isfinite(config.nis_failure_rate) ||
                 config.nis_failure_rate <= 0 || config.nis_failure_rate > 1 ||
@@ -88,17 +87,14 @@ namespace auto_aim {
             }
             result[kYaw] = state.yaw_rad;
             result[kYawRate] = state.yaw_rate_radps;
-            result[kYawAcceleration] = 0;
             result[kPitch] = state.pitch_rad;
             result[kRoll] = state.roll_rad;
-            result[kForwardRadius] = state.radius_forward_m;
-            result[kLateralRadius] = state.radius_lateral_m;
-            result[kHeightOffset] = state.height_offset_m;
             return result;
         }
 
         VehicleState vehicle_state(const StateVector &vector,
-                                   TrackerClock::time_point sampled_at) {
+                                   TrackerClock::time_point sampled_at,
+                                   const VehicleImmUkfConfig &config) {
             VehicleState result;
             for (int axis = 0; axis < 3; ++axis) {
                 result.center_m[axis] = vector[axis];
@@ -108,9 +104,9 @@ namespace auto_aim {
             result.yaw_rate_radps = vector[kYawRate];
             result.pitch_rad = vector[kPitch];
             result.roll_rad = vector[kRoll];
-            result.radius_forward_m = std::clamp(vector[kForwardRadius], 0.05, 0.5);
-            result.radius_lateral_m = std::clamp(vector[kLateralRadius], 0.05, 0.5);
-            result.height_offset_m = std::clamp(vector[kHeightOffset], -0.2, 0.2);
+            result.radius_forward_m = config.radius_forward_m;
+            result.radius_lateral_m = config.radius_lateral_m;
+            result.height_offset_m = config.height_offset_m;
             result.sampled_at = sampled_at;
             return result;
         }
@@ -123,11 +119,7 @@ namespace auto_aim {
         }
 
         bool translation_uses_acceleration(std::size_t mode) {
-            return mode % 2 == 1;
-        }
-
-        bool rotation_uses_acceleration(std::size_t mode) {
-            return mode >= 2;
+            return mode == 1;
         }
 
         StateVector transition_state(const StateVector &input, double elapsed_s,
@@ -149,13 +141,6 @@ namespace auto_aim {
             }
 
             result[kYaw] += input[kYawRate] * elapsed_s;
-            if (rotation_uses_acceleration(mode)) {
-                result[kYaw] += 0.5 * input[kYawAcceleration] *
-                                elapsed_s * elapsed_s;
-                result[kYawRate] += input[kYawAcceleration] * elapsed_s;
-            } else {
-                result[kYawAcceleration] = 0;
-            }
             return result;
         }
 
@@ -195,35 +180,16 @@ namespace auto_aim {
                 }
             }
 
-            if (rotation_uses_acceleration(mode)) {
-                const double variance = angular_noise * angular_noise;
-                result(kYaw, kYaw) = variance * dt6 / 36.0;
-                result(kYaw, kYawRate) = result(kYawRate, kYaw) =
-                    variance * dt5 / 12.0;
-                result(kYaw, kYawAcceleration) =
-                    result(kYawAcceleration, kYaw) = variance * dt4 / 6.0;
-                result(kYawRate, kYawRate) = variance * dt4 / 4.0;
-                result(kYawRate, kYawAcceleration) =
-                    result(kYawAcceleration, kYawRate) = variance * dt3 / 2.0;
-                result(kYawAcceleration, kYawAcceleration) = variance * dt2;
-            } else {
-                const double variance = angular_noise * angular_noise;
-                result(kYaw, kYaw) = variance * dt4 / 4.0;
-                result(kYaw, kYawRate) = result(kYawRate, kYaw) =
-                    variance * dt3 / 2.0;
-                result(kYawRate, kYawRate) = variance * dt2;
-                result(kYawAcceleration, kYawAcceleration) = variance * 1e-4;
-            }
+            const double angular_variance = angular_noise * angular_noise;
+            result(kYaw, kYaw) = angular_variance * dt4 / 4.0;
+            result(kYaw, kYawRate) = result(kYawRate, kYaw) =
+                angular_variance * dt3 / 2.0;
+            result(kYawRate, kYawRate) = angular_variance * dt2;
 
             result(kPitch, kPitch) =
                 std::pow(config.attitude_random_walk_radps, 2) * elapsed_s;
             result(kRoll, kRoll) =
                 std::pow(config.attitude_random_walk_radps, 2) * elapsed_s;
-            const double geometry_variance =
-                std::pow(config.geometry_random_walk_mps, 2) * elapsed_s;
-            result(kForwardRadius, kForwardRadius) = geometry_variance;
-            result(kLateralRadius, kLateralRadius) = geometry_variance;
-            result(kHeightOffset, kHeightOffset) = geometry_variance;
             return result;
         }
 
@@ -240,13 +206,8 @@ namespace auto_aim {
             limits[kYaw] = 10.0;
             limits[kYawRate] =
                 config.max_angular_rate_radps * config.max_angular_rate_radps;
-            limits[kYawAcceleration] =
-                std::pow(4 * config.angular_acceleration_noise_radps2, 2);
             limits[kPitch] = 2.5;
             limits[kRoll] = 2.5;
-            limits[kForwardRadius] = 0.25;
-            limits[kLateralRadius] = 0.25;
-            limits[kHeightOffset] = 0.09;
             return limits;
         }
 
@@ -374,8 +335,9 @@ namespace auto_aim {
 
         MeasurementVector predict_measurement(const StateVector &vector,
                                                TrackerClock::time_point sampled_at,
-                                               std::size_t armor_number) {
-            const VehicleState state = vehicle_state(vector, sampled_at);
+                                               std::size_t armor_number,
+                                               const VehicleImmUkfConfig &config) {
+            const VehicleState state = vehicle_state(vector, sampled_at, config);
             const VehicleArmor armor = generate_vehicle_armor(state, armor_number);
             const cv::Vec3d &position = armor.position_m;
             return {std::atan2(position[1], position[0]),
@@ -410,9 +372,6 @@ namespace auto_aim {
             // 底盘倾角不可能超过该值 单帧侧视姿态异常时限制整车轮廓倾斜
             mean[kPitch] = std::clamp(mean[kPitch], -kMaxChassisTiltRad, kMaxChassisTiltRad);
             mean[kRoll] = std::clamp(mean[kRoll], -kMaxChassisTiltRad, kMaxChassisTiltRad);
-            mean[kForwardRadius] = std::clamp(mean[kForwardRadius], 0.05, 0.5);
-            mean[kLateralRadius] = std::clamp(mean[kLateralRadius], 0.05, 0.5);
-            mean[kHeightOffset] = std::clamp(mean[kHeightOffset], -0.2, 0.2);
         }
 
         double measurement_update(Filter::StateVector &mean,
@@ -421,16 +380,14 @@ namespace auto_aim {
                                   const VehicleAssociation &association,
                                   TrackerClock::time_point sampled_at,
                                   const VehicleImmUkfConfig &config,
-                                  bool update_forward_radius,
-                                  bool update_lateral_radius,
-                                  bool update_height,
+                                  bool update_acceleration,
                                   double &position_nis,
                                   double &condition_number) {
             const SigmaPoints state_points = make_sigma_points(mean, covariance);
             MeasurementSigmaPoints measurement_points{};
             for (std::size_t index = 0; index < state_points.size(); ++index)
                 measurement_points[index] = predict_measurement(
-                    state_points[index], sampled_at, association.armor_number);
+                    state_points[index], sampled_at, association.armor_number, config);
 
             MeasurementVector measurement_mean{};
             for (std::size_t index = 0; index < measurement_points.size(); ++index) {
@@ -529,14 +486,10 @@ namespace auto_aim {
                 position_covariance.inv(cv::DECOMP_SVD) * position_innovation);
             position_nis = std::clamp(position_nis, 0.0, 1e6);
 
-            cv::Matx<double, 17, 6> gain = cross_covariance * inverse;
-            for (int row = static_cast<int>(kForwardRadius);
-                 row <= static_cast<int>(kHeightOffset); ++row) {
-                const bool observable =
-                    (row == static_cast<int>(kForwardRadius) && update_forward_radius) ||
-                    (row == static_cast<int>(kLateralRadius) && update_lateral_radius) ||
-                    (row == static_cast<int>(kHeightOffset) && update_height);
-                if (!observable)
+            CrossCovariance gain = cross_covariance * inverse;
+            if (!update_acceleration) {
+                for (int row = static_cast<int>(kAccelerationX);
+                     row < static_cast<int>(kYaw); ++row)
                     for (int column = 0; column < 6; ++column)
                         gain(row, column) = 0;
             }
@@ -568,10 +521,7 @@ namespace auto_aim {
         variance[6] = variance[7] = variance[8] = 6.0 * 6.0;
         variance[kYaw] = 0.15 * 0.15;
         variance[kYawRate] = 4.0 * 4.0;
-        variance[kYawAcceleration] = 15.0 * 15.0;
         variance[kPitch] = variance[kRoll] = 0.12 * 0.12;
-        variance[kForwardRadius] = variance[kLateralRadius] = 0.03 * 0.03;
-        variance[kHeightOffset] = 0.04 * 0.04;
         const StateMatrix initial_covariance = covariance_from_diagonal(variance);
         for (auto &mode : modes_) {
             mode.mean = initial_mean;
@@ -684,39 +634,39 @@ namespace auto_aim {
         last_innovation_condition_number_ = 0;
         if (!initialized_ || associations.empty()) return;
 
-        std::size_t accepted_position_count = 0;
-        bool forward_seen = false;
-        bool lateral_seen = false;
+        std::vector<VehicleAssociation> valid_associations;
+        std::array<bool, 4> armor_seen{};
+        std::vector<bool> observation_seen(observations.size(), false);
         for (const auto &association : associations) {
             if (association.observation_index >= observations.size() ||
                 association.armor_number >= 4)
                 continue;
-            ++accepted_position_count;
-            forward_seen |= association.armor_number % 2 == 0;
-            lateral_seen |= association.armor_number % 2 == 1;
+            if (armor_seen[association.armor_number] ||
+                observation_seen[association.observation_index])
+                continue;
+            armor_seen[association.armor_number] = true;
+            observation_seen[association.observation_index] = true;
+            valid_associations.push_back(association);
         }
-        const bool enough_geometry = accepted_position_count >= 2;
-        const bool update_forward_radius = enough_geometry && forward_seen;
-        const bool update_lateral_radius = enough_geometry && lateral_seen;
-        const bool update_height = enough_geometry && forward_seen && lateral_seen;
+        if (valid_associations.empty()) return;
+        // 单板观测不足以约束位置二阶导 仅屏蔽加速度增益 模式概率照常更新
+        constexpr std::size_t kAccelerationUpdateMinArmors = 2;
+        const bool update_acceleration =
+            valid_associations.size() >= kAccelerationUpdateMinArmors;
         std::array<double, kModeCount> log_probabilities{};
-        std::vector<double> association_nis(associations.size(), 0);
+        std::vector<double> association_nis(valid_associations.size(), 0);
         const auto prior_probabilities = modes_;
 
         for (std::size_t mode = 0; mode < kModeCount; ++mode) {
             double log_likelihood = 0;
-            for (std::size_t index = 0; index < associations.size(); ++index) {
-                const auto &association = associations[index];
-                if (association.observation_index >= observations.size() ||
-                    association.armor_number >= 4)
-                    continue;
+            for (std::size_t index = 0; index < valid_associations.size(); ++index) {
+                const auto &association = valid_associations[index];
                 double position_nis = 0;
                 double condition_number = 0;
                 log_likelihood += measurement_update(
                     modes_[mode].mean, modes_[mode].covariance,
                     observations[association.observation_index], association,
-                    sampled_at_, config_, update_forward_radius,
-                    update_lateral_radius, update_height, position_nis,
+                    sampled_at_, config_, update_acceleration, position_nis,
                     condition_number);
                 last_innovation_condition_number_ =
                     std::max(last_innovation_condition_number_, condition_number);
@@ -732,11 +682,7 @@ namespace auto_aim {
         double total_nis = 0;
         std::size_t valid_nis_count = 0;
         bool frame_failed = false;
-        for (std::size_t index = 0; index < associations.size(); ++index) {
-            const auto &association = associations[index];
-            if (association.observation_index >= observations.size() ||
-                association.armor_number >= 4)
-                continue;
+        for (std::size_t index = 0; index < valid_associations.size(); ++index) {
             const double nis = association_nis[index];
             last_nis_ = nis;
             total_nis += nis;
@@ -749,8 +695,6 @@ namespace auto_aim {
             if (recent_nis_failures_.size() > static_cast<std::size_t>(config_.nis_window))
                 recent_nis_failures_.pop_front();
         }
-
-        if (accepted_position_count == 0) return;
 
         const double maximum_log_probability =
             *std::max_element(log_probabilities.begin(), log_probabilities.end());
@@ -776,7 +720,16 @@ namespace auto_aim {
             means[mode] = modes_[mode].mean;
             probabilities[mode] = modes_[mode].probability;
         }
-        return vehicle_state(mix_means(means, probabilities), sampled_at_);
+        return vehicle_state(mix_means(means, probabilities), sampled_at_, config_);
+    }
+
+    cv::Vec3d VehicleImmUkf::acceleration_mps2() const {
+        cv::Vec3d result{};
+        if (!initialized_) return result;
+        for (const auto &mode : modes_)
+            for (int axis = 0; axis < 3; ++axis)
+                result[axis] += mode.probability * mode.mean[kAccelerationX + axis];
+        return result;
     }
 
     VehicleState VehicleImmUkf::predict(
@@ -787,12 +740,7 @@ namespace auto_aim {
     }
 
     std::string vehicle_imm_mode_name(std::size_t mode) {
-        switch (mode % VehicleImmUkf::kModeCount) {
-            case 0: return "CV-CW";
-            case 1: return "CA-CW";
-            case 2: return "CV-CA";
-            default: return "CA-CA";
-        }
+        return mode % VehicleImmUkf::kModeCount == 0 ? "CV" : "CA";
     }
 
     std::size_t VehicleImmUkf::dominant_mode() const {
@@ -808,7 +756,6 @@ namespace auto_aim {
         for (std::size_t mode = 0; mode < kModeCount; ++mode) {
             result[mode] = {
                 translation_uses_acceleration(mode) ? 1.0 : 0.0,
-                rotation_uses_acceleration(mode) ? 1.0 : 0.0,
                 modes_[mode].probability
             };
         }

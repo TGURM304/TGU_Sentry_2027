@@ -288,8 +288,8 @@ namespace auto_aim {
         double max_match_distance_m, std::chrono::milliseconds lost_timeout,
         double max_velocity_mps, double max_angular_rate_radps,
         VehicleImmUkfConfig imm_config) {
-        if (layout.armor_count != 4 || layout.initial_radius_m <= 0)
-            throw std::invalid_argument("Vehicle layout must contain four armors and a positive radius");
+        if (layout.armor_count != 4)
+            throw std::invalid_argument("Vehicle layout must contain four armors");
         if (lost_timeout.count() <= 0 || max_match_distance_m <= 0)
             throw std::invalid_argument("Vehicle track thresholds must be positive");
 
@@ -307,16 +307,18 @@ namespace auto_aim {
                                     std::uint64_t track_id) {
             VehicleTrack track;
             track.state.armor_count = 4;
-            track.state.radius_forward_m = layout.initial_radius_m;
-            track.state.radius_lateral_m = layout.initial_radius_m;
+            track.state.radius_forward_m = imm_config.radius_forward_m;
+            track.state.radius_lateral_m = imm_config.radius_lateral_m;
+            track.state.height_offset_m = imm_config.height_offset_m;
             const cv::Vec3d attitude = vehicle_body_attitude(observation, 0);
             track.state.yaw_rad = attitude[0];
             track.state.pitch_rad = attitude[1];
             track.state.roll_rad = attitude[2];
             // 首次观测板定义为 0 号板 整车 yaw 以该板朝向为零点
+            // 非等半径或高度差目标需保证首板属于标定前后组
             track.state.center_m = observation.position_m -
                 body_rotation(track.state) *
-                    cv::Vec3d(layout.initial_radius_m, 0, 0);
+                    cv::Vec3d(imm_config.radius_forward_m, 0, 0);
             track.state.sampled_at = sampled_at;
             track.selected_track_id = track_id;
             track.armor_number = 0;

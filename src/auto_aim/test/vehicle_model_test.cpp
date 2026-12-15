@@ -61,13 +61,14 @@ namespace auto_aim {
 
         std::optional<VehicleTrack> track_frame(const std::optional<VehicleTrack> &previous,
                                                 const std::vector<ArmorPose> &poses,
-                                                TrackerClock::time_point sampled_at) {
+                                                TrackerClock::time_point sampled_at,
+                                                VehicleImmUkfConfig config = {}) {
             TrackedTarget selected;
             selected.track_id = 1;
             selected.observed = true;
             selected.last_armor = poses.front();
-            return track_vehicle(previous, selected, poses, {}, {4, 0.2},
-                                 sampled_at, 0.4, 150ms);
+            return track_vehicle(previous, selected, poses, {}, {4},
+                                 sampled_at, 0.4, 150ms, 8.0, 12.0, config);
         }
 
         // 选择法向朝向相机原点的板 模拟只有一块板可见
@@ -229,12 +230,12 @@ namespace auto_aim {
         const auto start = std::chrono::steady_clock::time_point{} + 1s;
         const auto initialized = track_vehicle(
             std::nullopt, selected, {selected.last_armor},
-            first, {4, 0.2}, start, 0.4, 150ms);
+            first, {4}, start, 0.4, 150ms);
         ASSERT_TRUE(initialized);
         selected.last_armor = armor_from(armors[2], second);
         const auto updated = track_vehicle(
             initialized, selected, {selected.last_armor},
-            second, {4, 0.2}, start + 10ms, 0.4, 150ms);
+            second, {4}, start + 10ms, 0.4, 150ms);
         ASSERT_TRUE(updated);
         EXPECT_NEAR(cv::norm(updated->state.velocity_mps), 0, 0.05);
         EXPECT_NEAR(cv::norm(updated->state.center_m - initialized->state.center_m),
@@ -252,7 +253,7 @@ namespace auto_aim {
         selected.filtered_position_camera_m = selected.last_armor.position_camera_m;
         const auto start = std::chrono::steady_clock::time_point{} + 1s;
         const auto first = track_vehicle(std::nullopt, selected, {selected.last_armor}, {},
-                                         {4, 0.2}, start, 0.4, 150ms);
+                                         {4}, start, 0.4, 150ms);
         ASSERT_TRUE(first);
         EXPECT_NEAR(first->state.center_m[0], 2.0, 1e-9);
         selected.last_armor.position_camera_m = {2.2 * std::cos(0.1),
@@ -261,7 +262,7 @@ namespace auto_aim {
                       selected.last_armor.rotation_vector);
         selected.filtered_position_camera_m = selected.last_armor.position_camera_m;
         const auto second = track_vehicle(first, selected, {selected.last_armor}, {},
-                                          {4, 0.2}, start + 100ms, 0.4, 150ms);
+                                          {4}, start + 100ms, 0.4, 150ms);
         ASSERT_TRUE(second);
         EXPECT_EQ(second->selected_track_id, 7U);
         EXPECT_NEAR(second->state.yaw_rad, 0.1, 0.01);
@@ -289,22 +290,26 @@ namespace auto_aim {
         EXPECT_NEAR(track->state.yaw_rad, actual.yaw_rad, 0.015);
     }
 
-    TEST(VehicleModelTest, EstimatesForwardAndLateralRadiiFromTwoPlates) {
+    TEST(VehicleModelTest, UsesCalibratedRadiiFromInitializationThroughTwoPlateUpdates) {
         VehicleState truth;
         truth.center_m = {2.0, 0.3, 0};
         truth.radius_forward_m = 0.24;
         truth.radius_lateral_m = 0.17;
         truth.yaw_rad = 0.4;
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = truth.radius_forward_m;
+        config.radius_lateral_m = truth.radius_lateral_m;
         const auto start = TrackerClock::time_point{} + 1s;
         const auto poses = poses_from(truth, {0, 1});
         std::optional<VehicleTrack> track;
         for (int frame = 0; frame <= 200; ++frame) {
-            track = track_frame(track, poses, start + 10ms * frame);
+            track = track_frame(track, poses, start + 10ms * frame, config);
             ASSERT_TRUE(track) << "frame " << frame;
+            EXPECT_DOUBLE_EQ(track->state.radius_forward_m, truth.radius_forward_m);
+            EXPECT_DOUBLE_EQ(track->state.radius_lateral_m, truth.radius_lateral_m);
+            EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
         }
         EXPECT_EQ(track->association_count, 2U);
-        EXPECT_NEAR(track->state.radius_forward_m, truth.radius_forward_m, 0.015);
-        EXPECT_NEAR(track->state.radius_lateral_m, truth.radius_lateral_m, 0.015);
         EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
     }
 
@@ -324,30 +329,33 @@ namespace auto_aim {
         EXPECT_NEAR(armors[3].position_m[2], state.center_m[2] + 0.06, 1e-12);
     }
 
-    // 两组板同时可见时 高度差和中心可以联立解出
-    TEST(VehicleModelTest, LearnsHeightOffsetFromBothGroupsAndKeepsItWithOneGroup) {
+    // 高度差固定为标定值 换到同组观测时仍保持相同几何
+    TEST(VehicleModelTest, KeepsCalibratedHeightOffsetWithBothGroupsAndOneGroup) {
         VehicleState truth;
         truth.center_m = {2.0, 0.3, 0.2};
         truth.radius_forward_m = 0.24;
         truth.radius_lateral_m = 0.17;
         truth.height_offset_m = 0.06;
         truth.yaw_rad = 0.4;
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = truth.radius_forward_m;
+        config.radius_lateral_m = truth.radius_lateral_m;
+        config.height_offset_m = truth.height_offset_m;
         const auto start = TrackerClock::time_point{} + 1s;
         const auto poses = poses_from(truth, {0, 1});
         std::optional<VehicleTrack> track;
-        // 侧视板的俯仰噪声增大后 需累计更多双板观测以约束高度差
-        for (int frame = 0; frame <= 600; ++frame) {
-            track = track_frame(track, poses, start + 10ms * frame);
+        for (int frame = 0; frame <= 200; ++frame) {
+            track = track_frame(track, poses, start + 10ms * frame, config);
             ASSERT_TRUE(track) << "frame " << frame;
+            EXPECT_DOUBLE_EQ(track->state.height_offset_m, truth.height_offset_m);
         }
-        EXPECT_NEAR(track->state.height_offset_m, truth.height_offset_m, 0.01);
         EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
         const auto same_group = track_frame(track, poses_from(truth, {0, 2}),
-                                            track->state.sampled_at + 10ms);
+                                            track->state.sampled_at + 10ms, config);
         ASSERT_TRUE(same_group);
         EXPECT_EQ(same_group->association_count, 2U);
-        // 模式权重变化可能让融合高度差有微小变化
-        EXPECT_NEAR(same_group->state.height_offset_m, track->state.height_offset_m, 1e-6);
+        EXPECT_DOUBLE_EQ(same_group->state.height_offset_m, truth.height_offset_m);
+        EXPECT_NEAR(cv::norm(same_group->state.center_m - truth.center_m), 0, 0.015);
     }
 
     // 重投影误差大的板对姿态修正的权重更小 不能把整车 yaw 拉偏
@@ -414,7 +422,7 @@ namespace auto_aim {
         EXPECT_THROW(generate_vehicle_armors(state), std::invalid_argument);
         TrackedTarget selected;
         selected.observed = true;
-        EXPECT_THROW(track_vehicle(std::nullopt, selected, {}, {}, {3, 0.2},
+        EXPECT_THROW(track_vehicle(std::nullopt, selected, {}, {}, {3},
                                    std::chrono::steady_clock::time_point{},
                                    0.4, 150ms),
                      std::invalid_argument);
@@ -509,22 +517,67 @@ namespace auto_aim {
         VehicleImmUkfConfig config;
         config.nis_window = 3;
         config.nis_failure_rate = 0.4;
+        // 合成观测视为高精度测量 持续 0.6 米偏置应明确超出统计置信区间
+        config.angle_measurement_sigma_rad = 0.005;
+        config.range_measurement_sigma_ratio = 0.001;
         auto track = track_vehicle(std::nullopt, selected, stable_poses, {},
-                                   {4, 0.2}, start, 0.4, 150ms,
+                                   {4}, start, 0.4, 150ms,
                                    8.0, 12.0, config);
         ASSERT_TRUE(track);
 
-        auto outlier = stable_poses.front();
-        outlier.position_camera_m[0] += 1.0;
-        selected.last_armor = outlier;
-        std::vector<ArmorPose> outlier_poses{outlier};
+        // 每帧持续注入相对当前估计的横向偏置 固定偏置会被正常滤波吸收
         for (int frame = 1; frame <= 3; ++frame) {
+            VehicleState biased = track->state;
+            biased.center_m[1] += 0.6;
+            const auto outlier_poses = poses_from(biased, {0});
+            selected.last_armor = outlier_poses.front();
             track = track_vehicle(track, selected, outlier_poses, {},
-                                  {4, 0.2}, start + 10ms * frame, 0.4, 150ms,
+                                  {4}, start + 10ms * frame, 0.4, 150ms,
                                   8.0, 12.0, config);
             if (frame < 3) ASSERT_TRUE(track) << "frame " << frame;
         }
         EXPECT_FALSE(track);
+        selected.last_armor = stable_poses.front();
+        const auto recovered = track_vehicle(track, selected, stable_poses, {},
+                                              {4}, start + 40ms, 0.4, 150ms,
+                                              8.0, 12.0, config);
+        ASSERT_TRUE(recovered);
+        EXPECT_NEAR(cv::norm(recovered->state.center_m - truth.center_m), 0, 1e-12);
+        EXPECT_DOUBLE_EQ(recovered->filter.nis_failure_rate(), 0);
+    }
+
+    TEST(VehicleModelTest, CalibratedGeometryKeepsCenterContinuousAcrossSinglePlateSwitches) {
+        VehicleState truth;
+        truth.center_m = {3, 0.2, 0.4};
+        truth.radius_forward_m = 0.24;
+        truth.radius_lateral_m = 0.17;
+        truth.height_offset_m = 0.06;
+        truth.yaw_rad = 0.4;
+        truth.pitch_rad = 0.12;
+        truth.roll_rad = -0.08;
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = truth.radius_forward_m;
+        config.radius_lateral_m = truth.radius_lateral_m;
+        config.height_offset_m = truth.height_offset_m;
+        const auto start = TrackerClock::time_point{} + 1s;
+        std::optional<VehicleTrack> track;
+        for (int frame = 0; frame <= 80; ++frame) {
+            const auto number = static_cast<std::size_t>(frame % 4);
+            const auto poses = poses_from(truth, {number});
+            TrackedTarget selected;
+            selected.track_id = frame + 1;
+            selected.observed = true;
+            selected.last_armor = poses.front();
+            track = track_vehicle(track, selected, poses, {}, {4},
+                                  start + frame * 20ms, 0.4, 150ms,
+                                  8.0, 12.0, config);
+            ASSERT_TRUE(track) << "frame " << frame;
+            EXPECT_EQ(track->armor_number, number);
+            EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
+            EXPECT_DOUBLE_EQ(track->state.radius_forward_m, truth.radius_forward_m);
+            EXPECT_DOUBLE_EQ(track->state.radius_lateral_m, truth.radius_lateral_m);
+            EXPECT_DOUBLE_EQ(track->state.height_offset_m, truth.height_offset_m);
+        }
     }
 
     TEST(VehicleModelTest, TracksSpinningVehicleAcrossPlateSwitchAndYawWrap) {
@@ -556,7 +609,7 @@ namespace auto_aim {
             selected.last_armor.detection.label = "three";
             selected.last_armor.detection.color = "red";
             const auto next = track_vehicle(track, selected, {selected.last_armor},
-                                            {}, {4, 0.2}, sampled_at, 0.4, 150ms);
+                                            {}, {4}, sampled_at, 0.4, 150ms);
             ASSERT_TRUE(next) << "frame " << frame;
             // 换板时整车状态不重置 中心与观测板位置保持连续
             EXPECT_NEAR(cv::norm(next->state.center_m - current.center_m), 0, 0.12);
@@ -590,7 +643,7 @@ namespace auto_aim {
         selected.last_armor.detection.label = "three";
         selected.last_armor.detection.color = "red";
         auto track = track_vehicle(std::nullopt, selected, {selected.last_armor},
-                                   {}, {4, 0.2}, truth.sampled_at, 0.4, 150ms);
+                                   {}, {4}, truth.sampled_at, 0.4, 150ms);
         ASSERT_TRUE(track);
 
         // 80ms 漏检内继续预测且保留整车状态
@@ -598,7 +651,7 @@ namespace auto_aim {
         for (int frame = 1; frame <= 8; ++frame) {
             sampled_at = truth.sampled_at + std::chrono::milliseconds{10 * frame};
             const auto predicted = track_vehicle(track, std::nullopt, {},
-                                                 {}, {4, 0.2}, sampled_at, 0.4, 150ms);
+                                                 {}, {4}, sampled_at, 0.4, 150ms);
             ASSERT_TRUE(predicted) << "frame " << frame;
             EXPECT_FALSE(predicted->observed);
             track = predicted;
@@ -613,14 +666,14 @@ namespace auto_aim {
         selected.last_armor.detection.label = "three";
         selected.last_armor.detection.color = "red";
         const auto recovered = track_vehicle(track, selected, {selected.last_armor},
-                                             {}, {4, 0.2}, sampled_at + 10ms, 0.4, 150ms);
+                                             {}, {4}, sampled_at + 10ms, 0.4, 150ms);
         ASSERT_TRUE(recovered);
         EXPECT_TRUE(recovered->observed);
         EXPECT_NEAR(cv::norm(recovered->state.center_m - observed.center_m), 0, 0.12);
 
         // 超过丢失超时后丢弃整车状态
         const auto expired = track_vehicle(recovered, std::nullopt, {},
-                                           {}, {4, 0.2}, sampled_at + 400ms, 0.4, 150ms);
+                                           {}, {4}, sampled_at + 400ms, 0.4, 150ms);
         EXPECT_FALSE(expired);
     }
 } // namespace auto_aim

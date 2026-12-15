@@ -23,7 +23,7 @@ namespace auto_aim {
         cv::Vec3d velocity_camera_mps;
     };
 
-    // 整车 IMM 当前主导模型 名称如 CA-CW 与对应概率
+    // 整车 IMM 当前主导模型 名称为 CV 或 CA 与对应概率
     struct DebugImmMode {
         std::string name;
         double probability = 0;

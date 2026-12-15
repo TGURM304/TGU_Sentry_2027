@@ -172,17 +172,18 @@ namespace auto_aim {
             vehicle_imm_config_.attitude_random_walk_radps =
                     declare_parameter("vehicle_imm_attitude_random_walk_radps",
                                       0.02, descriptor);
-            vehicle_imm_config_.geometry_random_walk_mps =
-                    declare_parameter("vehicle_imm_geometry_random_walk_mps",
-                                      0.01, descriptor);
             vehicle_imm_config_.nis_window =
                     declare_parameter("vehicle_nis_window", 100, descriptor);
             vehicle_imm_config_.nis_failure_rate =
                     declare_parameter("vehicle_nis_failure_rate", 0.4, descriptor);
-            vehicle_radius_m_ = declare_parameter("vehicle_radius_m", 0.2, descriptor);
+            vehicle_imm_config_.radius_forward_m =
+                    declare_parameter("vehicle_radius_forward_m", 0.2, descriptor);
+            vehicle_imm_config_.radius_lateral_m =
+                    declare_parameter("vehicle_radius_lateral_m", 0.2, descriptor);
+            vehicle_imm_config_.height_offset_m =
+                    declare_parameter("vehicle_height_offset_m", 0.0, descriptor);
             vehicle_match_distance_m_ = tracker_config.max_match_distance_m;
-            if (vehicle_radius_m_ <= 0)
-                throw std::invalid_argument("Vehicle radius must be positive");
+            VehicleImmUkf{}.initialize({}, vehicle_imm_config_);
             imu_topic_ =
                     declare_parameter("imu_topic", std::string("/robot_state/imu"), descriptor);
             imu_frame_id_ = declare_parameter("imu_frame_id", std::string("imu_link"), descriptor);
@@ -578,7 +579,6 @@ namespace auto_aim {
                     const double image_age_s = std::chrono::duration<double>(
                         SteadyClock::now() - image->camera.received_at).count();
                     VehicleLayout layout;
-                    layout.initial_radius_m = vehicle_radius_m_;
                     // 选中的单板轨迹丢失时整车状态仍按模型预测到丢失超时
                     // 已匹配单板使用轨迹里选过候选解并限幅后的姿态 整车滤波在此基础上继续收敛
                     vehicle_track_ = track_vehicle(
@@ -1017,8 +1017,6 @@ namespace auto_aim {
                             "vehicle_imm_mode_" + std::to_string(mode);
                         add_diagnostic_number(status, prefix + "_translation_acceleration",
                             mode_probabilities[mode].translation_acceleration);
-                        add_diagnostic_number(status, prefix + "_angular_acceleration",
-                            mode_probabilities[mode].angular_acceleration);
                         add_diagnostic_number(status, prefix + "_probability",
                             mode_probabilities[mode].probability);
                     }
@@ -1040,7 +1038,7 @@ namespace auto_aim {
         std::string imu_topic_, imu_frame_id_, pitch_frame_id_, muzzle_frame_id_;
         std::string imu_reference_frame_id_;
         double projectile_speed_mps_ = 0;
-        double vehicle_radius_m_ = 0.2, vehicle_match_distance_m_ = 0.4;
+        double vehicle_match_distance_m_ = 0.4;
         std::optional<VehicleTrack> vehicle_track_;
         bool debug_enabled_ = true;
         Milliseconds imu_max_skew_{20};
