@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <initializer_list>
 #include <numbers>
 #include <vector>
 
@@ -44,6 +45,25 @@ namespace auto_aim {
             pose.detection.label = label;
             pose.detection.color = color;
             return pose;
+        }
+
+        std::vector<ArmorPose> poses_from(const VehicleState &state,
+                                         std::initializer_list<std::size_t> numbers) {
+            std::vector<ArmorPose> poses;
+            for (const auto number : numbers)
+                poses.push_back(armor_from(generate_vehicle_armor(state, number), {}));
+            return poses;
+        }
+
+        std::optional<VehicleTrack> track_frame(const std::optional<VehicleTrack> &previous,
+                                                const std::vector<ArmorPose> &poses,
+                                                TrackerClock::time_point sampled_at) {
+            TrackedTarget selected;
+            selected.track_id = 1;
+            selected.observed = true;
+            selected.last_armor = poses.front();
+            return track_vehicle(previous, selected, poses, {}, {4, 0.2},
+                                 sampled_at, 0.4, 150ms);
         }
 
         // 选择法向朝向相机原点的板 模拟只有一块板可见
@@ -186,28 +206,22 @@ namespace auto_aim {
     }
 
     TEST(VehicleModelTest, FitsCenterAndYawFromAssociatedPlatePositionsAndNormals) {
-        VehicleState estimate;
-        estimate.center_m = {2, 0, 0};
-        estimate.radius_forward_m = 0.2;
-        estimate.radius_lateral_m = 0.2;
-        estimate.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
-        VehicleState actual = estimate;
+        const auto start = TrackerClock::time_point{} + 1s;
+        VehicleState actual;
+        actual.center_m = {2, 0, 0};
+        auto track = track_frame(std::nullopt, poses_from(actual, {0}), start);
+        ASSERT_TRUE(track);
         actual.center_m = {2.1, 0.02, 0};
         actual.yaw_rad = 0.05;
-        const auto armors = generate_vehicle_armors(actual);
-        const std::vector<VehicleObservation> observations{
-            observation_from(armors[2]), observation_from(armors[0])};
-        const auto matches = associate_vehicle_armors(estimate, observations, 0.2, 0.2);
-        ASSERT_EQ(matches.size(), 2U);
-        const auto updated = update_vehicle(estimate, observations, matches,
-                                            estimate.sampled_at + 100ms, 1.0, 1.0);
-        EXPECT_NEAR(cv::norm(updated.center_m - actual.center_m), 0, 1e-9);
-        EXPECT_NEAR(updated.yaw_rad, actual.yaw_rad, 1e-9);
-        EXPECT_NEAR(updated.pitch_rad, actual.pitch_rad, 1e-9);
-        EXPECT_NEAR(updated.roll_rad, actual.roll_rad, 1e-9);
-        EXPECT_NEAR(updated.velocity_mps[0], 1, 1e-9);
-        EXPECT_NEAR(updated.yaw_rate_radps, 0.5, 1e-9);
-        EXPECT_EQ(generate_vehicle_armors(updated).size(), 4U);
+        const auto poses = poses_from(actual, {0, 2});
+        for (int frame = 1; frame <= 120; ++frame) {
+            track = track_frame(track, poses, start + 20ms * frame);
+            ASSERT_TRUE(track) << "frame " << frame;
+        }
+        EXPECT_EQ(track->association_count, 2U);
+        EXPECT_TRUE(track->center_update_accepted);
+        EXPECT_NEAR(cv::norm(track->state.center_m - actual.center_m), 0, 0.015);
+        EXPECT_NEAR(track->state.yaw_rad, actual.yaw_rad, 0.015);
     }
 
     TEST(VehicleModelTest, EstimatesForwardAndLateralRadiiFromTwoPlates) {
@@ -216,24 +230,17 @@ namespace auto_aim {
         truth.radius_forward_m = 0.24;
         truth.radius_lateral_m = 0.17;
         truth.yaw_rad = 0.4;
-        truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
-        const auto truth_armors = generate_vehicle_armors(truth);
-
-        // 前后板和左右板同时可见 中心与两个半径可联立求解
-        VehicleState estimate = truth;
-        estimate.radius_forward_m = 0.2;
-        estimate.radius_lateral_m = 0.2;
-        const std::vector<VehicleObservation> observations{
-            observation_from(truth_armors[0]), observation_from(truth_armors[1])};
-        for (int frame = 0; frame < 30; ++frame) {
-            const auto associations = associate_vehicle_armors(estimate, observations, 0.5, 0.5);
-            ASSERT_EQ(associations.size(), 2U) << "frame " << frame;
-            estimate = update_vehicle(estimate, observations, associations,
-                                      estimate.sampled_at + 10ms, 1.0, 0.0);
+        const auto start = TrackerClock::time_point{} + 1s;
+        const auto poses = poses_from(truth, {0, 1});
+        std::optional<VehicleTrack> track;
+        for (int frame = 0; frame <= 200; ++frame) {
+            track = track_frame(track, poses, start + 10ms * frame);
+            ASSERT_TRUE(track) << "frame " << frame;
         }
-        EXPECT_NEAR(estimate.radius_forward_m, 0.24, 2e-3);
-        EXPECT_NEAR(estimate.radius_lateral_m, 0.17, 2e-3);
-        EXPECT_NEAR(cv::norm(estimate.center_m - truth.center_m), 0, 2e-3);
+        EXPECT_EQ(track->association_count, 2U);
+        EXPECT_NEAR(track->state.radius_forward_m, truth.radius_forward_m, 0.015);
+        EXPECT_NEAR(track->state.radius_lateral_m, truth.radius_lateral_m, 0.015);
+        EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
     }
 
     // 左右两组板与前后两组板可以存在高度差 0 号和 2 号板保持中心高度
@@ -253,109 +260,84 @@ namespace auto_aim {
     }
 
     // 两组板同时可见时 高度差和中心可以联立解出
-    TEST(VehicleModelTest, EstimatesHeightOffsetFromBothPlateGroups) {
+    TEST(VehicleModelTest, LearnsHeightOffsetFromBothGroupsAndKeepsItWithOneGroup) {
         VehicleState truth;
         truth.center_m = {2.0, 0.3, 0.2};
         truth.radius_forward_m = 0.24;
         truth.radius_lateral_m = 0.17;
         truth.height_offset_m = 0.06;
         truth.yaw_rad = 0.4;
-        truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
-        const auto truth_armors = generate_vehicle_armors(truth);
-
-        VehicleState estimate = truth;
-        estimate.height_offset_m = 0;
-        const std::vector<VehicleObservation> observations{
-            observation_from(truth_armors[0]), observation_from(truth_armors[1])};
-        for (int frame = 0; frame < 30; ++frame) {
-            const auto associations = associate_vehicle_armors(estimate, observations, 0.5, 0.5);
-            ASSERT_EQ(associations.size(), 2U) << "frame " << frame;
-            estimate = update_vehicle(estimate, observations, associations,
-                                      estimate.sampled_at + 10ms, 1.0, 0.0);
+        const auto start = TrackerClock::time_point{} + 1s;
+        const auto poses = poses_from(truth, {0, 1});
+        std::optional<VehicleTrack> track;
+        for (int frame = 0; frame <= 200; ++frame) {
+            track = track_frame(track, poses, start + 10ms * frame);
+            ASSERT_TRUE(track) << "frame " << frame;
         }
-        EXPECT_NEAR(estimate.height_offset_m, 0.06, 2e-3);
-        EXPECT_NEAR(cv::norm(estimate.center_m - truth.center_m), 0, 2e-3);
-    }
-
-    // 只看见一组板时高度差不可观测 不能因为单组板而漂移
-    TEST(VehicleModelTest, SinglePlateGroupKeepsHeightOffset) {
-        VehicleState truth;
-        truth.center_m = {2.0, 0.3, 0.2};
-        truth.height_offset_m = 0.06;
-        truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
-        const auto truth_armors = generate_vehicle_armors(truth);
-        VehicleState estimate = truth;
-        const std::vector<VehicleObservation> observations{
-            observation_from(truth_armors[0]), observation_from(truth_armors[2])};
-        const auto associations = associate_vehicle_armors(estimate, observations, 0.5, 0.5);
-        ASSERT_EQ(associations.size(), 2U);
-        const auto updated = update_vehicle(estimate, observations, associations,
-                                            estimate.sampled_at + 100ms, 1.0, 0.0);
-        EXPECT_NEAR(updated.height_offset_m, 0.06, 1e-12);
+        EXPECT_NEAR(track->state.height_offset_m, truth.height_offset_m, 0.01);
+        EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
+        const auto same_group = track_frame(track, poses_from(truth, {0, 2}),
+                                            track->state.sampled_at + 10ms);
+        ASSERT_TRUE(same_group);
+        EXPECT_EQ(same_group->association_count, 2U);
+        EXPECT_TRUE(same_group->center_update_accepted);
+        // 模式权重变化可能让融合高度差有微小变化
+        EXPECT_NEAR(same_group->state.height_offset_m, track->state.height_offset_m, 1e-6);
     }
 
     // 重投影误差大的板对姿态修正的权重更小 不能把整车 yaw 拉偏
     TEST(VehicleModelTest, DownweightsNoisyObservation) {
         VehicleState truth;
         truth.center_m = {2.0, 0.0, 0};
-        truth.radius_forward_m = 0.24;
-        truth.radius_lateral_m = 0.17;
         truth.yaw_rad = 0.3;
-        truth.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
         const auto truth_armors = generate_vehicle_armors(truth);
-
-        auto clean = observation_from(truth_armors[0]);
+        auto clean = armor_from(truth_armors[0], {});
         clean.reprojection_rms_px = 0.5;
-        // 另一块板姿态偏了 0.5 弧度 并且重投影误差接近门限
-        auto noisy = observation_from(truth_armors[1]);
-        noisy.rotation_reference_armor =
-                rotation_z(0.5) * truth_armors[1].rotation_reference_armor;
+        auto noisy = armor_from(truth_armors[1], {});
+        cv::Rodrigues(rotation_z(0.5) * truth_armors[1].rotation_reference_armor,
+                      noisy.rotation_vector);
         noisy.reprojection_rms_px = 6.0;
-
-        const auto update_with = [&](const std::vector<VehicleObservation> &observations) {
-            VehicleState estimate = truth;
-            estimate.sampled_at = truth.sampled_at;
-            return update_vehicle(estimate, observations,
-                                  {{0, 0}, {1, 1}}, truth.sampled_at + 100ms, 1.0, 0.0);
-        };
-        const auto weighted = update_with({clean, noisy});
-        auto equal_noise = noisy;
-        equal_noise.reprojection_rms_px = 0.5;
-        const auto unweighted = update_with({clean, equal_noise});
-
-        EXPECT_NEAR(weighted.yaw_rad, truth.yaw_rad, 0.05);
-        EXPECT_GT(std::abs(unweighted.yaw_rad - truth.yaw_rad), 0.15);
+        const auto start = TrackerClock::time_point{} + 1s;
+        const auto initial = track_frame(std::nullopt, {clean}, start);
+        ASSERT_TRUE(initial);
+        const auto weighted = track_frame(initial, {clean, noisy}, start + 100ms);
+        noisy.reprojection_rms_px = clean.reprojection_rms_px;
+        const auto equal_weight = track_frame(initial, {clean, noisy}, start + 100ms);
+        ASSERT_TRUE(weighted);
+        ASSERT_TRUE(equal_weight);
+        ASSERT_EQ(weighted->association_count, 2U);
+        ASSERT_EQ(equal_weight->association_count, 2U);
+        EXPECT_LT(std::abs(weighted->state.yaw_rad - truth.yaw_rad),
+                  std::abs(equal_weight->state.yaw_rad - truth.yaw_rad));
     }
 
     TEST(VehicleModelTest, ObservedVehicleTiltPropagatesToAllFourArmors) {
         VehicleState actual;
         actual.center_m = {2.0, -0.3, 1.1};
-        actual.radius_forward_m = 0.23;
-        actual.radius_lateral_m = 0.21;
         actual.yaw_rad = 0.32;
+        const auto start = TrackerClock::time_point{} + 1s;
+        auto track = track_frame(std::nullopt, poses_from(actual, {0}), start);
+        ASSERT_TRUE(track);
         actual.pitch_rad = 0.12;
         actual.roll_rad = -0.08;
         const auto actual_armors = generate_vehicle_armors(actual);
-        VehicleState estimate = actual;
-        estimate.pitch_rad = 0;
-        estimate.roll_rad = 0;
-        estimate.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
-        const std::vector<VehicleObservation> observations{
-            observation_from(actual_armors[0]), observation_from(actual_armors[2])};
-        const auto associations = associate_vehicle_armors(estimate, observations, 0.3, 0.5);
-        ASSERT_EQ(associations.size(), 2U);
-        const auto updated = update_vehicle(estimate, observations, associations,
-                                            estimate.sampled_at + 100ms, 1.0, 0.0);
-        EXPECT_NEAR(updated.pitch_rad, actual.pitch_rad, 1e-9);
-        EXPECT_NEAR(updated.roll_rad, actual.roll_rad, 1e-9);
-        const auto predicted_armors = generate_vehicle_armors(updated);
+        const auto poses = poses_from(actual, {0, 2});
+        for (int frame = 1; frame <= 150; ++frame) {
+            track = track_frame(track, poses, start + 20ms * frame);
+            ASSERT_TRUE(track) << "frame " << frame;
+        }
+        EXPECT_EQ(track->association_count, 2U);
+        EXPECT_NEAR(track->state.pitch_rad, actual.pitch_rad, 0.025);
+        EXPECT_NEAR(track->state.roll_rad, actual.roll_rad, 0.025);
+        const auto predicted_armors = generate_vehicle_armors(track->state);
+        ASSERT_EQ(predicted_armors.size(), 4U);
         for (std::size_t index = 0; index < predicted_armors.size(); ++index) {
             EXPECT_NEAR(cv::norm(predicted_armors[index].position_m -
-                                 actual_armors[index].position_m), 0, 1e-9);
+                                 actual_armors[index].position_m), 0, 0.02);
             EXPECT_NEAR(cv::norm(predicted_armors[index].rotation_reference_armor *
                                  cv::Vec3d(1, 0, 0) -
                                  actual_armors[index].rotation_reference_armor *
-                                 cv::Vec3d(1, 0, 0)), 0, 1e-9);
+                                 cv::Vec3d(1, 0, 0)), 0, 0.035);
         }
     }
 
@@ -371,6 +353,46 @@ namespace auto_aim {
                                    std::chrono::steady_clock::time_point{},
                                    0.4, 150ms),
                      std::invalid_argument);
+    }
+
+    TEST(VehicleModelTest, SelectsOptimalAssignmentOverGreedy) {
+        VehicleState state;
+        state.center_m = {2, 0, 0};
+        const auto armors = generate_vehicle_armors(state);
+        const cv::Vec3d direction =
+            armors[1].position_m - armors[0].position_m;
+        const cv::Vec3d unit_direction = direction / cv::norm(direction);
+
+        auto first = observation_from(armors[0]);
+        first.position_m = armors[0].position_m + 0.05 * unit_direction;
+        auto second = observation_from(armors[0]);
+        second.position_m = armors[0].position_m - 0.1 * unit_direction;
+
+        const auto matches = associate_vehicle_armors(
+            state, {first, second}, 0.24, 2.0);
+
+        ASSERT_EQ(matches.size(), 2U);
+        std::vector<std::size_t> armor_by_observation(2);
+        for (const auto &match : matches)
+            armor_by_observation[match.observation_index] = match.armor_number;
+        EXPECT_EQ(armor_by_observation[0], 1U);
+        EXPECT_EQ(armor_by_observation[1], 0U);
+    }
+
+    TEST(VehicleModelTest, LeavesObservationsWithoutValidPairingUnassigned) {
+        VehicleState state;
+        state.center_m = {2, 0, 0};
+        const auto armor = generate_vehicle_armor(state, 0);
+        auto valid = observation_from(armor);
+        auto unrelated = valid;
+        unrelated.position_m += cv::Vec3d(1, 0, 0);
+
+        const auto matches = associate_vehicle_armors(
+            state, {valid, unrelated}, 0.3, 1.4);
+
+        ASSERT_EQ(matches.size(), 1U);
+        EXPECT_EQ(matches.front().observation_index, 0U);
+        EXPECT_EQ(matches.front().armor_number, 0U);
     }
 
     TEST(VehicleModelTest, PreservesYawContinuityAcrossPi) {
@@ -397,17 +419,17 @@ namespace auto_aim {
     TEST(VehicleModelTest, SinglePlateObservationDoesNotPerturbUnobservedGeometry) {
         VehicleState state;
         state.center_m = {2, 0, 0};
-        state.radius_forward_m = 0.2;
-        state.radius_lateral_m = 0.2;
-        state.sampled_at = std::chrono::steady_clock::time_point{} + 1s;
-        const auto armor = generate_vehicle_armors(state)[0];
-        const auto next = update_vehicle(state, {observation_from(armor)}, {{0, 0}},
-                                         state.sampled_at + 100ms, 0.5, 0.0);
-        EXPECT_NEAR(next.yaw_rad, state.yaw_rad, 1e-12);
-        EXPECT_NEAR(cv::norm(next.center_m - state.center_m), 0, 1e-12);
-        EXPECT_NEAR(next.radius_forward_m, state.radius_forward_m, 1e-12);
-        EXPECT_NEAR(next.radius_lateral_m, state.radius_lateral_m, 1e-12);
-        EXPECT_EQ(generate_vehicle_armors(next).size(), 4U);
+        const auto poses = poses_from(state, {0});
+        const auto start = TrackerClock::time_point{} + 1s;
+        const auto initial = track_frame(std::nullopt, poses, start);
+        ASSERT_TRUE(initial);
+        const auto next = track_frame(initial, poses, start + 100ms);
+        ASSERT_TRUE(next);
+        EXPECT_EQ(next->association_count, 1U);
+        EXPECT_TRUE(next->center_update_accepted);
+        EXPECT_NEAR(next->state.radius_forward_m, initial->state.radius_forward_m, 1e-12);
+        EXPECT_NEAR(next->state.radius_lateral_m, initial->state.radius_lateral_m, 1e-12);
+        EXPECT_NEAR(next->state.height_offset_m, initial->state.height_offset_m, 1e-12);
     }
 
     TEST(VehicleModelTest, RejectsSinglePlateCenterSpikeButKeepsYawUpdate) {

@@ -16,9 +16,6 @@ namespace auto_aim {
         double max_match_distance_m = 0.4;
         std::chrono::milliseconds confirmation_duration{30};
         std::chrono::milliseconds lost_timeout{150};
-        double position_gain = 0.7;
-        double velocity_smoothing = 0.05;
-        double radius_smoothing = 0.3;
         double center_innovation_margin_m = 0.08;
         double switch_margin_m = 0.4;
         std::chrono::milliseconds switch_hold{80};

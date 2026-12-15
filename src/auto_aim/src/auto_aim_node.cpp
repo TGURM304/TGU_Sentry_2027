@@ -139,12 +139,6 @@ namespace auto_aim {
                     Milliseconds{declare_parameter("tracker_confirmation_ms", 30, descriptor)};
             tracker_config.lost_timeout =
                     Milliseconds{declare_parameter("tracker_lost_timeout_ms", 150, descriptor)};
-            tracker_config.position_gain =
-                    declare_parameter("tracker_position_gain", 0.7, descriptor);
-            tracker_config.velocity_smoothing =
-                    declare_parameter("tracker_velocity_smoothing", 0.05, descriptor);
-            tracker_config.radius_smoothing =
-                    declare_parameter("tracker_radius_smoothing", 0.3, descriptor);
             tracker_config.max_velocity_mps =
                     declare_parameter("tracker_max_velocity_mps", 8.0, descriptor);
             tracker_config.center_innovation_margin_m =

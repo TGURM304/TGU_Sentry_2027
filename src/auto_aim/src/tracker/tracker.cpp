@@ -10,6 +10,9 @@
 
 namespace auto_aim {
     namespace {
+        constexpr double kPositionGain = 0.7;
+        constexpr double kVelocitySmoothing = 0.05;
+
         struct MatchCandidate {
             std::size_t track_index;
             std::size_t armor_index;
@@ -53,9 +56,6 @@ namespace auto_aim {
     Tracker::Tracker(TrackerConfig config) : config_(config) {
         if (!std::isfinite(config_.max_match_distance_m) || config_.max_match_distance_m <= 0 ||
             config_.confirmation_duration.count() <= 0 || config_.lost_timeout.count() <= 0 ||
-            !std::isfinite(config_.position_gain) || config_.position_gain <= 0 ||
-            config_.position_gain > 1 || !std::isfinite(config_.velocity_smoothing) ||
-            config_.velocity_smoothing < 0 || config_.velocity_smoothing > 1 ||
             !std::isfinite(config_.center_innovation_margin_m) ||
             config_.center_innovation_margin_m < 0 ||
             !std::isfinite(config_.max_velocity_mps) || config_.max_velocity_mps <= 0 ||
@@ -63,7 +63,7 @@ namespace auto_aim {
             !std::isfinite(config_.switch_margin_rad) || config_.switch_margin_rad < 0 ||
             config_.switch_hold.count() <= 0 || !std::isfinite(config_.max_angular_rate_radps) ||
             config_.max_angular_rate_radps <= 0)
-            throw std::invalid_argument("Invalid tracker thresholds or filter gains");
+            throw std::invalid_argument("Invalid tracker thresholds");
     }
 
     void Tracker::reset() {
@@ -181,11 +181,11 @@ namespace auto_aim {
                     to_reference(observed.position_camera_m) - track.position_reference_m;
             const double since_observation =
                     std::chrono::duration<double>(captured_at - track.target.last_observed_at).count();
-            track.position_reference_m += config_.position_gain * residual;
+            track.position_reference_m += kPositionGain * residual;
             if (since_observation > 0)
                 track.velocity_reference_mps =
-                    (1.0 - config_.velocity_smoothing) * track.velocity_reference_mps +
-                    config_.velocity_smoothing / since_observation * residual;
+                    (1.0 - kVelocitySmoothing) * track.velocity_reference_mps +
+                    kVelocitySmoothing / since_observation * residual;
             const double speed = cv::norm(track.velocity_reference_mps);
             if (speed > config_.max_velocity_mps)
                 track.velocity_reference_mps *= config_.max_velocity_mps / speed;

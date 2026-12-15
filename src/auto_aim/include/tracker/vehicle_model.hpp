@@ -172,16 +172,4 @@ namespace auto_aim {
         double max_angular_rate_radps = 12.0,
         double center_innovation_margin_m = 0.08,
         VehicleImmUkfConfig imm_config = {});
-    // 位置按 position_gain 修正 速度和角速度按残差时间导数修正
-    // 两块以上关联板同时解算前后和左右半径以及两组板的高度差 按 radius_smoothing 缓慢融合
-    // yaw 残差按最大角速度限制 避免换板或解算跳变时整车模型跳动
-    VehicleState update_vehicle(const VehicleState &previous,
-                                const std::vector<VehicleObservation> &observations,
-                                const std::vector<VehicleAssociation> &associations,
-                                TrackerClock::time_point sampled_at,
-                                double position_gain = 0.7,
-                                double velocity_smoothing = 0.05,
-                                double radius_smoothing = 0.3,
-                                double max_velocity_mps = 8.0,
-                                double max_angular_rate_radps = 12.0);
 } // namespace auto_aim

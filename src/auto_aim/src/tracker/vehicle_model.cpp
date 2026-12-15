@@ -1,9 +1,11 @@
 #include "tracker/vehicle_model.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <iterator>
+#include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -13,9 +15,6 @@ namespace auto_aim {
     namespace {
         constexpr double kArmorTiltRad = 15.0 * std::numbers::pi / 180.0;
         constexpr double kMaxYawGateRad = 1.4;
-        constexpr double kMinRadiusM = 0.05;
-        constexpr double kMaxRadiusM = 0.5;
-        constexpr double kMaxHeightOffsetM = 0.2;
 
         cv::Matx33d yaw_rotation(double yaw) {
             const double c = std::cos(yaw);
@@ -87,35 +86,6 @@ namespace auto_aim {
             inferred.roll_rad = attitude[2];
             return observation.position_m -
                    body_rotation(inferred) * local_armor_position(inferred, armor_number);
-        }
-
-        cv::Vec3d robust_weighted_center(
-            const std::vector<std::pair<cv::Vec3d, double>> &measurements,
-            const cv::Vec3d &reference) {
-            if (measurements.empty()) return reference;
-
-            std::vector<double> residuals;
-            residuals.reserve(measurements.size());
-            for (const auto &[center, weight] : measurements) {
-                static_cast<void>(weight);
-                residuals.push_back(cv::norm(center - reference));
-            }
-            auto median = residuals.begin() +
-                          static_cast<std::ptrdiff_t>(residuals.size() / 2);
-            std::nth_element(residuals.begin(), median, residuals.end());
-            const double huber_limit = std::max(0.05, 2.5 * *median);
-
-            cv::Vec3d weighted_sum{0, 0, 0};
-            double weight_sum = 0;
-            for (const auto &[center, base_weight] : measurements) {
-                const double residual = cv::norm(center - reference);
-                const double robust_weight =
-                    std::min(1.0, huber_limit / std::max(residual, 1e-9));
-                const double weight = base_weight * robust_weight;
-                weighted_sum += weight * center;
-                weight_sum += weight;
-            }
-            return weight_sum > 0 ? weighted_sum / weight_sum : reference;
         }
 
         // 选中板在模型中的板号 相邻板交界处保持上一帧板号避免来回切换
@@ -208,6 +178,8 @@ namespace auto_aim {
     std::vector<VehicleAssociation> associate_vehicle_armors(
         const VehicleState &state, const std::vector<VehicleObservation> &observations,
         double max_distance_m, double max_yaw_difference_rad) {
+        constexpr std::size_t kArmorCount = 4;
+        constexpr std::size_t kAssignmentCount = 1 << kArmorCount;
         struct Candidate {
             std::size_t observation;
             std::size_t armor;
@@ -216,8 +188,14 @@ namespace auto_aim {
             double yaw_error;
             double normal_error;
         };
+        struct Assignment {
+            double score = std::numeric_limits<double>::infinity();
+            std::vector<Candidate> candidates;
+        };
+
         const auto armors = generate_vehicle_armors(state);
-        std::vector<Candidate> candidates;
+        std::vector<std::array<std::optional<Candidate>, kArmorCount>> candidates(
+            observations.size());
         for (std::size_t i = 0; i < observations.size(); ++i) {
             for (const auto &armor : armors) {
                 const double distance = cv::norm(observations[i].position_m - armor.position_m);
@@ -232,176 +210,65 @@ namespace auto_aim {
                     const double center_residual = cv::norm(
                         center_from_observation(state, observations[i], armor.number) -
                         state.center_m);
-                    candidates.push_back({i, armor.number,
+                    const double score =
                         distance + std::max(state.radius_forward_m, state.radius_lateral_m) *
-                                       (yaw_error + normal_error) + center_residual,
-                        center_residual, yaw_error, normal_error});
+                                       (yaw_error + normal_error) + center_residual;
+                    candidates[i][armor.number] = Candidate{
+                        i, armor.number, score, center_residual, yaw_error, normal_error};
                 }
             }
         }
-        std::sort(candidates.begin(), candidates.end(), [](const auto &left, const auto &right) {
-            return left.score < right.score;
-        });
-        std::vector<bool> observation_used(observations.size());
-        std::vector<bool> armor_used(armors.size());
+
+        // 四块板用位掩码动态规划 先最大化匹配数再比较总代价
+        std::array<Assignment, kAssignmentCount> assignments;
+        assignments[0].score = 0;
+        for (std::size_t observation = 0; observation < observations.size(); ++observation) {
+            auto next_assignments = assignments;
+            for (std::size_t mask = 0; mask < kAssignmentCount; ++mask) {
+                if (!std::isfinite(assignments[mask].score)) continue;
+                for (std::size_t armor = 0; armor < kArmorCount; ++armor) {
+                    const std::size_t armor_bit = 1 << armor;
+                    if ((mask & armor_bit) != 0 || !candidates[observation][armor]) continue;
+
+                    const std::size_t next_mask = mask | armor_bit;
+                    const double score = assignments[mask].score +
+                                         candidates[observation][armor]->score;
+                    if (score < next_assignments[next_mask].score) {
+                        next_assignments[next_mask] = assignments[mask];
+                        next_assignments[next_mask].score = score;
+                        next_assignments[next_mask].candidates.push_back(
+                            *candidates[observation][armor]);
+                    }
+                }
+            }
+            assignments = std::move(next_assignments);
+        }
+
+        Assignment best;
+        std::size_t best_match_count = 0;
+        for (const auto &assignment : assignments) {
+            const std::size_t match_count = assignment.candidates.size();
+            if (match_count > best_match_count ||
+                (match_count == best_match_count && assignment.score < best.score)) {
+                best = assignment;
+                best_match_count = match_count;
+            }
+        }
+        std::sort(best.candidates.begin(), best.candidates.end(),
+                  [](const auto &left, const auto &right) {
+                      if (left.score != right.score) return left.score < right.score;
+                      if (left.observation != right.observation)
+                          return left.observation < right.observation;
+                      return left.armor < right.armor;
+                  });
+
         std::vector<VehicleAssociation> result;
-        for (const auto &candidate : candidates) {
-            if (observation_used[candidate.observation] || armor_used[candidate.armor]) continue;
-            observation_used[candidate.observation] = true;
-            armor_used[candidate.armor] = true;
+        result.reserve(best.candidates.size());
+        for (const auto &candidate : best.candidates) {
             result.push_back({candidate.observation, candidate.armor, true,
                               candidate.center_residual, candidate.yaw_error,
                               candidate.normal_error});
         }
-        return result;
-    }
-
-    VehicleState update_vehicle(const VehicleState &previous,
-                                const std::vector<VehicleObservation> &observations,
-                                const std::vector<VehicleAssociation> &associations,
-                                TrackerClock::time_point sampled_at,
-                                double position_gain, double velocity_smoothing,
-                                double radius_smoothing,
-                                double max_velocity_mps, double max_angular_rate_radps) {
-        const double elapsed = std::chrono::duration<double>(sampled_at - previous.sampled_at).count();
-        if (elapsed <= 0) return previous;
-        const VehicleState predicted = predict_vehicle(previous, sampled_at);
-        VehicleState result = predicted;
-        if (associations.empty()) return result;
-        std::vector<VehicleAssociation> position_associations;
-        std::copy_if(associations.begin(), associations.end(),
-                     std::back_inserter(position_associations),
-                     [](const auto &association) {
-                         return association.center_update_accepted;
-                     });
-
-        // 观测噪声由 PnP 重投影误差给出 误差越大该板对整车状态的修正权重越小
-        const auto observation_weight = [&](std::size_t observation_index) {
-            const double sigma = std::clamp(
-                observations[observation_index].reprojection_rms_px, 0.5, 6.0);
-            return 1.0 / (sigma * sigma);
-        };
-
-        // 由关联板法向还原车身姿态 yaw 相对预测值展开以跨越 ±π 多板按噪声加权平均
-        cv::Vec3d measured_attitude{0, 0, 0};
-        double weight_sum = 0;
-        for (const auto &association : associations) {
-            const double offset = 2 * std::numbers::pi *
-                static_cast<double>(association.armor_number) / 4;
-            const auto &observation = observations[association.observation_index];
-            const cv::Matx33d local_armor_rotation =
-                yaw_rotation(offset) * plate_tilt_rotation();
-            const cv::Vec3d attitude = euler_zyx(
-                observation.rotation_reference_armor * local_armor_rotation.t());
-            const double weight = observation_weight(association.observation_index);
-            weight_sum += weight;
-            measured_attitude[0] += weight * unwrap_yaw(attitude[0], predicted.yaw_rad);
-            measured_attitude[1] += weight * attitude[1];
-            measured_attitude[2] += weight * attitude[2];
-        }
-        measured_attitude *= 1.0 / weight_sum;
-        const double gain = std::clamp(position_gain, 0.0, 1.0);
-        const double yaw_limit = max_angular_rate_radps * elapsed;
-        const double yaw_innovation = std::clamp(
-            wrap_angle(measured_attitude[0] - predicted.yaw_rad), -yaw_limit, yaw_limit);
-        result.yaw_rad = predicted.yaw_rad + gain * yaw_innovation;
-        result.pitch_rad = predicted.pitch_rad + gain * (measured_attitude[1] - predicted.pitch_rad);
-        result.roll_rad = predicted.roll_rad + gain * (measured_attitude[2] - predicted.roll_rad);
-
-        // 由更新后的姿态生成板位方向 两块以上关联板可同时解出中心和对应半径
-        const cv::Matx33d updated_rotation = body_rotation(result);
-        bool forward_seen = false;
-        bool lateral_seen = false;
-        for (const auto &association : position_associations) {
-            if (association.armor_number % 2 == 0) forward_seen = true;
-            else lateral_seen = true;
-        }
-        if (position_associations.size() >= 2) {
-            // 未知量为中心三个分量 可观测的半径和两组板的高度差 单板时这些量都不可观测
-            const bool both_groups = forward_seen && lateral_seen;
-            const int lateral_column = 3 + (forward_seen ? 1 : 0);
-            const int height_column = lateral_column + (lateral_seen ? 1 : 0);
-            const int columns = height_column + (both_groups ? 1 : 0);
-            const int rows = 3 * static_cast<int>(position_associations.size());
-            cv::Mat design(rows, columns, CV_64F, cv::Scalar(0));
-            cv::Mat targets(rows, 1, CV_64F);
-            for (std::size_t i = 0; i < position_associations.size(); ++i) {
-                const auto &association = position_associations[i];
-                const auto &observation = observations[association.observation_index];
-                const double offset = 2 * std::numbers::pi *
-                    static_cast<double>(association.armor_number) / 4;
-                const cv::Vec3d radial = updated_rotation *
-                    cv::Vec3d(std::cos(offset), std::sin(offset), 0);
-                // 按观测噪声开方加权 等价于让重投影误差小的板主导解算
-                const double weight =
-                    std::sqrt(observation_weight(association.observation_index));
-                for (int axis = 0; axis < 3; ++axis) {
-                    const int row = 3 * static_cast<int>(i) + axis;
-                    design.at<double>(row, axis) = weight;
-                    if (association.armor_number % 2 == 0)
-                        design.at<double>(row, 3) = weight * radial[axis];
-                    else
-                        design.at<double>(row, lateral_column) = weight * radial[axis];
-                    targets.at<double>(row, 0) = weight * observation.position_m[axis];
-                }
-                // 左右两组板的 z 相差一个高度差 只有两组都出现时该列才有解
-                if (both_groups && association.armor_number % 2 == 1)
-                    design.at<double>(3 * static_cast<int>(i) + 2, height_column) = weight;
-            }
-            cv::Mat solution;
-            if (cv::solve(design, targets, solution, cv::DECOMP_SVD)) {
-                const double solved_forward = forward_seen
-                    ? solution.at<double>(3, 0) : predicted.radius_forward_m;
-                const double solved_lateral = lateral_seen
-                    ? solution.at<double>(lateral_column, 0) : predicted.radius_lateral_m;
-                const double solved_height = both_groups
-                    ? solution.at<double>(height_column, 0) : predicted.height_offset_m;
-                // 解算几何量超出物理范围时视为噪声 保留预测值
-                if (solved_forward > kMinRadiusM && solved_forward < kMaxRadiusM &&
-                    solved_lateral > kMinRadiusM && solved_lateral < kMaxRadiusM &&
-                    std::abs(solved_height) < kMaxHeightOffsetM) {
-                    const double radius_gain = std::clamp(radius_smoothing, 0.0, 1.0);
-                    if (forward_seen)
-                        result.radius_forward_m +=
-                            radius_gain * (solved_forward - result.radius_forward_m);
-                    if (lateral_seen)
-                        result.radius_lateral_m +=
-                            radius_gain * (solved_lateral - result.radius_lateral_m);
-                    if (both_groups)
-                        result.height_offset_m +=
-                            radius_gain * (solved_height - result.height_offset_m);
-                }
-            }
-        }
-
-        cv::Vec3d center_innovation{0, 0, 0};
-        if (!position_associations.empty()) {
-            std::vector<std::pair<cv::Vec3d, double>> center_measurements;
-            center_measurements.reserve(position_associations.size());
-            for (const auto &association : position_associations) {
-                const auto &observation = observations[association.observation_index];
-                const cv::Vec3d center = observation.position_m -
-                    updated_rotation * local_armor_position(result, association.armor_number);
-                center_measurements.emplace_back(center,
-                    observation_weight(association.observation_index));
-            }
-            const cv::Vec3d measured_center =
-                robust_weighted_center(center_measurements, predicted.center_m);
-            center_innovation = measured_center - predicted.center_m;
-            result.center_m = predicted.center_m + gain * center_innovation;
-        }
-
-        // 中心位置被拒绝时仍保留可信的姿态相位更新
-        const double weight = std::clamp(velocity_smoothing, 0.0, 1.0);
-        if (!position_associations.empty())
-            result.velocity_mps = previous.velocity_mps + weight * center_innovation / elapsed;
-        result.yaw_rate_radps = std::clamp(
-            previous.yaw_rate_radps + weight * yaw_innovation / elapsed,
-            -max_angular_rate_radps, max_angular_rate_radps);
-        const double speed = cv::norm(result.velocity_mps);
-        if (speed > max_velocity_mps && speed > 0)
-            result.velocity_mps *= max_velocity_mps / speed;
-        result.sampled_at = sampled_at;
         return result;
     }
 
