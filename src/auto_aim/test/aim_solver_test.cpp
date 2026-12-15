@@ -7,6 +7,31 @@
 #include <gtest/gtest.h>
 
 namespace auto_aim {
+    namespace {
+        VehicleTrack track_from(const VehicleState &state, std::size_t armor_number = 0) {
+            VehicleTrack track;
+            track.state = state;
+            track.armor_number = armor_number;
+            VehicleImmUkfConfig config;
+            config.radius_forward_m = state.radius_forward_m;
+            config.radius_lateral_m = state.radius_lateral_m;
+            config.height_offset_m = state.height_offset_m;
+            track.filter.initialize(state, config);
+            return track;
+        }
+
+        VehicleObservation observation_for(const VehicleState &state, std::size_t number) {
+            const auto armor = generate_vehicle_armor(state, number);
+            const auto &position = armor.position_m;
+            const cv::Vec3d normal = armor.rotation_reference_armor * cv::Vec3d(1, 0, 0);
+            const double distance = cv::norm(position);
+            return {position, armor.yaw_rad, normal, armor.rotation_reference_armor, 0.5,
+                    std::atan2(position[1], position[0]),
+                    std::atan2(position[2], std::hypot(position[0], position[1])),
+                    distance, std::abs(normal.dot(position / distance))};
+        }
+    }
+
     TEST(AimSolverTest, AppliesExtrinsicsToTrackerAndMuzzleObservation) {
         AimSolverConfig config;
         config.position_pitch_camera_m = {0.12, 0.02, 0.03};
@@ -23,6 +48,7 @@ namespace auto_aim {
         EXPECT_NEAR(solution->observation_yaw_pitch_rad[1],
                     std::atan2(0.10, std::hypot(0.95, 0.10)), 1e-9);
         EXPECT_FALSE(solution->ballistic_yaw_pitch_reference_rad);
+        EXPECT_FALSE(solution->predicted_covariance);
     }
 
     TEST(AimSolverTest, SolvesLowArcAndRejectsUnreachableBallistics) {
@@ -176,7 +202,7 @@ namespace auto_aim {
         vehicle.sampled_at = std::chrono::steady_clock::time_point{} +
                              std::chrono::seconds{1};
         const auto solution = solver.solve_vehicle(
-            std::optional<cv::Vec3d>{cv::Vec3d{9.8, 0.1, 0}}, vehicle, 0, {}, 0.1);
+            std::optional<cv::Vec3d>{cv::Vec3d{9.8, 0.1, 0}}, track_from(vehicle), {}, 0.1);
         ASSERT_TRUE(solution);
         ASSERT_TRUE(solution->predicted_position_pitch_m);
         ASSERT_TRUE(solution->prediction_horizon_s);
@@ -204,7 +230,7 @@ namespace auto_aim {
         vehicle.yaw_rad = std::numbers::pi;
         vehicle.sampled_at = std::chrono::steady_clock::time_point{} +
                              std::chrono::seconds{1};
-        const auto solution = solver.solve_vehicle(std::nullopt, vehicle, 0, {}, 0.05);
+        const auto solution = solver.solve_vehicle(std::nullopt, track_from(vehicle), {}, 0.05);
         ASSERT_TRUE(solution);
         ASSERT_TRUE(solution->predicted_position_pitch_m);
         ASSERT_TRUE(solution->predicted_armor_number);
@@ -212,7 +238,7 @@ namespace auto_aim {
         EXPECT_EQ(*solution->predicted_armor_number, 0U);
         // 无观测时观测角来自模型当前板位
         EXPECT_NEAR(solution->observation_yaw_pitch_rad[0], 0, 1e-9);
-        EXPECT_FALSE(solver.solve_vehicle(std::nullopt, vehicle, 4, {}, 0.05));
+        EXPECT_FALSE(solver.solve_vehicle(std::nullopt, track_from(vehicle, 4), {}, 0.05));
     }
 
     TEST(AimSolverTest, SelectsArmorFacingOffsetMuzzleInsteadOfCameraCenter) {
@@ -228,7 +254,7 @@ namespace auto_aim {
         vehicle.sampled_at = std::chrono::steady_clock::time_point{} +
                              std::chrono::seconds{1};
         // 枪口在相机左侧 偏离中心方向时 3 号板更朝向枪口
-        const auto solution = solver.solve_vehicle(std::nullopt, vehicle, 2, {}, 0.05);
+        const auto solution = solver.solve_vehicle(std::nullopt, track_from(vehicle, 2), {}, 0.05);
         ASSERT_TRUE(solution);
         ASSERT_TRUE(solution->predicted_armor_number);
         EXPECT_EQ(*solution->predicted_armor_number, 3U);
@@ -240,7 +266,7 @@ namespace auto_aim {
         EXPECT_THROW((void) AimSolver{config}, std::invalid_argument);
     }
 
-    TEST(AimSolverTest, KeepsCalibratedGeometryInVehicleStatePrediction) {
+    TEST(AimSolverTest, KeepsCurrentTrackGeometryInPrediction) {
         AimSolverConfig config;
         config.projectile_speed_mps = 20.0;
         const AimSolver solver(config);
@@ -250,7 +276,7 @@ namespace auto_aim {
         vehicle.radius_lateral_m = 0.16;
         vehicle.height_offset_m = 0.06;
         vehicle.yaw_rad = std::numbers::pi / 2;
-        const auto solution = solver.solve_vehicle(std::nullopt, vehicle, 1, {}, 0.05);
+        const auto solution = solver.solve_vehicle(std::nullopt, track_from(vehicle, 1), {}, 0.05);
         ASSERT_TRUE(solution);
         ASSERT_TRUE(solution->predicted_armor_number);
         ASSERT_EQ(*solution->predicted_armor_number, 1U);
@@ -258,5 +284,205 @@ namespace auto_aim {
         const auto armor = generate_vehicle_armor(vehicle, 1);
         EXPECT_NEAR(cv::norm(*solution->predicted_position_pitch_m - armor.position_m),
                     0, 1e-6);
+    }
+    TEST(AimSolverTest, PrefersEnteringArmorForEitherSpinDirectionAtImpact) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20;
+        config.air_resistance_coefficient_per_m = 0;
+        const AimSolver solver(config);
+        constexpr double image_age_s = 0.05;
+        for (const double yaw_rate : {-12.0, 12.0}) {
+            VehicleState impact;
+            impact.center_m = {4, 0, 0};
+            impact.yaw_rad = 3 * std::numbers::pi / 4;
+            const std::size_t entering = yaw_rate > 0 ? 0 : 1;
+            const std::size_t leaving = 1 - entering;
+            const auto target = generate_vehicle_armor(impact, entering);
+            const auto stationary = solver.solve(target.position_m);
+            ASSERT_TRUE(stationary);
+            ASSERT_TRUE(stationary->flight_time_s);
+            VehicleState current = impact;
+            current.yaw_rate_radps = yaw_rate;
+            current.yaw_rad -= yaw_rate * (image_age_s + *stationary->flight_time_s);
+            const auto solution = solver.solve_vehicle(
+                std::nullopt, track_from(current, leaving), {}, image_age_s);
+            ASSERT_TRUE(solution) << yaw_rate;
+            ASSERT_TRUE(solution->predicted_armor_number) << yaw_rate;
+            EXPECT_EQ(*solution->predicted_armor_number, entering) << yaw_rate;
+            ASSERT_TRUE(solution->predicted_position_pitch_m);
+            EXPECT_NEAR(cv::norm(*solution->predicted_position_pitch_m - target.position_m),
+                        0, 0.002);
+        }
+    }
+
+    TEST(AimSolverTest, KeepsPreferredArmorUnderSmallStationaryAlignmentNoise) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20;
+        const AimSolver solver(config);
+        for (const double jitter : {-0.001, 0.0, 0.001}) {
+            VehicleState state;
+            state.center_m = {4, 0, 0};
+            state.yaw_rad = 3 * std::numbers::pi / 4 + jitter;
+            const auto solution = solver.solve_vehicle(
+                std::nullopt, track_from(state), {}, 0.03);
+            ASSERT_TRUE(solution);
+            ASSERT_TRUE(solution->predicted_armor_number);
+            EXPECT_EQ(*solution->predicted_armor_number, 0U);
+        }
+    }
+
+    TEST(AimSolverTest, UsesExistingFilterAccelerationAndKeepsItsHistory) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20;
+        const AimSolver solver(config);
+        VehicleState truth;
+        truth.center_m = {4, 0.2, 0.3};
+        truth.yaw_rad = std::numbers::pi;
+        auto track = track_from(truth);
+        for (int frame = 1; frame <= 150; ++frame) {
+            const double elapsed = frame * 0.02;
+            truth.center_m[0] = 4 + 0.5 * 0.5 * elapsed * elapsed;
+            track.filter.predict_to(
+                TrackerClock::time_point{} + std::chrono::milliseconds(frame * 20));
+            track.filter.update({observation_for(truth, 0), observation_for(truth, 1)},
+                                {{0, 0}, {1, 1}});
+        }
+        track.state = track.filter.estimate();
+        const auto acceleration_before = track.filter.acceleration_mps2();
+        const auto modes_before = track.filter.mode_probabilities();
+        EXPECT_GT(cv::norm(acceleration_before), 0.05);
+        const auto solution = solver.solve_vehicle(std::nullopt, track, {}, 0.03);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->prediction_horizon_s);
+        ASSERT_TRUE(solution->predicted_armor_number);
+        ASSERT_TRUE(solution->predicted_position_pitch_m);
+        const auto target_time = track.state.sampled_at +
+            std::chrono::duration_cast<TrackerClock::duration>(
+                std::chrono::duration<double>(*solution->prediction_horizon_s));
+        const auto expected = generate_vehicle_armor(
+            track.filter.predict(target_time), *solution->predicted_armor_number);
+        EXPECT_NEAR(cv::norm(*solution->predicted_position_pitch_m - expected.position_m),
+                    0, 1e-8);
+        const auto fresh = track_from(track.state);
+        const auto without_history = generate_vehicle_armor(
+            fresh.filter.predict(target_time), *solution->predicted_armor_number);
+        EXPECT_GT(cv::norm(expected.position_m - without_history.position_m), 0.001);
+        EXPECT_DOUBLE_EQ(cv::norm(track.filter.acceleration_mps2() - acceleration_before), 0);
+        for (std::size_t mode = 0; mode < VehicleImmUkf::kModeCount; ++mode)
+            EXPECT_DOUBLE_EQ(track.filter.mode_probabilities()[mode].probability,
+                             modes_before[mode].probability);
+    }
+
+    TEST(AimSolverTest, PredictsUninitializedTrackWithoutCreatingFilter) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20;
+        const AimSolver solver(config);
+        VehicleTrack track;
+        track.state.center_m = {4, 0, 0.2};
+        track.state.yaw_rad = std::numbers::pi;
+        track.state.velocity_mps = {0, 0.5, 0};
+        const auto solution = solver.solve_vehicle(std::nullopt, track, {}, 0.03);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->predicted_position_pitch_m);
+        ASSERT_TRUE(solution->prediction_horizon_s);
+        EXPECT_NEAR((*solution->predicted_position_pitch_m)[1],
+                    0.5 * *solution->prediction_horizon_s, 1e-6);
+        EXPECT_FALSE(track.filter.initialized());
+        EXPECT_FALSE(solution->predicted_covariance);
+    }
+
+    TEST(AimSolverTest, PredictsChosenArmorCovarianceInPitchFrame) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20;
+        const double roll = 0.3, yaw = 0.25;
+        config.rotation_pitch_camera = {
+            1, 0, 0, 0, std::cos(roll), -std::sin(roll),
+            0, std::sin(roll), std::cos(roll)};
+        config.rotation_pitch_imu = {
+            std::cos(yaw), -std::sin(yaw), 0,
+            std::sin(yaw), std::cos(yaw), 0, 0, 0, 1};
+        config.position_pitch_camera_m = {0.12, 0.02, 0.03};
+        config.position_pitch_muzzle_m = {0.17, 0.01, 0.02};
+        const AimSolver solver(config);
+        const double imu_yaw = 0.6;
+        const cv::Matx33d rotation_reference_imu{
+            std::cos(imu_yaw), -std::sin(imu_yaw), 0,
+            std::sin(imu_yaw), std::cos(imu_yaw), 0, 0, 0, 1};
+        const auto transform = solver.tracker_transform(rotation_reference_imu);
+        VehicleState state;
+        state.center_m = {4, 0.2, 0.3};
+        state.yaw_rad = 2.6;
+        state.pitch_rad = 0.1;
+        state.roll_rad = -0.1;
+        state.radius_forward_m = 0.27;
+        state.radius_lateral_m = 0.17;
+        state.height_offset_m = 0.04;
+        state.yaw_rate_radps = 2;
+        const auto track = track_from(state, 2);
+        const auto solution = solver.solve_vehicle(std::nullopt, track, transform, 0.03);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->predicted_covariance);
+        ASSERT_TRUE(solution->prediction_horizon_s);
+        ASSERT_TRUE(solution->predicted_armor_number);
+        EXPECT_NE(*solution->predicted_armor_number, track.armor_number);
+        const auto target_time = state.sampled_at +
+            std::chrono::duration_cast<TrackerClock::duration>(
+                std::chrono::duration<double>(*solution->prediction_horizon_s));
+        const auto reference_covariance = track.filter.predict_armor_covariance(
+            target_time, *solution->predicted_armor_number);
+        ASSERT_TRUE(reference_covariance);
+        const cv::Matx33d rotation_pitch_reference =
+            config.rotation_pitch_camera *
+            (transform.rotation_reference_imu * transform.rotation_imu_camera).t();
+        const cv::Matx33d expected =
+            rotation_pitch_reference * *reference_covariance * rotation_pitch_reference.t();
+        EXPECT_NEAR(cv::norm(cv::Mat(*solution->predicted_covariance - expected)), 0, 1e-12);
+        EXPECT_GT(cv::norm(cv::Mat(expected - *reference_covariance)), 1e-5);
+    }
+
+    TEST(AimSolverTest, ChangingReferenceYawPreservesPitchPositionAndCovariance) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20;
+        const AimSolver solver(config);
+        VehicleState state;
+        state.center_m = {4, 0.3, 0.2};
+        state.velocity_mps = {0.1, 0.4, 0};
+        state.yaw_rad = std::numbers::pi - 0.2;
+        state.pitch_rad = 0.1;
+        state.roll_rad = -0.1;
+        state.yaw_rate_radps = 0.5;
+        const auto original = solver.solve_vehicle(
+            std::nullopt, track_from(state), solver.tracker_transform(cv::Matx33d::eye()), 0.03);
+        const double yaw = 0.7;
+        const cv::Matx33d rotation{
+            std::cos(yaw), -std::sin(yaw), 0,
+            std::sin(yaw), std::cos(yaw), 0, 0, 0, 1};
+        state.center_m = rotation * state.center_m;
+        state.velocity_mps = rotation * state.velocity_mps;
+        state.yaw_rad += yaw;
+        const auto rotated = solver.solve_vehicle(
+            std::nullopt, track_from(state), solver.tracker_transform(rotation), 0.03);
+        ASSERT_TRUE(original);
+        ASSERT_TRUE(rotated);
+        ASSERT_TRUE(original->predicted_position_pitch_m);
+        ASSERT_TRUE(rotated->predicted_position_pitch_m);
+        ASSERT_TRUE(original->predicted_covariance);
+        ASSERT_TRUE(rotated->predicted_covariance);
+        EXPECT_EQ(original->predicted_armor_number, rotated->predicted_armor_number);
+        EXPECT_NEAR(cv::norm(*original->predicted_position_pitch_m -
+                             *rotated->predicted_position_pitch_m), 0, 1e-8);
+        EXPECT_NEAR(cv::norm(cv::Mat(*original->predicted_covariance -
+                                    *rotated->predicted_covariance)), 0, 1e-9);
+    }
+
+    TEST(AimSolverTest, LeavesCovarianceEmptyWithoutBallisticPrediction) {
+        const AimSolver solver({});
+        VehicleState state;
+        state.center_m = {4, 0, 0.2};
+        state.yaw_rad = std::numbers::pi;
+        const auto solution = solver.solve_vehicle(std::nullopt, track_from(state), {}, 0.03);
+        ASSERT_TRUE(solution);
+        EXPECT_FALSE(solution->predicted_armor_number);
+        EXPECT_FALSE(solution->predicted_covariance);
     }
 } // namespace auto_aim

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -197,22 +198,6 @@ namespace auto_aim {
     }
     std::optional<AimSolution> AimSolver::solve_vehicle(
         const std::optional<cv::Vec3d> &observed_position_camera_m,
-        const VehicleState &vehicle, std::size_t armor_number,
-        const TrackerFrameTransform &transform, double image_age_s) const {
-        if (armor_number >= 4) return std::nullopt;
-        VehicleTrack track;
-        track.state = vehicle;
-        track.armor_number = armor_number;
-        VehicleImmUkfConfig config;
-        config.radius_forward_m = vehicle.radius_forward_m;
-        config.radius_lateral_m = vehicle.radius_lateral_m;
-        config.height_offset_m = vehicle.height_offset_m;
-        track.filter.initialize(vehicle, config);
-        return solve_vehicle(observed_position_camera_m, track, transform, image_age_s);
-    }
-
-    std::optional<AimSolution> AimSolver::solve_vehicle(
-        const std::optional<cv::Vec3d> &observed_position_camera_m,
         const VehicleTrack &vehicle, const TrackerFrameTransform &transform,
         double image_age_s) const {
         if (!std::isfinite(image_age_s) || image_age_s < 0 ||
@@ -238,32 +223,60 @@ namespace auto_aim {
         const cv::Vec3d muzzle_reference = camera_origin + rotation_reference_camera *
             (config_.rotation_pitch_camera.t() *
              (config_.position_pitch_muzzle_m - config_.position_pitch_camera_m));
-        // 从每块板指向枪口的方向与朝外法向比较 背面板不参与选择
+        // 命中时刻综合正面对齐度与剩余可射击窗口 背面板不参与选择
         const auto choose_armor = [&](const std::vector<VehicleArmor> &armors,
-                                      std::size_t preferred) -> std::optional<std::size_t> {
-            const auto facing = [&](const VehicleArmor &armor) {
+                                      std::size_t preferred,
+                                      double yaw_rate_radps) -> std::optional<std::size_t> {
+            constexpr double kWindowWeight = 0.15;
+            constexpr double kWindowCapS = 0.15;
+            constexpr double kScoreHysteresis = 0.005;
+            const auto score = [&](const VehicleArmor &armor) {
                 const cv::Vec3d toward_muzzle = muzzle_reference - armor.position_m;
                 const double distance = cv::norm(toward_muzzle);
-                if (distance <= 1e-6) return -1.0;
-                return (armor.rotation_reference_armor * cv::Vec3d(1, 0, 0))
-                    .dot(toward_muzzle / distance);
+                if (!std::isfinite(distance) || distance <= 1e-6)
+                    return -std::numeric_limits<double>::infinity();
+                const cv::Vec3d direction = toward_muzzle / distance;
+                const cv::Vec3d normal =
+                    armor.rotation_reference_armor * cv::Vec3d(1, 0, 0);
+                const double alignment = normal.dot(direction);
+                if (!std::isfinite(alignment) || alignment <= 0)
+                    return -std::numeric_limits<double>::infinity();
+
+                double window_s = kWindowCapS;
+                const double horizontal =
+                    std::hypot(normal[0], normal[1]) *
+                    std::hypot(direction[0], direction[1]);
+                if (std::abs(yaw_rate_radps) > 1e-6 && horizontal > 1e-9) {
+                    // 固定命中时刻视线 求 yaw 旋转到板面背向枪口的剩余相位
+                    // 有符号相位区分转入侧和转出侧 同时保留倾角的垂直分量
+                    const double boundary_cosine = -normal[2] * direction[2] / horizontal;
+                    if (boundary_cosine > -1) {
+                        const double boundary =
+                            std::acos(std::clamp(boundary_cosine, -1.0, 1.0));
+                        const double phase = std::atan2(
+                            normal[1] * direction[0] - normal[0] * direction[1],
+                            normal[0] * direction[0] + normal[1] * direction[1]);
+                        const double remaining =
+                            boundary - (yaw_rate_radps > 0 ? phase : -phase);
+                        window_s = std::clamp(
+                            remaining / std::max(std::abs(yaw_rate_radps), 0.5),
+                            0.0, kWindowCapS);
+                    }
+                }
+                return alignment + kWindowWeight * window_s;
             };
             std::optional<std::size_t> best;
-            double best_angle = std::numbers::pi / 2;
+            double best_score = -std::numeric_limits<double>::infinity();
             for (const auto &armor : armors) {
-                const double alignment = facing(armor);
-                if (alignment <= 0) continue;
-                const double angle = std::acos(std::clamp(alignment, -1.0, 1.0));
-                if (!best || angle < best_angle) {
+                const double armor_score = score(armor);
+                if (armor_score > best_score) {
                     best = armor.number;
-                    best_angle = angle;
+                    best_score = armor_score;
                 }
             }
-            if (preferred < armors.size() && facing(armors[preferred]) > 0 && best) {
-                const double preferred_angle = std::acos(std::clamp(
-                    facing(armors[preferred]), -1.0, 1.0));
-                if (preferred_angle <= best_angle + 0.15) return preferred;
-            }
+            if (best && preferred < armors.size() &&
+                score(armors[preferred]) >= best_score - kScoreHysteresis)
+                return preferred;
             return best;
         };
 
@@ -279,7 +292,8 @@ namespace auto_aim {
             const double horizon_s = image_age_s + flight_time_s;
             const auto predicted_state = state_at(horizon_s);
             const auto predicted_armors = generate_vehicle_armors(predicted_state);
-            const auto visible = choose_armor(predicted_armors, chosen);
+            const auto visible = choose_armor(
+                predicted_armors, chosen, predicted_state.yaw_rate_radps);
             if (!visible) return result;
             chosen = *visible;
             const auto predicted = solve(armor_camera(predicted_armors[chosen]));
@@ -293,6 +307,14 @@ namespace auto_aim {
                     predicted->ballistic_yaw_pitch_reference_rad;
                 result->flight_time_s = predicted->flight_time_s;
                 result->ballistic_pitch_offset_rad = predicted->ballistic_pitch_offset_rad;
+                const auto covariance = vehicle.filter.predict_armor_covariance(
+                    predicted_state.sampled_at, chosen);
+                if (covariance) {
+                    const cv::Matx33d rotation_pitch_reference =
+                        config_.rotation_pitch_camera * rotation_reference_camera.t();
+                    result->predicted_covariance =
+                        rotation_pitch_reference * *covariance * rotation_pitch_reference.t();
+                }
                 break;
             }
             flight_time_s = *predicted->flight_time_s;

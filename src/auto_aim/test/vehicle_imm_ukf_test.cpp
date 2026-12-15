@@ -529,4 +529,115 @@ namespace auto_aim {
                            filter.mode_probabilities()[1].probability;
         EXPECT_NEAR(cv::norm(after - before), 0, 1e-10);
     }
+    TEST(VehicleImmUkfTest, ArmorCovarianceMatchesInitialGeometryJacobian) {
+        VehicleState state;
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = 0.27;
+        config.radius_lateral_m = 0.17;
+        config.height_offset_m = 0.06;
+        VehicleImmUkf filter;
+        filter.initialize(state, config);
+        for (std::size_t number = 0; number < 4; ++number) {
+            const auto covariance = filter.predict_armor_covariance(state.sampled_at, number);
+            ASSERT_TRUE(covariance);
+            const double angle = number * std::numbers::pi / 2;
+            const double radius = number % 2 == 0 ?
+                config.radius_forward_m : config.radius_lateral_m;
+            const double x = radius * std::cos(angle);
+            const double y = radius * std::sin(angle);
+            const double z = number % 2 == 0 ? 0 : config.height_offset_m;
+            const cv::Vec3d yaw(-y, x, 0), pitch(z, 0, -x), roll(0, -z, y);
+            const cv::Matx33d expected = 0.04 * 0.04 * cv::Matx33d::eye() +
+                0.15 * 0.15 * yaw * yaw.t() +
+                0.12 * 0.12 * (pitch * pitch.t() + roll * roll.t());
+            // 分解沿用滤波器的微小对角正则项 允许纳平方米级差异
+            EXPECT_NEAR(cv::norm(cv::Mat(*covariance - expected)), 0, 5e-9) << number;
+        }
+    }
+
+    TEST(VehicleImmUkfTest, ArmorCovarianceIsSymmetricPositiveAndGrowsWithHorizon) {
+        VehicleState state;
+        state.center_m = {4, -0.3, 0.2};
+        state.yaw_rad = std::numbers::pi - 0.02;
+        state.pitch_rad = 0.15;
+        state.roll_rad = -0.1;
+        state.yaw_rate_radps = 1.5;
+        VehicleImmUkf filter;
+        filter.initialize(state);
+        const auto initial = filter.predict_armor_covariance(state.sampled_at, 0);
+        ASSERT_TRUE(initial);
+        for (const auto horizon : {50ms, 200ms, 500ms}) {
+            for (std::size_t number = 0; number < 4; ++number) {
+                const auto covariance =
+                    filter.predict_armor_covariance(state.sampled_at + horizon, number);
+                ASSERT_TRUE(covariance);
+                EXPECT_TRUE(cv::checkRange(cv::Mat(*covariance)));
+                EXPECT_NEAR(cv::norm(cv::Mat(*covariance - covariance->t())), 0, 1e-12);
+                cv::Mat eigenvalues;
+                ASSERT_TRUE(cv::eigen(cv::Mat(*covariance), eigenvalues));
+                EXPECT_GE(eigenvalues.at<double>(2), -1e-12);
+                EXPECT_GT(cv::trace(*covariance), cv::trace(*initial));
+            }
+        }
+    }
+
+    TEST(VehicleImmUkfTest, ArmorCovarianceIncludesRadiusLeverArm) {
+        VehicleState state;
+        VehicleImmUkf small, large;
+        small.initialize(state);
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = 0.4;
+        config.radius_lateral_m = 0.4;
+        large.initialize(state, config);
+        const auto near = small.predict_armor_covariance(state.sampled_at, 0);
+        const auto far = large.predict_armor_covariance(state.sampled_at, 0);
+        ASSERT_TRUE(near);
+        ASSERT_TRUE(far);
+        const double center_variance = (*near)(0, 0);
+        EXPECT_NEAR((*far)(0, 0), (*near)(0, 0), 1e-12);
+        EXPECT_NEAR((*far)(1, 1) - center_variance,
+                    4 * ((*near)(1, 1) - center_variance), 1e-11);
+        EXPECT_NEAR((*far)(2, 2) - center_variance,
+                    4 * ((*near)(2, 2) - center_variance), 1e-11);
+    }
+
+    TEST(VehicleImmUkfTest, ArmorCovariancePredictionPreservesFilterHistory) {
+        VehicleState state;
+        state.center_m = {4, 0.2, 0.3};
+        VehicleImmUkf filter;
+        filter.initialize(state);
+        filter.predict_to(state.sampled_at + 20ms);
+        state.center_m[1] += 0.01;
+        filter.update({observation_for(state, 0), observation_for(state, 1)},
+                      {{0, 0}, {1, 1}});
+        const auto control = filter;
+        ASSERT_TRUE(filter.predict_armor_covariance(state.sampled_at + 500ms, 1));
+        EXPECT_DOUBLE_EQ(filter.last_nis(), control.last_nis());
+        EXPECT_DOUBLE_EQ(filter.nis_failure_rate(), control.nis_failure_rate());
+        EXPECT_DOUBLE_EQ(filter.last_innovation_condition_number(),
+                         control.last_innovation_condition_number());
+        EXPECT_EQ(filter.estimate().sampled_at, control.estimate().sampled_at);
+        EXPECT_DOUBLE_EQ(cv::norm(filter.estimate().center_m - control.estimate().center_m), 0);
+        EXPECT_DOUBLE_EQ(cv::norm(filter.acceleration_mps2() - control.acceleration_mps2()), 0);
+        for (std::size_t mode = 0; mode < VehicleImmUkf::kModeCount; ++mode)
+            EXPECT_DOUBLE_EQ(filter.mode_probabilities()[mode].probability,
+                             control.mode_probabilities()[mode].probability);
+        const auto current = filter.predict_armor_covariance(state.sampled_at + 20ms, 1);
+        const auto expected = control.predict_armor_covariance(state.sampled_at + 20ms, 1);
+        ASSERT_TRUE(current);
+        ASSERT_TRUE(expected);
+        EXPECT_DOUBLE_EQ(cv::norm(cv::Mat(*current - *expected)), 0);
+    }
+
+    TEST(VehicleImmUkfTest, ArmorCovarianceRejectsUnavailablePredictions) {
+        VehicleImmUkf filter;
+        EXPECT_FALSE(filter.predict_armor_covariance({}, 0));
+        VehicleState state;
+        state.sampled_at += 1s;
+        filter.initialize(state);
+        EXPECT_FALSE(filter.predict_armor_covariance(state.sampled_at - 1ms, 0));
+        EXPECT_FALSE(filter.predict_armor_covariance(state.sampled_at, 4));
+        EXPECT_FALSE(filter.predict_armor_covariance(
+            state.sampled_at, std::numeric_limits<std::size_t>::max()));
+    }
 } // namespace auto_aim

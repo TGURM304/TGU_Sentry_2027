@@ -88,6 +88,10 @@ namespace auto_aim {
         double nis_failure_rate() const;
         bool diverged() const;
         VehicleState predict(TrackerClock::time_point sampled_at) const;
+        // 指定时刻板位置在参考系中的协方差 单位平方米 包含模式间差异
+        // 仅传播运动状态不确定度 不包含固定几何 外参及弹道参数误差
+        std::optional<cv::Matx33d> predict_armor_covariance(
+            TrackerClock::time_point sampled_at, std::size_t armor_number) const;
         std::array<ModeProbability, kModeCount> mode_probabilities() const;
         // 概率最高的模型序号 供调试界面显示当前整车使用的运动模型
         std::size_t dominant_mode() const;

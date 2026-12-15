@@ -739,6 +739,56 @@ namespace auto_aim {
         return predicted.estimate();
     }
 
+    std::optional<cv::Matx33d> VehicleImmUkf::predict_armor_covariance(
+        TrackerClock::time_point sampled_at, std::size_t armor_number) const {
+        if (!initialized_ || armor_number >= 4 || sampled_at < sampled_at_)
+            return std::nullopt;
+        VehicleImmUkf predicted = *this;
+        predicted.predict_to(sampled_at);
+        std::array<StateVector, kModeCount> means{};
+        std::array<double, kModeCount> probabilities{};
+        for (std::size_t mode = 0; mode < kModeCount; ++mode) {
+            means[mode] = predicted.modes_[mode].mean;
+            probabilities[mode] = predicted.modes_[mode].probability;
+        }
+        const StateVector mean = mix_means(means, probabilities);
+        StateMatrix covariance = StateMatrix::zeros();
+        // 全概率协方差同时保留各模式内部误差和模式均值分歧
+        for (std::size_t mode = 0; mode < kModeCount; ++mode) {
+            StateVector difference = means[mode] - mean;
+            difference[kYaw] = wrap_angle(difference[kYaw]);
+            covariance += probabilities[mode] *
+                (predicted.modes_[mode].covariance + difference * difference.t());
+        }
+        if (!cv::checkRange(cv::Mat(mean)) || !cv::checkRange(cv::Mat(covariance)))
+            return std::nullopt;
+
+        cv::Matx<double, 3, kStateDimension> jacobian =
+            cv::Matx<double, 3, kStateDimension>::zeros();
+        for (int axis = 0; axis < 3; ++axis) jacobian(axis, axis) = 1;
+        // 复用整车几何计算姿态导数 避免半径 高度差和底盘倾角的公式出现分叉
+        constexpr double kAngleStepRad = 1e-5;
+        for (const std::size_t angle : {kYaw, kPitch, kRoll}) {
+            StateVector plus = mean, minus = mean;
+            plus[angle] += kAngleStepRad;
+            minus[angle] -= kAngleStepRad;
+            const auto upper = generate_vehicle_armor(
+                vehicle_state(plus, sampled_at, config_), armor_number);
+            const auto lower = generate_vehicle_armor(
+                vehicle_state(minus, sampled_at, config_), armor_number);
+            const cv::Vec3d derivative =
+                (upper.position_m - lower.position_m) / (2 * kAngleStepRad);
+            for (int axis = 0; axis < 3; ++axis)
+                jacobian(axis, angle) = derivative[axis];
+        }
+        StateMatrix lower;
+        cholesky_with_repair(covariance, lower);
+        const auto projected = jacobian * lower;
+        const cv::Matx33d result = projected * projected.t();
+        if (!cv::checkRange(cv::Mat(result))) return std::nullopt;
+        return result;
+    }
+
     std::string vehicle_imm_mode_name(std::size_t mode) {
         return mode % VehicleImmUkf::kModeCount == 0 ? "CV" : "CA";
     }

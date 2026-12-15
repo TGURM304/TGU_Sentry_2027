@@ -31,6 +31,9 @@ namespace auto_aim {
         std::optional<double> ballistic_pitch_offset_rad;
         // 预测时刻选中的整车板号 与当前观测板可能不同
         std::optional<std::size_t> predicted_armor_number;
+        // 命中时刻所选板位置的协方差 与 predicted_position_pitch_m 同属 pitch 系 单位平方米
+        // 仅包含运动状态不确定度 不包含固定几何 外参及弹道参数误差
+        std::optional<cv::Matx33d> predicted_covariance;
     };
 
     // 输入位置在图像时刻的相机机体坐标系，X 前 Y 左 Z 上
@@ -50,10 +53,6 @@ namespace auto_aim {
 
         // 当前观测角来自所选装甲板位置 缺观测时使用整车模型当前板位
         // 提前角与弹道角来自整车状态预测到命中时刻后朝向枪口的板位
-        std::optional<AimSolution> solve_vehicle(
-            const std::optional<cv::Vec3d> &observed_position_camera_m,
-            const VehicleState &vehicle, std::size_t armor_number,
-            const TrackerFrameTransform &transform, double image_age_s) const;
         std::optional<AimSolution> solve_vehicle(
             const std::optional<cv::Vec3d> &observed_position_camera_m,
             const VehicleTrack &vehicle, const TrackerFrameTransform &transform,
