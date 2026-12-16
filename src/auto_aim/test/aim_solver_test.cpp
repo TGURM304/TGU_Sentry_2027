@@ -1,4 +1,5 @@
 #include "aim/aim_solver.hpp"
+#include "aim/fire_control.hpp"
 
 #include <cmath>
 #include <numbers>
@@ -484,5 +485,189 @@ namespace auto_aim {
         ASSERT_TRUE(solution);
         EXPECT_FALSE(solution->predicted_armor_number);
         EXPECT_FALSE(solution->predicted_covariance);
+    }
+    TEST(AimSolverTest, BallisticsUseGravityAlignedReferenceFrameWhenPitched) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 20.0;
+        config.air_resistance_coefficient_per_m = 0.0;
+        const AimSolver solver(config);
+        const double pitch = 0.4;
+        const cv::Matx33d rotation_reference_pitch(
+            std::cos(pitch), 0, -std::sin(pitch),
+            0, 1, 0,
+            std::sin(pitch), 0, std::cos(pitch));
+        const cv::Vec3d target_reference{10, 0, 0};
+        const cv::Vec3d target_camera = rotation_reference_pitch.t() * target_reference;
+
+        const auto level = solver.solve(target_reference);
+        const auto pitched = solver.solve(target_camera, {0, 0, 0}, 0, rotation_reference_pitch);
+        ASSERT_TRUE(level);
+        ASSERT_TRUE(pitched);
+        ASSERT_TRUE(level->ballistic_yaw_pitch_reference_rad);
+        ASSERT_TRUE(pitched->ballistic_yaw_pitch_reference_rad);
+        EXPECT_NEAR((*pitched->ballistic_yaw_pitch_reference_rad)[0],
+                    (*level->ballistic_yaw_pitch_reference_rad)[0], 1e-9);
+        EXPECT_NEAR((*pitched->ballistic_yaw_pitch_reference_rad)[1],
+                    (*level->ballistic_yaw_pitch_reference_rad)[1], 1e-9);
+        EXPECT_NEAR(*pitched->flight_time_s, *level->flight_time_s, 1e-9);
+        EXPECT_NEAR(*pitched->ballistic_pitch_offset_rad,
+                    *level->ballistic_pitch_offset_rad, 1e-9);
+
+        VehicleState state;
+        state.center_m = {10, 0, 0};
+        state.yaw_rad = std::numbers::pi;
+        const auto level_vehicle = solver.solve_vehicle(
+            std::nullopt, track_from(state),
+            solver.tracker_transform(cv::Matx33d::eye()), 0.0);
+        const auto pitched_vehicle = solver.solve_vehicle(
+            std::nullopt, track_from(state),
+            solver.tracker_transform(rotation_reference_pitch), 0.0);
+        ASSERT_TRUE(level_vehicle);
+        ASSERT_TRUE(pitched_vehicle);
+        ASSERT_TRUE(level_vehicle->ballistic_yaw_pitch_reference_rad);
+        ASSERT_TRUE(pitched_vehicle->ballistic_yaw_pitch_reference_rad);
+        EXPECT_NEAR((*pitched_vehicle->ballistic_yaw_pitch_reference_rad)[1],
+                    (*level_vehicle->ballistic_yaw_pitch_reference_rad)[1], 1e-9);
+        EXPECT_NEAR(*pitched_vehicle->ballistic_pitch_offset_rad,
+                    *level_vehicle->ballistic_pitch_offset_rad, 1e-9);
+    }
+
+    TEST(AimSolverTest, SolveVehicleClearsLeadAndBallisticsWhenPredictionFails) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 15.0;
+        const AimSolver solver(config);
+        VehicleState state;
+        state.center_m = {15, 0, 0};
+        state.velocity_mps = {40, 0, 0};
+        state.yaw_rad = std::numbers::pi;
+        const auto solution = solver.solve_vehicle(
+            std::nullopt, track_from(state),
+            solver.tracker_transform(cv::Matx33d::eye()), 0.5);
+        ASSERT_TRUE(solution);
+        EXPECT_FALSE(solution->predicted_armor_number);
+        EXPECT_FALSE(solution->predicted_position_pitch_m);
+        EXPECT_FALSE(solution->lead_yaw_pitch_muzzle_rad);
+        EXPECT_FALSE(solution->prediction_horizon_s);
+        EXPECT_FALSE(solution->ballistic_yaw_pitch_reference_rad);
+        EXPECT_FALSE(solution->flight_time_s);
+        EXPECT_FALSE(solution->ballistic_pitch_offset_rad);
+        EXPECT_FALSE(solution->reference_yaw_pitch_rad);
+        EXPECT_FALSE(solution->gimbal_delta_yaw_pitch_rad);
+    }
+
+    TEST(AimSolverTest, ComputesCompensatedGimbalDeltaAndReferenceAttitude) {
+        AimSolverConfig config;
+        config.projectile_speed_mps = 25.0;
+        config.position_pitch_muzzle_m = {0.1, 0.0, 0.0};
+        const AimSolver solver(config);
+        const double yaw_ref = 0.6;
+        const double pitch_ref = 0.15;
+        const cv::Matx33d rz(
+            std::cos(yaw_ref), -std::sin(yaw_ref), 0,
+            std::sin(yaw_ref), std::cos(yaw_ref), 0,
+            0, 0, 1);
+        const cv::Matx33d ry(
+            std::cos(-pitch_ref), 0, std::sin(-pitch_ref),
+            0, 1, 0,
+            -std::sin(-pitch_ref), 0, std::cos(-pitch_ref));
+        const cv::Matx33d rotation_reference_pitch = rz * ry;
+        const auto solution = solver.solve(
+            {4.0, 0.4, 0.1}, {0.0, 1.5, 0.0}, 0.02, rotation_reference_pitch);
+        ASSERT_TRUE(solution);
+        ASSERT_TRUE(solution->reference_yaw_pitch_rad);
+        ASSERT_TRUE(solution->gimbal_delta_yaw_pitch_rad);
+        ASSERT_TRUE(solution->ballistic_yaw_pitch_reference_rad);
+        EXPECT_NEAR((*solution->reference_yaw_pitch_rad)[0], yaw_ref, 1e-6);
+        EXPECT_NEAR((*solution->reference_yaw_pitch_rad)[1], pitch_ref, 1e-6);
+        const double expected_yaw_delta = std::remainder(
+            (*solution->ballistic_yaw_pitch_reference_rad)[0] - yaw_ref,
+            2.0 * std::numbers::pi);
+        const double expected_pitch_delta =
+            (*solution->ballistic_yaw_pitch_reference_rad)[1] - pitch_ref;
+        EXPECT_NEAR((*solution->gimbal_delta_yaw_pitch_rad)[0], expected_yaw_delta, 1e-6);
+        EXPECT_NEAR((*solution->gimbal_delta_yaw_pitch_rad)[1], expected_pitch_delta, 1e-6);
+        // 补偿后的相对误差角应大于纯静态观测角（包含提前量与弹道抬角）
+        EXPECT_GT((*solution->gimbal_delta_yaw_pitch_rad)[0], solution->observation_yaw_pitch_rad[0]);
+        EXPECT_GT((*solution->gimbal_delta_yaw_pitch_rad)[1], solution->observation_yaw_pitch_rad[1]);
+    }
+
+    TEST(FireControllerTest, RequiresObservedFreshStableAndAlignedSolution) {
+        FireControlConfig config;
+        config.enabled = true;
+        config.judge_distance_m = 3.0;
+        config.near_tolerance_rad = 0.08;
+        config.far_tolerance_rad = 0.03;
+        config.max_image_age_s = 0.10;
+        FireController controller(config);
+
+        FireControlInput input;
+        input.observed = true;
+        input.solution_valid = true;
+        input.track_id = 7;
+        input.image_age_s = 0.02;
+        input.target_distance_m = 2.0;
+        input.ballistic_yaw_pitch_rad = {0.5, 0.1};
+        input.current_yaw_pitch_rad = {0.46, 0.12};
+
+        // 首帧尚未建立稳定性历史，不允许发射
+        EXPECT_FALSE(controller.evaluate(input));
+        // 第二帧稳定且在近距容差内，允许发射
+        EXPECT_TRUE(controller.evaluate(input));
+
+        // 远距切换到更严格容差，当前误差不允许发射
+        input.target_distance_m = 4.0;
+        EXPECT_FALSE(controller.evaluate(input));
+        input.current_yaw_pitch_rad = {0.48, 0.11};
+        EXPECT_TRUE(controller.evaluate(input));
+
+        // 指令大幅跳变时不允许发射
+        input.ballistic_yaw_pitch_rad = {0.8, 0.1};
+        input.current_yaw_pitch_rad = {0.78, 0.11};
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_TRUE(controller.evaluate(input));
+
+        // 未实际观测或图像过期时重置状态且不允许发射
+        input.observed = false;
+        EXPECT_FALSE(controller.evaluate(input));
+        input.observed = true;
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_TRUE(controller.evaluate(input));
+
+        input.image_age_s = 0.15;
+        EXPECT_FALSE(controller.evaluate(input));
+    }
+
+    TEST(FireControllerTest, UsesCurrentAttitudeAndRequiresFreshFeedback) {
+        FireController controller(FireControlConfig{});
+        FireControlInput input;
+        input.observed = true;
+        input.solution_valid = true;
+        input.track_id = 1;
+        input.image_age_s = 0.02;
+        input.target_distance_m = 4.0;
+        input.ballistic_yaw_pitch_rad = {0.5, 0.1};
+        input.current_yaw_pitch_rad = {0.5, 0.1};
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_TRUE(controller.evaluate(input));
+
+        // 图像与目标指令不变 最新反馈已转离目标时必须禁止发射
+        input.current_yaw_pitch_rad = {0.7, 0.1};
+        EXPECT_FALSE(controller.evaluate(input));
+        input.current_yaw_pitch_rad = {0.5, 0.2};
+        EXPECT_FALSE(controller.evaluate(input));
+        input.current_yaw_pitch_rad = {0.5, 0.1};
+        EXPECT_TRUE(controller.evaluate(input));
+
+        input.current_yaw_pitch_rad.reset();
+        EXPECT_FALSE(controller.evaluate(input));
+        input.current_yaw_pitch_rad = {0.5, 0.1};
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_TRUE(controller.evaluate(input));
+
+        // 跨越正负 pi 时按最短角差判断到位
+        input.ballistic_yaw_pitch_rad = {std::numbers::pi - 0.01, 0.1};
+        input.current_yaw_pitch_rad = {-std::numbers::pi + 0.01, 0.1};
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_TRUE(controller.evaluate(input));
     }
 } // namespace auto_aim

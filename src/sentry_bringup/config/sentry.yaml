@@ -85,6 +85,12 @@ auto_aim:
   projectile_speed_mps: 23.0
   gravity_mps2: 9.81
   air_resistance_coefficient_per_m: 0.003
+  # 火控允许发射判定参数，角度单位 rad，距离单位 m
+  fire_enabled: true
+  fire_judge_distance_m: 3.0
+  fire_near_tolerance_rad: 0.087
+  fire_far_tolerance_rad: 0.035
+  fire_max_image_age_s: 0.10
 
   tracker_max_match_distance_m: 0.4
   tracker_confirmation_ms: 30

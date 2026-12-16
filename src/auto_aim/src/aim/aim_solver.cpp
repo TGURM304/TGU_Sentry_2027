@@ -25,6 +25,10 @@ namespace auto_aim {
                    std::isfinite(value[2]);
         }
 
+        double wrap_pi(double angle) {
+            return std::remainder(angle, 2.0 * std::numbers::pi);
+        }
+
         struct FlightSample {
             double height_m;
             double time_s;
@@ -97,7 +101,8 @@ namespace auto_aim {
 
     std::optional<AimSolution> AimSolver::solve(
         const cv::Vec3d &position_camera_m,
-        const cv::Vec3d &velocity_camera_mps, double image_age_s) const {
+        const cv::Vec3d &velocity_camera_mps, double image_age_s,
+        const cv::Matx33d &rotation_reference_pitch) const {
         if (!finite(position_camera_m) || !finite(velocity_camera_mps) ||
             !std::isfinite(image_age_s) || image_age_s < 0) return std::nullopt;
         AimSolution solution;
@@ -117,10 +122,10 @@ namespace auto_aim {
 
         if (config_.projectile_speed_mps == 0) return solution;
 
-        // 弹道在 pitch 机械坐标系中计算，重力沿该坐标系负 Z 方向
-        const cv::Vec3d position_reference = from_muzzle_pitch;
+        // 弹道始终在重力对齐参考系计算 云台俯仰不改变重力方向
+        const cv::Vec3d position_reference = rotation_reference_pitch * from_muzzle_pitch;
         const cv::Vec3d velocity_reference =
-                config_.rotation_pitch_camera * velocity_camera_mps;
+                rotation_reference_pitch * config_.rotation_pitch_camera * velocity_camera_mps;
         if (!finite(position_reference) || !finite(velocity_reference)) return solution;
 
         // 每次用预测落点重新解算弹道，再用新的飞行时间更新落点
@@ -190,6 +195,17 @@ namespace auto_aim {
                 solution.flight_time_s = next_flight_time_s;
                 solution.ballistic_pitch_offset_rad = ballistic->first[1] -
                     std::atan2(target[2], std::hypot(target[0], target[1]));
+                const cv::Matx33d rotation_reference_muzzle =
+                    rotation_reference_pitch * config_.rotation_pitch_muzzle;
+                const cv::Vec3d muzzle_forward = rotation_reference_muzzle * cv::Vec3d(1, 0, 0);
+                const double reference_yaw = std::atan2(muzzle_forward[1], muzzle_forward[0]);
+                const double reference_pitch = std::atan2(
+                    muzzle_forward[2], std::hypot(muzzle_forward[0], muzzle_forward[1]));
+                solution.reference_yaw_pitch_rad = {reference_yaw, reference_pitch};
+                solution.gimbal_delta_yaw_pitch_rad = {
+                    wrap_pi(ballistic->first[0] - reference_yaw),
+                    ballistic->first[1] - reference_pitch
+                };
                 return solution;
             }
             flight_time_s = next_flight_time_s;
@@ -207,6 +223,8 @@ namespace auto_aim {
         const VehicleState &current_state = vehicle.state;
         const cv::Matx33d rotation_reference_camera =
             transform.rotation_reference_imu * transform.rotation_imu_camera;
+        const cv::Matx33d rotation_reference_pitch =
+            rotation_reference_camera * config_.rotation_pitch_camera.t();
         const cv::Vec3d camera_origin =
             transform.rotation_reference_imu * transform.position_imu_camera_m;
         const auto armor_camera = [&](const VehicleArmor &armor) {
@@ -283,9 +301,18 @@ namespace auto_aim {
         const auto current_armors = generate_vehicle_armors(state_at(0));
         const cv::Vec3d observed = observed_position_camera_m.value_or(
             armor_camera(current_armors[armor_number]));
-        auto result = solve(observed);
+        auto result = solve(observed, {}, 0, rotation_reference_pitch);
         if (!result || !result->flight_time_s) return result;
         double flight_time_s = *result->flight_time_s;
+        // 静态初值只用于迭代 预测失败不能保留静态提前量和弹道有效标志
+        result->predicted_position_pitch_m.reset();
+        result->lead_yaw_pitch_muzzle_rad.reset();
+        result->prediction_horizon_s.reset();
+        result->ballistic_yaw_pitch_reference_rad.reset();
+        result->flight_time_s.reset();
+        result->ballistic_pitch_offset_rad.reset();
+        result->reference_yaw_pitch_rad.reset();
+        result->gimbal_delta_yaw_pitch_rad.reset();
         std::size_t chosen = armor_number;
         constexpr int max_iterations = 8;
         for (int iteration = 0; iteration < max_iterations; ++iteration) {
@@ -296,7 +323,8 @@ namespace auto_aim {
                 predicted_armors, chosen, predicted_state.yaw_rate_radps);
             if (!visible) return result;
             chosen = *visible;
-            const auto predicted = solve(armor_camera(predicted_armors[chosen]));
+            const auto predicted = solve(
+                armor_camera(predicted_armors[chosen]), {}, 0, rotation_reference_pitch);
             if (!predicted || !predicted->flight_time_s) return result;
             if (std::abs(*predicted->flight_time_s - flight_time_s) < 0.0001) {
                 result->predicted_armor_number = chosen;
@@ -307,6 +335,8 @@ namespace auto_aim {
                     predicted->ballistic_yaw_pitch_reference_rad;
                 result->flight_time_s = predicted->flight_time_s;
                 result->ballistic_pitch_offset_rad = predicted->ballistic_pitch_offset_rad;
+                result->reference_yaw_pitch_rad = predicted->reference_yaw_pitch_rad;
+                result->gimbal_delta_yaw_pitch_rad = predicted->gimbal_delta_yaw_pitch_rad;
                 const auto covariance = vehicle.filter.predict_armor_covariance(
                     predicted_state.sampled_at, chosen);
                 if (covariance) {
@@ -321,4 +351,5 @@ namespace auto_aim {
         }
         return result;
     }
+
 } // namespace auto_aim

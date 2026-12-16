@@ -707,6 +707,111 @@ namespace auto_aim {
         EXPECT_NEAR(track->geometry.parameters[2], truth.height_offset_m, 0.01);
     }
 
+    TEST(VehicleModelTest, ReportsGeometryChangeWhenRepeatedRejectsResetPrior) {
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = 0.21;
+        config.radius_lateral_m = 0.19;
+        config.height_offset_m = -0.02;
+        VehicleGeometry geometry;
+        geometry.reset(0.24, 0.18, 0.03);
+        // 模拟低置信度估计 使越界板对明确触发拒绝而非被先验吸收
+        geometry.information = cv::Matx33d::eye() * 1e-6;
+        geometry.information_vector = geometry.information * geometry.parameters;
+        geometry.sample_count = 5;
+        const auto before = geometry;
+        VehicleState outlier;
+        outlier.center_m = {3, 0, 0};
+        outlier.radius_forward_m = 0.35;
+        outlier.radius_lateral_m = 0.34;
+        outlier.height_offset_m = 0.12;
+        const std::vector<VehicleObservation> observations{
+            observation_from(generate_vehicle_armor(outlier, 0)),
+            observation_from(generate_vehicle_armor(outlier, 1))};
+        const std::vector<VehicleAssociation> associations{{0, 0}, {1, 1}};
+
+        for (int frame = 1; frame <= 30; ++frame) {
+            EXPECT_FALSE(accumulate_geometry(
+                observations, associations, outlier, config, geometry));
+            EXPECT_EQ(geometry.consecutive_rejects, frame);
+            EXPECT_EQ(geometry.sample_count, before.sample_count);
+            EXPECT_EQ(geometry.parameters, before.parameters);
+            EXPECT_EQ(geometry.information, before.information);
+            EXPECT_EQ(geometry.information_vector, before.information_vector);
+        }
+        // 单板不提供几何约束 不计拒绝次数也不提前触发回退
+        EXPECT_FALSE(accumulate_geometry(
+            {observations.front()}, {{0, 0}}, outlier, config, geometry));
+        EXPECT_EQ(geometry.consecutive_rejects, 30);
+        EXPECT_TRUE(accumulate_geometry(
+            observations, associations, outlier, config, geometry));
+        VehicleGeometry prior;
+        prior.reset(config.radius_forward_m, config.radius_lateral_m,
+                    config.height_offset_m);
+        EXPECT_EQ(geometry.parameters, prior.parameters);
+        EXPECT_EQ(geometry.information, prior.information);
+        EXPECT_EQ(geometry.information_vector, prior.information_vector);
+        EXPECT_EQ(geometry.sample_count, 0U);
+        EXPECT_EQ(geometry.consecutive_rejects, 0);
+    }
+
+    TEST(VehicleModelTest, GeometryResetSynchronizesFilterAndSurvivesSinglePlateAndLoss) {
+        VehicleImmUkfConfig config;
+        config.radius_forward_m = 0.21;
+        config.radius_lateral_m = 0.19;
+        config.height_offset_m = -0.02;
+        VehicleState learned;
+        learned.center_m = {3, 0, 0};
+        learned.radius_forward_m = 0.24;
+        learned.radius_lateral_m = 0.18;
+        learned.height_offset_m = 0.03;
+        const auto start = TrackerClock::time_point{} + 1s;
+        auto track = track_frame(std::nullopt, poses_from(learned, {0}), start, config);
+        ASSERT_TRUE(track);
+        track->geometry.reset(learned.radius_forward_m, learned.radius_lateral_m,
+                              learned.height_offset_m);
+        track->filter.set_geometry(learned.radius_forward_m, learned.radius_lateral_m,
+                                   learned.height_offset_m);
+        track->state = track->filter.estimate();
+        track->geometry.information = cv::Matx33d::eye() * 1e-6;
+        track->geometry.information_vector =
+            track->geometry.information * track->geometry.parameters;
+        track->geometry.sample_count = 5;
+        track->geometry.consecutive_rejects = 30;
+
+        VehicleState outlier = track->state;
+        outlier.radius_forward_m = 0.35;
+        outlier.radius_lateral_m = 0.34;
+        outlier.height_offset_m = 0.12;
+        track = track_frame(track, poses_from(outlier, {0, 1}), start + 10ms, config);
+        ASSERT_TRUE(track);
+        ASSERT_EQ(track->association_count, 2U);
+        EXPECT_EQ(track->geometry.sample_count, 0U);
+        EXPECT_EQ(track->geometry.consecutive_rejects, 0);
+        const cv::Vec3d prior{
+            config.radius_forward_m, config.radius_lateral_m, config.height_offset_m};
+        const auto expect_synchronized = [&](const VehicleTrack &current) {
+            EXPECT_EQ(current.geometry.parameters, prior);
+            for (const auto &state : {
+                     current.state, current.filter.estimate(),
+                     current.filter.predict(current.state.sampled_at + 100ms)}) {
+                EXPECT_DOUBLE_EQ(state.radius_forward_m, config.radius_forward_m);
+                EXPECT_DOUBLE_EQ(state.radius_lateral_m, config.radius_lateral_m);
+                EXPECT_DOUBLE_EQ(state.height_offset_m, config.height_offset_m);
+            }
+        };
+        expect_synchronized(*track);
+
+        track = track_frame(track, poses_from(track->state, {0}), start + 20ms, config);
+        ASSERT_TRUE(track);
+        ASSERT_EQ(track->association_count, 1U);
+        expect_synchronized(*track);
+        track = track_vehicle(track, std::nullopt, {}, {}, {4}, start + 30ms,
+                              0.4, 150ms, 8.0, 12.0, config);
+        ASSERT_TRUE(track);
+        EXPECT_FALSE(track->observed);
+        expect_synchronized(*track);
+    }
+
     // 单板没有相对位置约束 几何保持先验不动
     TEST(VehicleModelTest, KeepsGeometryPriorWhileOnlySinglePlateVisible) {
         VehicleState truth;

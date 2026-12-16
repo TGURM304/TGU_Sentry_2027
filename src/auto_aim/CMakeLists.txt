@@ -92,7 +92,9 @@ target_link_libraries(auto_aim_tracker PUBLIC ${OpenCV_LIBS})
 install(TARGETS auto_aim_tracker EXPORT export_auto_aim_tracker
         ARCHIVE DESTINATION lib LIBRARY DESTINATION lib)
 ament_export_targets(export_auto_aim_tracker HAS_LIBRARY_TARGET)
-add_library(auto_aim_aim_solver SHARED src/aim/aim_solver.cpp)
+add_library(auto_aim_aim_solver SHARED
+        src/aim/aim_solver.cpp
+        src/aim/fire_control.cpp)
 target_compile_features(auto_aim_aim_solver PUBLIC cxx_std_20)
 target_compile_options(auto_aim_aim_solver PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(auto_aim_aim_solver PUBLIC
@@ -110,7 +112,7 @@ target_include_directories(auto_aim_debug_renderer PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(auto_aim_debug_renderer PUBLIC ${OpenCV_LIBS})
-add_executable(auto_aim_node src/auto_aim_node.cpp src/perception_output.cpp)
+add_executable(auto_aim_node src/auto_aim_node.cpp src/auto_aim_debug.cpp)
 target_compile_features(auto_aim_node PRIVATE cxx_std_20)
 target_compile_options(auto_aim_node PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(auto_aim_node auto_aim_camera auto_aim_detector auto_aim_pose_solver auto_aim_tracker auto_aim_aim_solver auto_aim_debug_renderer Threads::Threads)
@@ -135,12 +137,6 @@ if (BUILD_TESTING)
     target_link_libraries(aim_solver_test auto_aim_aim_solver)
     ament_add_gtest(debug_renderer_test test/debug_renderer_test.cpp)
     target_link_libraries(debug_renderer_test auto_aim_debug_renderer)
-    ament_add_gtest(perception_output_test
-            test/perception_output_test.cpp src/perception_output.cpp)
-    target_compile_features(perception_output_test PRIVATE cxx_std_20)
-    target_include_directories(perception_output_test PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS})
-    ament_target_dependencies(perception_output_test interfaces std_msgs)
 endif ()
 
 ament_package()

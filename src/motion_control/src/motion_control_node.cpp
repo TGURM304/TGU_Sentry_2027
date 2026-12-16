@@ -25,10 +25,16 @@ namespace motion_control {
     using ConnectionState = interfaces::msg::ConnectionState;
     using MotionRequest = interfaces::msg::MotionRequest;
     using GimbalAngleRequest = interfaces::msg::GimbalAngleRequest;
-    using SteadyClock = std::chrono::steady_clock;
 
     bool valid_stamp(const builtin_interfaces::msg::Time &stamp) {
         return stamp.sec >= 0 && stamp.nanosec < 1'000'000'000U;
+    }
+
+    builtin_interfaces::msg::Time to_ros_time(std::int64_t time_ns) {
+        builtin_interfaces::msg::Time result;
+        result.sec = static_cast<std::int32_t>(time_ns / 1'000'000'000);
+        result.nanosec = static_cast<std::uint32_t>(time_ns % 1'000'000'000);
+        return result;
     }
 
     void add_diagnostic(DiagnosticStatus &status, std::string key, std::string value) {
@@ -36,6 +42,22 @@ namespace motion_control {
         item.key = std::move(key);
         item.value = std::move(value);
     }
+
+    struct ChannelStats {
+        std::uint64_t accepted = 0;
+        std::uint64_t rejected = 0;
+        std::string last_rejection;
+
+        void accept() {
+            ++accepted;
+            last_rejection.clear();
+        }
+
+        void reject(std::string reason) {
+            ++rejected;
+            last_rejection = std::move(reason);
+        }
+    };
 
     class MotionControlNode final : public rclcpp::Node {
     public:
@@ -67,8 +89,8 @@ namespace motion_control {
                 "/host_comm/connection", 5,
                 [this](const ConnectionState &message) { receive_host(message); });
             status_publisher_ = create_publisher<DiagnosticArray>("~/status", 5);
-            request_publisher_ =
-                    create_publisher<MotionRequest>("~/request", rclcpp::SensorDataQoS().keep_last(1));
+            request_publisher_ = create_publisher<MotionRequest>("~/request", sensor_qos);
+
             const auto processing_period = std::chrono::nanoseconds(
                 static_cast<std::int64_t>(1'000'000'000.0 / processing_hz));
             processing_timer_ = create_wall_timer(processing_period, [this] {
@@ -94,9 +116,8 @@ namespace motion_control {
         }
 
         void receive_host(const ConnectionState &message) {
-            const auto sampled_at = source_time(message.header.stamp, host_timeout_);
-            if (!sampled_at) return;
-            control_->update_host(message.connected, message.session_id, *sampled_at);
+            if (const auto sampled_at = source_time(message.header.stamp, host_timeout_))
+                control_->update_host(message.connected, message.session_id, *sampled_at);
         }
 
         void receive_chassis(const geometry_msgs::msg::TwistStamped &message) {
@@ -114,43 +135,46 @@ namespace motion_control {
                         rclcpp::Time(message.header.stamp).nanoseconds()
                     },
                     std::chrono::steady_clock::now())) {
-                ++accepted_chassis_;
-                chassis_rejection_.clear();
+                chassis_stats_.accept();
             } else {
-                ++rejected_chassis_;
-                chassis_rejection_ =
-                        valid
-                            ? "Expired or out-of-order chassis request"
-                            : "Invalid, stale or unsupported base_link velocity request";
+                chassis_stats_.reject(
+                    valid ? "Expired or out-of-order chassis request"
+                          : "Invalid, stale or unsupported base_link velocity request");
             }
         }
 
         void receive_gimbal_delta(const GimbalAngleRequest &message) {
             const auto sampled_at = source_time(message.header.stamp, request_timeout_);
-            if (!sampled_at || message.header.frame_id != "base_link" ||
-                (!message.yaw_valid && !message.pitch_valid) ||
-                (message.yaw_valid && !std::isfinite(message.yaw_delta_rad)) ||
-                (message.pitch_valid && !std::isfinite(message.pitch_delta_rad))) {
-                reject_gimbal();
+            const bool valid =
+                sampled_at && message.header.frame_id == "imu_reference" &&
+                (!message.yaw_valid || std::isfinite(message.yaw_delta_rad)) &&
+                (!message.pitch_valid || std::isfinite(message.pitch_delta_rad)) &&
+                (!message.reference_attitude_valid ||
+                 (std::isfinite(message.reference_yaw_rad) &&
+                  std::isfinite(message.reference_pitch_rad)));
+            if (!valid) {
+                gimbal_stats_.reject("Invalid, expired or out-of-order gimbal request");
                 return;
             }
             GimbalRequest request;
             request.reference_frame_id = message.header.frame_id;
             if (message.yaw_valid) request.yaw_delta_rad = message.yaw_delta_rad;
             if (message.pitch_valid) request.pitch_delta_rad = message.pitch_delta_rad;
+            request.reference_attitude_valid = message.reference_attitude_valid;
+            if (message.reference_attitude_valid) {
+                request.reference_yaw_rad = message.reference_yaw_rad;
+                request.reference_pitch_rad = message.reference_pitch_rad;
+            }
+            request.fire_permitted = message.fire_permitted;
+            if (message.fire_permitted && valid_stamp(message.fire_expires_at))
+                request.fire_expires_at_ns = rclcpp::Time(message.fire_expires_at).nanoseconds();
             request.generated_at = *sampled_at;
             request.stamp_ns = rclcpp::Time(message.header.stamp).nanoseconds();
             if (control_->request_gimbal(std::move(request), std::chrono::steady_clock::now())) {
-                ++accepted_gimbal_;
-                gimbal_rejection_.clear();
+                gimbal_stats_.accept();
             } else {
-                reject_gimbal();
+                gimbal_stats_.reject("Invalid, expired or out-of-order gimbal request");
             }
-        }
-
-        void reject_gimbal() {
-            ++rejected_gimbal_;
-            gimbal_rejection_ = "Invalid, expired or out-of-order gimbal request";
         }
 
         void publish_request() {
@@ -159,26 +183,18 @@ namespace motion_control {
             message.header.frame_id = "base_link";
             message.session_id = state_.session.value_or(0);
             const auto current_steady = std::chrono::steady_clock::now();
+            const auto header_ns = rclcpp::Time(message.header.stamp).nanoseconds();
             const auto remaining_ns = [this, current_steady](TimePoint generated_at) {
                 return std::chrono::duration_cast<std::chrono::nanoseconds>(
                             request_timeout_ - (current_steady - generated_at))
                         .count();
             };
-            const auto to_ros_time = [](std::int64_t time_ns) {
-                builtin_interfaces::msg::Time result;
-                result.sec = static_cast<std::int32_t>(time_ns / 1'000'000'000);
-                result.nanosec = static_cast<std::uint32_t>(time_ns % 1'000'000'000);
-                return result;
-            };
-            const auto expiration = [&message, &to_ros_time](std::int64_t remaining) {
-                return to_ros_time(rclcpp::Time(message.header.stamp).nanoseconds() + remaining);
-            };
+
             if (state_.chassis_request) {
                 const auto &request = *state_.chassis_request;
-                const auto remaining = remaining_ns(request.generated_at);
-                if (remaining > 0) {
+                if (const auto remaining = remaining_ns(request.generated_at); remaining > 0) {
                     message.chassis_valid = true;
-                    message.chassis_expires_at = expiration(remaining);
+                    message.chassis_expires_at = to_ros_time(header_ns + remaining);
                     message.chassis_velocity.linear.x = request.forward_mps;
                     message.chassis_velocity.linear.y = request.left_mps;
                     message.chassis_velocity.angular.z = request.yaw_rate_radps;
@@ -186,56 +202,55 @@ namespace motion_control {
             }
             if (state_.gimbal_request) {
                 const auto &request = *state_.gimbal_request;
-                const auto remaining = remaining_ns(request.generated_at);
-                if (remaining > 0) {
-                    message.gimbal_expires_at = expiration(remaining);
-                    message.gimbal_reference_time = to_ros_time(request.stamp_ns);
-                    message.gimbal_valid = true;
-                    message.yaw_valid = request.yaw_delta_rad.has_value();
-                    message.pitch_valid = request.pitch_delta_rad.has_value();
-                    if (request.yaw_delta_rad) message.yaw_delta_rad = *request.yaw_delta_rad;
-                    if (request.pitch_delta_rad) message.pitch_delta_rad = *request.pitch_delta_rad;
+                if (const auto remaining = remaining_ns(request.generated_at); remaining > 0) {
+                    message.gimbal_expires_at = to_ros_time(header_ns + remaining);
+                    message.gimbal.header.stamp = to_ros_time(request.stamp_ns);
+                    message.gimbal.header.frame_id = request.reference_frame_id;
+                    message.gimbal.yaw_valid = request.yaw_delta_rad.has_value();
+                    message.gimbal.pitch_valid = request.pitch_delta_rad.has_value();
+                    if (request.yaw_delta_rad) message.gimbal.yaw_delta_rad = *request.yaw_delta_rad;
+                    if (request.pitch_delta_rad)
+                        message.gimbal.pitch_delta_rad = *request.pitch_delta_rad;
+                    message.gimbal.reference_attitude_valid = request.reference_attitude_valid;
+                    if (request.reference_attitude_valid) {
+                        message.gimbal.reference_yaw_rad = request.reference_yaw_rad;
+                        message.gimbal.reference_pitch_rad = request.reference_pitch_rad;
+                    }
+                    message.gimbal.fire_permitted =
+                        request.fire_permitted && header_ns < request.fire_expires_at_ns;
+                    message.gimbal.fire_expires_at = to_ros_time(request.fire_expires_at_ns);
                 }
             }
             request_publisher_->publish(message);
         }
 
+        void append_channel_status(DiagnosticArray &array, const char *suffix,
+                                   const char *hardware_id, bool active,
+                                   const char *active_msg, const char *idle_msg,
+                                   const ChannelStats &stats) const {
+            auto &status = array.status.emplace_back();
+            status.name = std::string(get_fully_qualified_name()) + suffix;
+            status.hardware_id = hardware_id;
+            status.level = state_.session ? DiagnosticStatus::OK : DiagnosticStatus::WARN;
+            status.message = !state_.session ? "Communication unavailable"
+                                             : (active ? active_msg : idle_msg);
+            add_diagnostic(status, "request_active", active ? "1" : "0");
+            add_diagnostic(status, "accepted_requests", std::to_string(stats.accepted));
+            add_diagnostic(status, "rejected_requests", std::to_string(stats.rejected));
+            add_diagnostic(status, "last_rejection",
+                           stats.last_rejection.empty() ? "N/A" : stats.last_rejection);
+        }
+
         void publish_status() {
             DiagnosticArray message;
             message.header.stamp = now();
-            auto &chassis = message.status.emplace_back();
-            chassis.name = std::string(get_fully_qualified_name()) + "/chassis";
-            chassis.hardware_id = "base_link";
-            chassis.level = state_.session ? DiagnosticStatus::OK : DiagnosticStatus::WARN;
-            chassis.message = !state_.session
-                                  ? "Communication unavailable"
-                                  : state_.chassis_request
-                                        ? "Chassis request active; output disabled"
-                                        : "Waiting for chassis request";
-            add_diagnostic(chassis, "request_active", state_.chassis_request ? "1" : "0");
-            add_diagnostic(chassis, "accepted_requests", std::to_string(accepted_chassis_));
-            add_diagnostic(chassis, "rejected_requests", std::to_string(rejected_chassis_));
-            add_diagnostic(chassis, "last_rejection",
-                           chassis_rejection_.empty() ? "N/A" : chassis_rejection_);
-
-            auto &gimbal = message.status.emplace_back();
-            gimbal.name = std::string(get_fully_qualified_name()) + "/gimbal";
-            gimbal.hardware_id = "base_link";
-            gimbal.level = !state_.session
-                               ? DiagnosticStatus::WARN
-                               : state_.gimbal_request
-                                     ? DiagnosticStatus::WARN
-                                     : DiagnosticStatus::OK;
-            gimbal.message = !state_.session
-                                 ? "Communication unavailable"
-                                 : state_.gimbal_request
-                                       ? "Relative angle request active; protocol pending"
-                                       : "Waiting for gimbal request";
-            add_diagnostic(gimbal, "request_active", state_.gimbal_request ? "1" : "0");
-            add_diagnostic(gimbal, "accepted_requests", std::to_string(accepted_gimbal_));
-            add_diagnostic(gimbal, "rejected_requests", std::to_string(rejected_gimbal_));
-            add_diagnostic(gimbal, "last_rejection",
-                           gimbal_rejection_.empty() ? "N/A" : gimbal_rejection_);
+            append_channel_status(message, "/chassis", "base_link",
+                                  state_.chassis_request.has_value(), "Chassis request active",
+                                  "Waiting for chassis request", chassis_stats_);
+            append_channel_status(message, "/gimbal", "imu_reference",
+                                  state_.gimbal_request.has_value(),
+                                  "Relative angle request active", "Waiting for gimbal request",
+                                  gimbal_stats_);
 
             auto &inputs = message.status.emplace_back();
             inputs.name = std::string(get_fully_qualified_name()) + "/inputs";
@@ -251,9 +266,7 @@ namespace motion_control {
         Milliseconds request_timeout_{200}, host_timeout_{1000};
         std::unique_ptr<MotionControl> control_;
         MotionStatus state_;
-        std::uint64_t accepted_chassis_ = 0, rejected_chassis_ = 0;
-        std::uint64_t accepted_gimbal_ = 0, rejected_gimbal_ = 0;
-        std::string chassis_rejection_, gimbal_rejection_;
+        ChannelStats chassis_stats_, gimbal_stats_;
         rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr chassis_subscription_;
         rclcpp::Subscription<GimbalAngleRequest>::SharedPtr gimbal_angle_subscription_;
         rclcpp::Subscription<ConnectionState>::SharedPtr host_subscription_;

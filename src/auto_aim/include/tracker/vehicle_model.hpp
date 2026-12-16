@@ -202,7 +202,8 @@ namespace auto_aim {
         double max_distance_m, double max_yaw_difference_rad);
     // 用同一帧关联板之间的相对位置估计目标几何
     // 相对位置与整车中心无关 运动状态误差不进入几何方程
-    // 没有可解板对时保持原估计并返回 false
+    // 接受估计或连续拒绝后回退先验时返回 true 调用方需同步滤波器几何
+    // 没有可解板对或仅拒绝当前观测时保持原估计并返回 false
     bool accumulate_geometry(const std::vector<VehicleObservation> &observations,
                              const std::vector<VehicleAssociation> &associations,
                              const VehicleState &state,

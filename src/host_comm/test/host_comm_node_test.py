@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import pty
+import select
 import signal
 import struct
 import subprocess
@@ -37,6 +38,35 @@ def gimbal_frame(timestamp, angles=(0.4, -0.3, 0.2)):
     assert len(payload) == 16
     data = struct.pack('<HH', 0x102, len(payload)) + payload
     return b'\xa5\x5a' + data + struct.pack('<H', binascii.crc_hqx(data, 0xffff))
+
+
+def read_tx_frames(master, count, timeout=2.0):
+    fd = master.fileno()
+    buf = bytearray()
+    frames = []
+    deadline = time.monotonic() + timeout
+    while len(frames) < count and time.monotonic() < deadline:
+        remaining = max(0.0, deadline - time.monotonic())
+        ready, _, _ = select.select([fd], [], [], min(0.05, remaining))
+        if ready:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+        while len(buf) >= 8:
+            if buf[0] != 0xa5 or buf[1] != 0x5a:
+                del buf[0]
+                continue
+            packet_id, length = struct.unpack_from('<HH', buf, 2)
+            total = 8 + length
+            if len(buf) < total:
+                break
+            body = bytes(buf[2:6 + length])
+            crc, = struct.unpack_from('<H', buf, 6 + length)
+            assert crc == binascii.crc_hqx(body, 0xffff), f'Bad CRC for 0x{packet_id:03x}'
+            frames.append((packet_id, bytes(buf[6:6 + length])))
+            del buf[:total]
+    return frames
 
 
 class HostCommNodeTest(unittest.TestCase):
@@ -270,8 +300,8 @@ class HostCommNodeTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout.decode())
                 self.assertIn(expected_error, result.stdout.decode())
 
-    def test_chassis_request_is_encoded_and_gimbal_protocol_remains_unavailable(self):
-        self.attach_device()
+    def test_chassis_and_gimbal_requests_are_encoded_and_sent(self):
+        master = self.attach_device()
         self.start_node()
         self.wait_connected()
         publisher = self.node.create_publisher(
@@ -286,37 +316,98 @@ class HostCommNodeTest(unittest.TestCase):
         request.chassis_valid = True
         request.chassis_expires_at = (current_time + Duration(seconds=0.2)).to_msg()
         request.chassis_velocity.linear.x = 1.0
-        request.gimbal_valid = True
-        request.gimbal_reference_time = current_time.to_msg()
         request.gimbal_expires_at = request.chassis_expires_at
-        request.yaw_valid = True
-        request.yaw_delta_rad = 0.2
+        request.gimbal.header.frame_id = 'imu_reference'
+        request.gimbal.header.stamp = current_time.to_msg()
+        request.gimbal.yaw_valid = True
+        request.gimbal.pitch_valid = True
+        request.gimbal.yaw_delta_rad = 0.2
+        request.gimbal.pitch_delta_rad = -0.05
+        request.gimbal.reference_attitude_valid = True
+        request.gimbal.reference_yaw_rad = 0.4
+        request.gimbal.reference_pitch_rad = -0.1
+        request.gimbal.fire_permitted = True
+        request.gimbal.fire_expires_at = (current_time + Duration(seconds=0.1)).to_msg()
         publisher.publish(request)
         self.wait(lambda: self.values().get('prepared_chassis') == '1'
-                          and self.values().get('unsupported_gimbal_requests') == '1')
-        self.assertEqual(self.values()['motion_tx_enabled'], '0')
-        self.assertEqual(self.values()['tx_frames'], '0')
+                          and self.values().get('prepared_gimbal') == '1'
+                          and self.values().get('tx_frames') == '2')
+        self.assertEqual(self.values()['motion_tx_enabled'], '1')
+        frames = read_tx_frames(master, 2)
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0][0], 0x202)
+        seq, valid_ms, vx, vy, wz = struct.unpack('<IH3f', frames[0][1])
+        self.assertEqual(seq, 1)
+        self.assertGreater(valid_ms, 0)
+        self.assertAlmostEqual(vx, 1.0, places=5)
+        self.assertAlmostEqual(vy, 0.0, places=5)
+        self.assertAlmostEqual(wz, 0.0, places=5)
+
+        self.assertEqual(frames[1][0], 0x201)
+        gseq, ref_ms, gvalid_ms, flags, yd, pd, ry, rp = struct.unpack('<IIHB4f', frames[1][1])
+        self.assertEqual(gseq, 1)
+        self.assertEqual(ref_ms, (current_time.nanoseconds // 1_000_000) & 0xffffffff)
+        self.assertGreater(gvalid_ms, 0)
+        self.assertLessEqual(gvalid_ms, 100)
+        self.assertEqual(flags, 0x0f)
+        self.assertAlmostEqual(yd, 0.2, places=5)
+        self.assertAlmostEqual(pd, -0.05, places=5)
+        self.assertAlmostEqual(ry, 0.4, places=5)
+        self.assertAlmostEqual(rp, -0.1, places=5)
 
         request.session_id += 1
         publisher.publish(request)
         self.wait(lambda: self.values().get('rejected_motion') == '2')
         self.assertEqual(self.values()['prepared_chassis'], '1')
-        self.assertEqual(self.values()['unsupported_gimbal_requests'], '1')
-        self.assertEqual(self.values()['tx_frames'], '0')
+        self.assertEqual(self.values()['prepared_gimbal'], '1')
+        self.assertEqual(self.values()['tx_frames'], '2')
 
         current_time = self.node.get_clock().now()
         request.header.stamp = current_time.to_msg()
         request.session_id = self.connection.session_id
         request.chassis_valid = False
-        request.gimbal_valid = True
-        request.gimbal_reference_time = current_time.to_msg()
         request.gimbal_expires_at = (current_time + Duration(seconds=0.2)).to_msg()
-        request.yaw_delta_rad = 0.3
+        request.gimbal.header.frame_id = 'base_link'
+        request.gimbal.header.stamp = current_time.to_msg()
+        request.gimbal.yaw_valid = True
+        request.gimbal.pitch_valid = False
+        request.gimbal.yaw_delta_rad = 0.3
+        request.gimbal.reference_attitude_valid = False
+        request.gimbal.fire_permitted = False
         publisher.publish(request)
-        self.wait(lambda: self.values().get('unsupported_gimbal_requests') == '2')
-        self.assertEqual(self.values()['tx_frames'], '0')
+        self.wait(lambda: self.values().get('rejected_motion') == '3')
+        self.assertEqual(self.values()['prepared_gimbal'], '1')
+        self.assertEqual(self.values()['tx_frames'], '2')
+        request.gimbal.header.frame_id = 'imu_reference'
+        publisher.publish(request)
+        self.wait(lambda: self.values().get('prepared_gimbal') == '2'
+                          and self.values().get('tx_frames') == '3')
+        frames = read_tx_frames(master, 1)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][0], 0x201)
+        gseq, _, _, flags, yd, pd, ry, rp = struct.unpack('<IIHB4f', frames[0][1])
+        self.assertEqual(gseq, 2)
+        self.assertEqual(flags, 0x01)
+        self.assertAlmostEqual(yd, 0.3, places=5)
+        self.assertAlmostEqual(pd, 0.0, places=5)
+        self.assertAlmostEqual(ry, 0.0, places=5)
+        self.assertAlmostEqual(rp, 0.0, places=5)
 
-    def test_manual_requests_pass_motion_control_and_expire_without_hardware_output(self):
+        # 失效状态编码为一次清除包 后续空闲状态不重复发送
+        request.gimbal.yaw_valid = False
+        request.gimbal.pitch_valid = False
+        publisher.publish(request)
+        self.wait(lambda: self.values().get('tx_frames') == '4')
+        frames = read_tx_frames(master, 1)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][0], 0x201)
+        cancel = struct.unpack('<IIHB4f', frames[0][1])
+        self.assertEqual(cancel, (3, 0, 0, 0, 0.0, 0.0, 0.0, 0.0))
+        publisher.publish(request)
+        self.spin_for(0.05)
+        self.assertEqual(self.values()['tx_frames'], '4')
+
+    def test_manual_requests_pass_motion_control_and_send_over_serial(self):
         master = self.attach_device()
         self.start_node()
         self.wait_connected()
@@ -352,7 +443,8 @@ class HostCommNodeTest(unittest.TestCase):
         chassis.twist.angular.z = 0.2
         chassis_publisher.publish(chassis)
         self.wait(lambda: any(output.session_id == first_session
-                              and output.chassis_valid and not output.gimbal_valid
+                              and output.chassis_valid
+                              and not (output.gimbal.yaw_valid or output.gimbal.pitch_valid)
                               and abs(output.chassis_velocity.linear.x - 0.4) < 1e-6
                               for output in outputs)
                           and self.report is not None
@@ -360,41 +452,194 @@ class HostCommNodeTest(unittest.TestCase):
 
         gimbal = GimbalAngleRequest()
         gimbal.header.stamp = self.node.get_clock().now().to_msg()
-        gimbal.header.frame_id = 'base_link'
+        gimbal.header.frame_id = 'imu_reference'
         gimbal.yaw_valid = True
         gimbal.pitch_valid = True
         gimbal.yaw_delta_rad = 0.1
         gimbal.pitch_delta_rad = -0.05
+        gimbal.reference_attitude_valid = True
+        gimbal.reference_yaw_rad = 0.25
+        gimbal.reference_pitch_rad = 0.05
+        gimbal.fire_permitted = True
+        gimbal.fire_expires_at = (
+            rclpy.time.Time.from_msg(gimbal.header.stamp) + Duration(seconds=0.2)).to_msg()
         gimbal_publisher.publish(gimbal)
         self.wait(lambda: any(output.session_id == first_session
-                              and output.gimbal_valid
-                              and output.gimbal_reference_time == gimbal.header.stamp
-                              and output.yaw_valid and output.pitch_valid
-                              and abs(output.yaw_delta_rad - 0.1) < 1e-6
-                              and abs(output.pitch_delta_rad + 0.05) < 1e-6
+                              and output.gimbal.header.frame_id == 'imu_reference'
+                              and output.gimbal.header.stamp == gimbal.header.stamp
+                              and output.gimbal.yaw_valid and output.gimbal.pitch_valid
+                              and abs(output.gimbal.yaw_delta_rad - 0.1) < 1e-6
+                              and abs(output.gimbal.pitch_delta_rad + 0.05) < 1e-6
+                              and output.gimbal.reference_attitude_valid
+                              and abs(output.gimbal.reference_yaw_rad - 0.25) < 1e-6
+                              and abs(output.gimbal.reference_pitch_rad - 0.05) < 1e-6
+                              and output.gimbal.fire_permitted
                               for output in outputs)
-                          and int(self.values()['unsupported_gimbal_requests']) > 0)
-        self.assertEqual(self.values()['motion_tx_enabled'], '0')
-        self.assertEqual(self.values()['tx_frames'], '0')
+                          and int(self.values()['prepared_gimbal']) > 0)
+        self.assertEqual(self.values()['motion_tx_enabled'], '1')
+        self.assertGreater(int(self.values()['tx_frames']), 0)
+        tx_frames = read_tx_frames(master, 2)
+        gimbal_packets = [payload for pid, payload in tx_frames
+                          if pid == 0x201 and struct.unpack('<IIHB4f', payload)[2] > 0]
+        if not gimbal_packets:
+            more_frames = read_tx_frames(master, 20, timeout=0.5)
+            gimbal_packets = [payload for pid, payload in more_frames
+                              if pid == 0x201 and struct.unpack('<IIHB4f', payload)[2] > 0]
+        self.assertTrue(gimbal_packets)
+        _, _, _, flags, yd, pd, ry, rp = struct.unpack('<IIHB4f', gimbal_packets[-1])
+        self.assertEqual(flags, 0x0f)
+        self.assertAlmostEqual(yd, 0.1, places=5)
+        self.assertAlmostEqual(pd, -0.05, places=5)
+        self.assertAlmostEqual(ry, 0.25, places=5)
+        self.assertAlmostEqual(rp, 0.05, places=5)
 
         self.wait(lambda: outputs
                           and outputs[-1].session_id == first_session
                           and not outputs[-1].chassis_valid
-                          and not outputs[-1].gimbal_valid)
+                          and not (outputs[-1].gimbal.yaw_valid or outputs[-1].gimbal.pitch_valid))
         master.close()
         self.wait(lambda: self.connection is not None
                           and not self.connection.connected
                           and outputs and outputs[-1].session_id == 0
                           and not outputs[-1].chassis_valid
-                          and not outputs[-1].gimbal_valid)
+                          and not (outputs[-1].gimbal.yaw_valid or outputs[-1].gimbal.pitch_valid))
         self.attach_device()
         self.wait_connected('2')
         self.assertNotEqual(self.connection.session_id, first_session)
         self.wait(lambda: outputs
                           and outputs[-1].session_id == self.connection.session_id
                           and not outputs[-1].chassis_valid
-                          and not outputs[-1].gimbal_valid)
+                          and not (outputs[-1].gimbal.yaw_valid or outputs[-1].gimbal.pitch_valid))
+
+    def test_empty_gimbal_request_cancels_fire_through_motion_control(self):
+        master = self.attach_device()
+        self.start_node()
+        self.wait_connected()
+        executable = Path(get_package_prefix('motion_control')) / (
+            'lib/motion_control/motion_control_node')
+        motion = subprocess.Popen(
+            [str(executable), '--ros-args', '-p', 'request_timeout_ms:=1000'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+            env=dict(os.environ, ROS_LOG_DIR=self.directory.name))
+        self.addCleanup(self.stop_node, motion)
+        outputs = []
+        self.node.create_subscription(
+            MotionRequest, '/motion_control/request', outputs.append, qos_profile_sensor_data)
+        publisher = self.node.create_publisher(
+            GimbalAngleRequest, '/motion_control/gimbal_delta', qos_profile_sensor_data)
+        self.wait(lambda: publisher.get_subscription_count() == 1 and outputs
+                          and outputs[-1].session_id == self.connection.session_id)
+
+        request = GimbalAngleRequest()
+        request.header.stamp = self.node.get_clock().now().to_msg()
+        request.header.frame_id = 'base_link'
+        request.yaw_valid = request.pitch_valid = True
+        request.reference_attitude_valid = True
+        request.fire_permitted = True
+        publisher.publish(request)
+        self.spin_for(0.05)
+        self.assertFalse(any(output.gimbal.yaw_valid or output.gimbal.pitch_valid
+                             for output in outputs))
         self.assertEqual(self.values()['tx_frames'], '0')
+
+        request.header.stamp = self.node.get_clock().now().to_msg()
+        request.header.frame_id = 'imu_reference'
+        request.fire_expires_at = (
+            rclpy.time.Time.from_msg(request.header.stamp) + Duration(seconds=1)).to_msg()
+        publisher.publish(request)
+        self.wait(lambda: outputs[-1].gimbal.fire_permitted
+                          and int(self.values()['prepared_gimbal']) > 0)
+        cancel = GimbalAngleRequest()
+        cancel.header.stamp = self.node.get_clock().now().to_msg()
+        cancel.header.frame_id = 'imu_reference'
+        publisher.publish(cancel)
+        self.wait(lambda: not (outputs[-1].gimbal.yaw_valid or outputs[-1].gimbal.pitch_valid)
+                          and not outputs[-1].gimbal.fire_permitted)
+        frames = read_tx_frames(master, 100, timeout=0.08)
+        packets = [struct.unpack('<IIHB4f', payload) for pid, payload in frames if pid == 0x201]
+        self.assertTrue(any(packet[3] & 0x04 for packet in packets))
+        self.assertEqual(sum(packet[2] == 0 for packet in packets), 1)
+        self.assertEqual(packets[-1][2:], (0, 0, 0.0, 0.0, 0.0, 0.0))
+        self.assertLess(
+            self.node.get_clock().now().nanoseconds -
+            (request.header.stamp.sec * 1_000_000_000 + request.header.stamp.nanosec),
+            1_000_000_000)
+        publisher.publish(request)
+        self.spin_for(0.05)
+        self.assertFalse(outputs[-1].gimbal.yaw_valid or outputs[-1].gimbal.pitch_valid)
+        self.assertEqual(read_tx_frames(master, 1, timeout=0.05), [])
+
+    def test_fire_deadline_expires_without_cancelling_gimbal(self):
+        master = self.attach_device()
+        self.start_node()
+        self.wait_connected()
+        executable = Path(get_package_prefix('motion_control')) / (
+            'lib/motion_control/motion_control_node')
+        motion = subprocess.Popen(
+            [str(executable), '--ros-args', '-p', 'request_timeout_ms:=200'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+            env=dict(os.environ, ROS_LOG_DIR=self.directory.name))
+        self.addCleanup(self.stop_node, motion)
+        outputs = []
+        self.node.create_subscription(
+            MotionRequest, '/motion_control/request', outputs.append, qos_profile_sensor_data)
+        publisher = self.node.create_publisher(
+            GimbalAngleRequest, '/motion_control/gimbal_delta', qos_profile_sensor_data)
+        self.wait(lambda: publisher.get_subscription_count() == 1 and outputs
+                          and outputs[-1].session_id == self.connection.session_id)
+
+        request = GimbalAngleRequest()
+        sampled_at = self.node.get_clock().now()
+        request.header.stamp = sampled_at.to_msg()
+        request.header.frame_id = 'imu_reference'
+        request.yaw_valid = request.pitch_valid = True
+        request.yaw_delta_rad = 0.1
+        request.fire_permitted = True
+        deadline = sampled_at + Duration(seconds=0.1)
+        request.fire_expires_at = deadline.to_msg()
+        publisher.publish(request)
+        self.wait(lambda: any(output.gimbal.fire_permitted for output in outputs))
+        self.wait(lambda: any(
+            rclpy.time.Time.from_msg(output.header.stamp) >= deadline
+            and output.gimbal.yaw_valid and output.gimbal.pitch_valid
+            and not output.gimbal.fire_permitted for output in outputs))
+        for output in outputs:
+            if output.gimbal.yaw_valid:
+                self.assertEqual(output.gimbal.fire_expires_at, request.fire_expires_at)
+                if rclpy.time.Time.from_msg(output.header.stamp) >= deadline:
+                    self.assertFalse(output.gimbal.fire_permitted)
+
+        packets = [struct.unpack('<IIHB4f', payload)
+                   for pid, payload in read_tx_frames(master, 100, timeout=0.15)
+                   if pid == 0x201]
+        firing = [packet for packet in packets if packet[3] & 0x04]
+        self.assertTrue(firing)
+        self.assertTrue(all(0 < packet[2] <= 100 for packet in firing))
+        aiming = [packet for packet in packets
+                  if packet[2] > 0 and packet[3] & 0x03 == 0x03 and not packet[3] & 0x04]
+        self.assertTrue(aiming)
+        self.assertAlmostEqual(aiming[-1][4], 0.1, places=5)
+
+        # 直接进入串口节点的过期或未设置许可也必须清除
+        self.stop_node(motion)
+        direct = self.node.create_publisher(
+            MotionRequest, '/motion_control/request', qos_profile_sensor_data)
+        self.wait(lambda: direct.get_subscription_count() == 2)
+        for expiry in (request.fire_expires_at, GimbalAngleRequest().fire_expires_at):
+            command = MotionRequest()
+            command.session_id = self.connection.session_id
+            command.header.stamp = self.node.get_clock().now().to_msg()
+            command.header.frame_id = 'base_link'
+            command.gimbal_expires_at = (
+                self.node.get_clock().now() + Duration(seconds=0.2)).to_msg()
+            command.gimbal = request
+            command.gimbal.fire_expires_at = expiry
+            direct.publish(command)
+            frames = read_tx_frames(master, 1)
+            self.assertTrue(frames)
+            packet = struct.unpack('<IIHB4f', frames[0][1])
+            self.assertGreater(packet[2], 0)
+            self.assertEqual(packet[3] & 0x07, 0x03)
 
     def test_big_yaw_placeholder_is_suppressed_when_feedback_is_unavailable(self):
         master = self.attach_device()

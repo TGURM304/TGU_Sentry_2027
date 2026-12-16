@@ -26,6 +26,25 @@ namespace host_packets {
         float pitch_relative_angle{}; // pitch 的关节角，rad
     };
 
+    // 云台角度统一在 imu_reference 表达
+    struct GimbalCommand {
+        static constexpr std::uint16_t ID = 0x201;
+
+        static constexpr std::uint8_t FLAG_YAW_VALID = 1U << 0U;
+        static constexpr std::uint8_t FLAG_PITCH_VALID = 1U << 1U;
+        static constexpr std::uint8_t FLAG_FIRE_PERMITTED = 1U << 2U;
+        static constexpr std::uint8_t FLAG_REFERENCE_ATTITUDE_VALID = 1U << 3U;
+
+        std::uint32_t sequence{};
+        std::uint32_t reference_timestamp_ms{}; // 参考采样时间戳，ms（低 32 位）
+        std::uint16_t valid_for_ms{}; // 接收后剩余有效时间，0 清除请求及发射许可
+        std::uint8_t flags{}; // 有效位与发射许可标志
+        float yaw_delta_rad{}; // 相对参考时刻的 yaw 误差角，向左为正，rad
+        float pitch_delta_rad{}; // 相对参考时刻的 pitch 误差角，向上为正，rad
+        float reference_yaw_rad{}; // 参考时刻枪口在参考系中的 yaw，rad
+        float reference_pitch_rad{}; // 参考时刻枪口在参考系中的 pitch，rad
+    };
+
     struct ChassisCommand {
         static constexpr std::uint16_t ID = 0x202;
 
@@ -40,5 +59,6 @@ namespace host_packets {
 
     static_assert(sizeof(Imu) == 44);
     static_assert(sizeof(GimbalState) == 16);
+    static_assert(sizeof(GimbalCommand) == 27);
     static_assert(sizeof(ChassisCommand) == 18);
 } // namespace host_packets

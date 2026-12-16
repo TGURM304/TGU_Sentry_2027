@@ -21,7 +21,7 @@ namespace {
     }
 
     GimbalRequest gimbal(TimePoint at, std::int64_t stamp_ns, double yaw = 0.1) {
-        return {"base_link", yaw, -0.2, at, stamp_ns};
+        return {"imu_reference", yaw, -0.2, false, 0.0, 0.0, false, at, stamp_ns};
     }
 } // namespace
 
@@ -72,7 +72,7 @@ TEST(MotionControlTest, RelativeAngleRequestKeepsReferenceAndIgnoresMechanicalLi
     ASSERT_TRUE(second.gimbal_request);
     EXPECT_EQ(first.gimbal_request->stamp_ns, 100);
     EXPECT_EQ(second.gimbal_request->stamp_ns, 100);
-    EXPECT_EQ(second.gimbal_request->reference_frame_id, "base_link");
+    EXPECT_EQ(second.gimbal_request->reference_frame_id, "imu_reference");
     EXPECT_DOUBLE_EQ(*first.gimbal_request->yaw_delta_rad, 1.2);
     EXPECT_DOUBLE_EQ(*second.gimbal_request->yaw_delta_rad, 1.2);
     EXPECT_DOUBLE_EQ(*second.gimbal_request->pitch_delta_rad, -0.2);
@@ -121,4 +121,51 @@ TEST(MotionControlTest, HostTimeoutDiscardsRequests) {
     EXPECT_FALSE(stale.chassis_request);
     control.update_host(true, 1, start + 1001ms);
     EXPECT_FALSE(control.update(start + 1001ms).chassis_request);
+}
+
+TEST(MotionControlTest, AcceptsImuReferenceAttitudeAndFirePermission) {
+    MotionControl control(config());
+    const TimePoint start{};
+    control.update_host(true, 1, start);
+    GimbalRequest request;
+    request.reference_frame_id = "imu_reference";
+    request.yaw_delta_rad = 0.12;
+    request.pitch_delta_rad = -0.04;
+    request.reference_attitude_valid = true;
+    request.reference_yaw_rad = 0.5;
+    request.reference_pitch_rad = 0.1;
+    request.fire_permitted = true;
+    request.generated_at = start;
+    request.stamp_ns = 100;
+    ASSERT_TRUE(control.request_gimbal(request, start));
+    const auto state = control.update(start + 10ms);
+    ASSERT_TRUE(state.gimbal_request);
+    EXPECT_EQ(state.gimbal_request->reference_frame_id, "imu_reference");
+    EXPECT_TRUE(state.gimbal_request->reference_attitude_valid);
+    EXPECT_DOUBLE_EQ(state.gimbal_request->reference_yaw_rad, 0.5);
+    EXPECT_DOUBLE_EQ(state.gimbal_request->reference_pitch_rad, 0.1);
+    EXPECT_TRUE(state.gimbal_request->fire_permitted);
+}
+
+TEST(MotionControlTest, EmptyAxesCancelGimbalWithoutResurrectingOldRequests) {
+    MotionControl control(config());
+    const TimePoint start{};
+    control.update_host(true, 1, start);
+    auto active = gimbal(start, 100);
+    active.fire_permitted = true;
+    ASSERT_TRUE(control.request_gimbal(active, start));
+    ASSERT_TRUE(control.request_chassis(chassis(start, 100), start));
+
+    GimbalRequest cancel;
+    cancel.generated_at = start + 10ms;
+    cancel.stamp_ns = 99;
+    EXPECT_FALSE(control.request_gimbal(cancel, start + 10ms));
+    EXPECT_TRUE(control.update(start + 10ms).gimbal_request->fire_permitted);
+    cancel.stamp_ns = 101;
+    EXPECT_TRUE(control.request_gimbal(cancel, start + 10ms));
+    EXPECT_FALSE(control.update(start + 10ms).gimbal_request);
+    EXPECT_TRUE(control.update(start + 10ms).chassis_request);
+    EXPECT_FALSE(control.request_gimbal(active, start + 11ms));
+    EXPECT_FALSE(control.update(start + 11ms).gimbal_request);
+    EXPECT_TRUE(control.request_gimbal(gimbal(start + 12ms, 102), start + 12ms));
 }

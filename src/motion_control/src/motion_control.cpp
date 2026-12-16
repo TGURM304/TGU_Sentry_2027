@@ -52,14 +52,19 @@ namespace motion_control {
     }
 
     bool MotionControl::request_gimbal(GimbalRequest request, TimePoint now) {
-        assert(request.reference_frame_id == "base_link");
-        assert(request.yaw_delta_rad || request.pitch_delta_rad);
+        assert(request.reference_frame_id == "imu_reference");
         assert(!request.yaw_delta_rad || std::isfinite(*request.yaw_delta_rad));
         assert(!request.pitch_delta_rad || std::isfinite(*request.pitch_delta_rad));
+        assert(!request.reference_attitude_valid ||
+               (std::isfinite(request.reference_yaw_rad) &&
+                std::isfinite(request.reference_pitch_rad)));
         if (!valid_request_time(request.stamp_ns, request.generated_at, now, last_gimbal_stamp_ns_))
             return false;
         last_gimbal_stamp_ns_ = request.stamp_ns;
-        gimbal_request_ = std::move(request);
+        if (request.yaw_delta_rad || request.pitch_delta_rad)
+            gimbal_request_ = std::move(request);
+        else
+            gimbal_request_.reset();
         return true;
     }
 

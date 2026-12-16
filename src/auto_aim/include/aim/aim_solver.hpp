@@ -29,6 +29,9 @@ namespace auto_aim {
         std::optional<cv::Vec2d> ballistic_yaw_pitch_reference_rad;
         std::optional<double> flight_time_s;
         std::optional<double> ballistic_pitch_offset_rad;
+        // 参考时刻枪口在参考系中的 yaw/pitch 姿态及补偿后的相对云台误差角，单位 rad
+        std::optional<cv::Vec2d> reference_yaw_pitch_rad;
+        std::optional<cv::Vec2d> gimbal_delta_yaw_pitch_rad;
         // 预测时刻选中的整车板号 与当前观测板可能不同
         std::optional<std::size_t> predicted_armor_number;
         // 命中时刻所选板位置的协方差 与 predicted_position_pitch_m 同属 pitch 系 单位平方米
@@ -38,7 +41,7 @@ namespace auto_aim {
 
     // 输入位置在图像时刻的相机机体坐标系，X 前 Y 左 Z 上
     // 速度在图像时刻的相机机体轴表达，假定预测窗口内目标相对相机原点匀速
-    // 观测角和提前角在枪口轴系表达，弹道角在 pitch 机械坐标系表达
+    // 观测角和提前角在枪口轴系表达 弹道角在重力对齐参考系表达
     class AimSolver {
     public:
         explicit AimSolver(AimSolverConfig config);
@@ -46,10 +49,12 @@ namespace auto_aim {
         // 将 IMU 姿态仅用于构造可选的运动补偿变换
         TrackerFrameTransform tracker_transform(const cv::Matx33d &rotation_reference_imu) const;
 
+        // 未传入姿态的独立测试视 pitch 与重力参考系重合
         std::optional<AimSolution> solve(
             const cv::Vec3d &position_camera_m,
             const cv::Vec3d &velocity_camera_mps = {0, 0, 0},
-            double image_age_s = 0) const;
+            double image_age_s = 0,
+            const cv::Matx33d &rotation_reference_pitch = cv::Matx33d::eye()) const;
 
         // 当前观测角来自所选装甲板位置 缺观测时使用整车模型当前板位
         // 提前角与弹道角来自整车状态预测到命中时刻后朝向枪口的板位

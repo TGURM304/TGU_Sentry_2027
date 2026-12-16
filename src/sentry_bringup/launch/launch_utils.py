@@ -22,6 +22,33 @@ NODES = (
     'motion_control_node', 'robot_model_preview', 'foxglove_bridge',
 )
 CALIBRATION_NODES = ('camera_calibration_node', 'foxglove_bridge')
+_INTRINSIC_KEYS = (
+    'calibration_width', 'calibration_height', 'camera_matrix', 'distortion_coefficients',
+)
+_COMMON_REQUIRED = (
+    ('common', 'use_sim_time', bool),
+    ('common', 'camera_frame_id', str),
+    ('camera', 'serial_number', str),
+)
+_CALIBRATION_REQUIRED = (
+    ('foxglove', 'calibration_capabilities', list),
+    ('camera_calibration', 'exposure_us', float),
+    ('camera_calibration', 'gain', float),
+    ('camera_calibration', 'frame_rate', float),
+)
+_SENTRY_REQUIRED = (
+    ('common', 'imu_frame_id', str),
+    ('robot_state', 'publish_tf', bool),
+    ('detector', 'model_config', str),
+    ('detector', 'device', str),
+    ('detector', 'confidence_threshold', float),
+    ('detector', 'nms_threshold', float),
+    ('auto_aim', 'exposure_us', float),
+    ('auto_aim', 'gain', float),
+    ('auto_aim', 'frame_rate', float),
+    ('robot_model_preview', 'name', list),
+    ('robot_model_preview', 'position', list),
+)
 
 
 def bringup_share():
@@ -44,11 +71,27 @@ def _check_ros_value(group, key, value):
     raise ValueError(f'{group}.{key} 必须是 ROS 参数支持的单值或同类型非空数组')
 
 
-def _require(config, group, key, expected):
-    value = config[group].get(key)
+def _require(mapping, group, key, expected):
+    value = mapping.get(key)
     if type(value) is not expected:
         raise ValueError(f'{group}.{key} 缺失或类型错误，要求 {expected.__name__}')
     return value
+
+
+def _validate_camera_intrinsics(camera):
+    width = camera.get('calibration_width', 0)
+    height = camera.get('calibration_height', 0)
+    matrix = camera.get('camera_matrix', [])
+    distortion = camera.get('distortion_coefficients', [])
+    if (type(width) is not int or type(height) is not int or
+            type(matrix) is not list or type(distortion) is not list):
+        raise ValueError('camera 内参类型错误')
+    if width != 0 or height != 0 or matrix or distortion:
+        values = matrix + distortion
+        if (width <= 0 or height <= 0 or len(matrix) != 9 or len(distortion) != 5 or
+                any(type(value) is not float or not math.isfinite(value) for value in values) or
+                matrix[0] <= 0 or matrix[4] <= 0 or matrix[8] != 1.0):
+            raise ValueError('camera 内参必须全部留空或填写有效的分辨率、矩阵和五个畸变系数')
 
 
 def load_config(path, calibration=False):
@@ -61,52 +104,22 @@ def load_config(path, calibration=False):
         if not isinstance(config[section], dict):
             raise ValueError(f'{section} 必须是映射')
 
-    common = config['common']
-    nodes = common.get('nodes')
+    nodes = config['common'].get('nodes')
     if not isinstance(nodes, dict) or set(nodes) != set(expected_nodes):
         raise ValueError('common.nodes 必须列出全部节点开关')
     for name in expected_nodes:
-        _require({'nodes': nodes}, 'nodes', name, bool)
-    _require(config, 'common', 'use_sim_time', bool)
-    _require(config, 'common', 'camera_frame_id', str)
-    if not calibration:
-        _require(config, 'common', 'imu_frame_id', str)
+        _require(nodes, 'nodes', name, bool)
 
-    _require(config, 'camera', 'serial_number', str)
-    camera = config['camera']
-    width = camera.get('calibration_width', 0)
-    height = camera.get('calibration_height', 0)
-    matrix = camera.get('camera_matrix', [])
-    distortion = camera.get('distortion_coefficients', [])
-    if (type(width) is not int or type(height) is not int or
-            type(matrix) is not list or type(distortion) is not list):
-        raise ValueError('camera 内参类型错误')
-    if width != 0 or height != 0 or matrix or distortion:
-        if (width <= 0 or height <= 0 or len(matrix) != 9 or len(distortion) != 5 or
-                any(type(value) is not float for value in matrix + distortion) or
-                not all(math.isfinite(value) for value in matrix + distortion) or
-                matrix[0] <= 0 or matrix[4] <= 0 or matrix[8] != 1.0):
-            raise ValueError('camera 内参必须全部留空或填写有效的分辨率、矩阵和五个畸变系数')
-    if calibration:
-        _require(config, 'foxglove', 'calibration_capabilities', list)
-        _require(config, 'camera_calibration', 'exposure_us', float)
-        _require(config, 'camera_calibration', 'gain', float)
-        _require(config, 'camera_calibration', 'frame_rate', float)
-    else:
-        _require(config, 'robot_state', 'publish_tf', bool)
-        _require(config, 'detector', 'model_config', str)
-        _require(config, 'detector', 'device', str)
-        _require(config, 'detector', 'confidence_threshold', float)
-        _require(config, 'detector', 'nms_threshold', float)
-        _require(config, 'auto_aim', 'exposure_us', float)
-        _require(config, 'auto_aim', 'gain', float)
-        _require(config, 'auto_aim', 'frame_rate', float)
-        for name in ('name', 'position'):
-            _require(config, 'robot_model_preview', name, list)
-        if len(config['robot_model_preview']['name']) != len(
-                config['robot_model_preview']['position']
-        ):
-            raise ValueError('模型预览的关节名称与角度数量必须相同')
+    required = _COMMON_REQUIRED + (_CALIBRATION_REQUIRED if calibration else _SENTRY_REQUIRED)
+    for group, key, expected in required:
+        _require(config[group], group, key, expected)
+    _validate_camera_intrinsics(config['camera'])
+
+    if not calibration and (
+            len(config['robot_model_preview']['name']) !=
+            len(config['robot_model_preview']['position'])
+    ):
+        raise ValueError('模型预览的关节名称与角度数量必须相同')
 
     for section in sections:
         for key, value in config[section].items():
@@ -134,26 +147,38 @@ def node_parameters(config, section):
     if section in ('auto_aim', 'camera_calibration'):
         parameters.update(config['camera'])
         if not config['camera'].get('camera_matrix'):
-            for key in ('calibration_width', 'calibration_height',
-                        'camera_matrix', 'distortion_coefficients'):
+            for key in _INTRINSIC_KEYS:
                 parameters.pop(key, None)
         parameters['camera_frame_id'] = common['camera_frame_id']
     if section in ('host_comm', 'robot_state', 'auto_aim'):
         parameters['imu_frame_id'] = common['imu_frame_id']
     parameters.update(config[section])
     if section == 'auto_aim':
-        parameters['detector_config'] = resource_path(config['detector']['model_config'])
-        parameters['detector_device'] = config['detector']['device']
-        parameters['detector_confidence_threshold'] = config['detector']['confidence_threshold']
-        parameters['detector_nms_threshold'] = config['detector']['nms_threshold']
-        parameters['detector_corner_refine_enabled'] = config['detector'].get('corner_refine_enabled', True)
-        parameters['detector_corner_refine_threshold'] = config['detector'].get('corner_refine_threshold', 150)
+        detector = config['detector']
+        parameters.update(
+            detector_config=resource_path(detector['model_config']),
+            detector_device=detector['device'],
+            detector_confidence_threshold=detector['confidence_threshold'],
+            detector_nms_threshold=detector['nms_threshold'],
+            detector_corner_refine_enabled=detector.get('corner_refine_enabled', True),
+            detector_corner_refine_threshold=detector.get('corner_refine_threshold', 150),
+        )
     if section == 'camera_calibration':
         directory = Path(parameters['image_directory'])
         if not directory.is_absolute():
             directory = workspace_root() / directory
         parameters['image_directory'] = str(directory.resolve())
     return parameters
+
+
+def _standard_node(config, name, package, section, extra=None):
+    parameters = node_parameters(config, section)
+    if extra:
+        parameters.update(extra)
+    return Node(
+        package=package, executable=name, name=section, output='screen',
+        parameters=[parameters],
+    )
 
 
 def create_nodes(config, selected, start_camera=True):
@@ -164,19 +189,16 @@ def create_nodes(config, selected, start_camera=True):
     if 'auto_aim_node' in active and not config['camera'].get('camera_matrix'):
         raise ValueError('启动自瞄前请先填写 camera 标定内参')
 
-    actions = []
-    for name, package, executable, section, node_name in (
-            ('host_comm_node', 'host_comm', 'host_comm_node', 'host_comm', 'host_comm'),
-            ('robot_state_node', 'robot_state', 'robot_state_node', 'robot_state', 'robot_state'),
-    ):
-        if name in active:
-            actions.append(Node(
-                package=package, executable=executable, name=node_name, output='screen',
-                parameters=[node_parameters(config, section)],
-            ))
+    actions = [
+        _standard_node(config, name, package, section)
+        for name, package, section in (
+            ('host_comm_node', 'host_comm', 'host_comm'),
+            ('robot_state_node', 'robot_state', 'robot_state'),
+        )
+        if name in active
+    ]
 
-    if ('robot_state_publisher' in active and
-            config['robot_state']['publish_tf']):
+    if 'robot_state_publisher' in active and config['robot_state']['publish_tf']:
         preview = 'robot_model_preview' in active
         description = Path(resource_path('urdf/sentry.urdf')).read_text(encoding='utf-8')
         parameters = node_parameters(config, 'robot_state_publisher')
@@ -185,8 +207,10 @@ def create_nodes(config, selected, start_camera=True):
             package='robot_state_publisher', executable='robot_state_publisher',
             name='robot_state_publisher', output='screen',
             parameters=[parameters],
-            remappings=[('joint_states', '/robot_model_preview/joint_states'
-            if preview else '/joint_states')],
+            remappings=[(
+                'joint_states',
+                '/robot_model_preview/joint_states' if preview else '/joint_states',
+            )],
         ))
         if preview:
             message = yaml.safe_dump(config['robot_model_preview'], default_flow_style=True)
@@ -199,22 +223,14 @@ def create_nodes(config, selected, start_camera=True):
                 output='screen',
             ))
 
-    for name, package, executable, section, node_name in (
-            ('motion_control_node', 'motion_control', 'motion_control_node',
-             'motion_control', 'motion_control'),
-            ('auto_aim_node', 'auto_aim', 'auto_aim_node', 'auto_aim', 'auto_aim'),
-            ('camera_calibration_node', 'tools', 'camera_calibration_node',
-             'camera_calibration', 'camera_calibration'),
+    for name, package, section in (
+            ('motion_control_node', 'motion_control', 'motion_control'),
+            ('auto_aim_node', 'auto_aim', 'auto_aim'),
+            ('camera_calibration_node', 'tools', 'camera_calibration'),
     ):
-        if name not in active:
-            continue
-        parameters = node_parameters(config, section)
-        if name == 'camera_calibration_node':
-            parameters['start_camera'] = start_camera
-        actions.append(Node(
-            package=package, executable=executable, name=node_name, output='screen',
-            parameters=[parameters],
-        ))
+        if name in active:
+            extra = {'start_camera': start_camera} if name == 'camera_calibration_node' else None
+            actions.append(_standard_node(config, name, package, section, extra))
 
     if 'foxglove_bridge' in active:
         parameters = {'use_sim_time': config['common']['use_sim_time']}
@@ -238,10 +254,10 @@ def launch_description(selected, calibration=False):
             start_camera = value in ('true', '1', 'yes')
         return create_nodes(config, selected, start_camera)
 
+    config_name = 'camera_calibration.yaml' if calibration else 'sentry.yaml'
     arguments = [
         DeclareLaunchArgument(
-            'config_file', default_value=str(bringup_share() / 'config' /
-                                             ('camera_calibration.yaml' if calibration else 'sentry.yaml')),
+            'config_file', default_value=str(bringup_share() / 'config' / config_name),
         ),
     ]
     if calibration:
