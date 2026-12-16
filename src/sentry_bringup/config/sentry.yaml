@@ -124,9 +124,9 @@ auto_aim:
   vehicle_nis_failure_rate: 0.4  # NIS 失败率超过该阈值时重建整车轨迹
 
   # 整车几何参数，首次观测定义为前后组的 0 号板
-  vehicle_radius_forward_m: 0.2  # 前后板到整车中心的半径
-  vehicle_radius_lateral_m: 0.2  # 左右板到整车中心的半径
-  vehicle_height_offset_m: 0.0  # 左右组相对前后组的高度差，左右组高为正，单位 m
+  vehicle_radius_forward_m: 0.25  # 前后板到整车中心的半径
+  vehicle_radius_lateral_m: 0.25  # 左右板到整车中心的半径
+  vehicle_height_offset_m: 0.00  # 左右组相对前后组的高度差，左右组高为正，单位 m
 
   # 装甲板尺寸与 PnP 校验
   small_armor_width_m: 0.135  # 小装甲板灯条中心间距，单位 m
@@ -148,7 +148,6 @@ auto_aim:
   debug_jpeg_quality: 70  # 调试图 JPEG 压缩质量，范围 1 到 100
   debug_show_status: true  # 信息栏显示节点运行状态
   debug_show_performance: true  # 信息栏显示耗时与帧率
-  debug_show_frame_info: true  # 信息栏显示帧序号与时间戳
   debug_show_diagnostics: true  # 信息栏显示跟踪与火控诊断
 
 # 模型描述相对 sentry_bringup 安装目录，XML 相对模型描述文件

@@ -30,17 +30,13 @@ namespace auto_aim {
         double pose_ms = 0;
         double track_and_aim_ms = 0;
         double image_age_ms = 0;
-        int image_width = 0;
-        int image_height = 0;
-        std::uint32_t sequence = 0;
         std::string image_timestamp;
-        std::string timestamp_source;
-        std::uint64_t connection_id = 0;
         const TrackerResult *tracking = nullptr;
         const TrackedTarget *selected_target = nullptr;
         const VehicleTrack *vehicle_track = nullptr;
         const TrackerFrameTransform *tracker_transform = nullptr;
         const AimSolution *solution = nullptr;
+        std::optional<DebugFireControl> fire_control;
     };
 
     DebugSnapshot build_active_debug_snapshot(const ActiveDebugInput &input,

@@ -26,8 +26,8 @@ namespace auto_aim {
         DebugSnapshot snapshot;
         snapshot.camera_connected = true;
         snapshot.stale = false;
-        snapshot.image_width = image.cols;
-        snapshot.image_height = image.rows;
+        snapshot.fire_control = DebugFireControl{
+            true, true, "READY", 0, 0.087, cv::Vec2d{0.01, -0.005}};
         cv::Mat output;
         renderer.render(image, {}, {}, snapshot, output);
         EXPECT_EQ(output.cols, 480);
@@ -158,5 +158,31 @@ namespace auto_aim {
             EXPECT_EQ(output.at<cv::Vec3b>(240, 320), cv::Vec3b(0, 0, 0));
             EXPECT_EQ(output.at<cv::Vec3b>(240, 310), cv::Vec3b(0, 0, 0));
         }
+    }
+
+    TEST(DebugRenderer, DrawsFireControlStatusInSidePanel) {
+        DebugRendererConfig config{640, 320};
+        config.show_status = false;
+        config.show_performance = false;
+        config.show_diagnostics = false;
+        DebugRenderer renderer(config);
+        cv::Mat image(480, 640, CV_8UC3, cv::Scalar::all(0));
+        DebugSnapshot snapshot;
+        snapshot.camera_connected = true;
+        snapshot.stale = false;
+        snapshot.fire_control = DebugFireControl{
+            true, true, "READY", 0, 0.087, cv::Vec2d{0.01, -0.01}};
+        cv::Mat fire_output;
+        renderer.render(image, {}, {}, snapshot, fire_output);
+
+        snapshot.fire_control->permitted = false;
+        snapshot.fire_control->reason = "OFF TARGET";
+        cv::Mat hold_output;
+        renderer.render(image, {}, {}, snapshot, hold_output);
+
+        const cv::Rect panel(640, 0, 320, 480);
+        cv::Mat diff;
+        cv::absdiff(fire_output(panel), hold_output(panel), diff);
+        EXPECT_GT(cv::countNonZero(diff.reshape(1)), 0);
     }
 } // namespace auto_aim

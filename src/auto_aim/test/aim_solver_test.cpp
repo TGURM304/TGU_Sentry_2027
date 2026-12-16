@@ -626,15 +626,84 @@ namespace auto_aim {
         EXPECT_FALSE(controller.evaluate(input));
         EXPECT_TRUE(controller.evaluate(input));
 
-        // 未实际观测或图像过期时重置状态且不允许发射
+        // 图像过期时重置状态且不允许发射 恢复后需重新建立两帧稳定历史
+        input.image_age_s = 0.15;
+        EXPECT_FALSE(controller.evaluate(input));
+        input.image_age_s = 0.02;
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_TRUE(controller.evaluate(input));
+    }
+
+    TEST(FireControllerTest, AllowsSingleMissedFrameAndRecoversImmediately) {
+        FireControlConfig config;
+        config.enabled = true;
+        config.judge_distance_m = 3.0;
+        config.near_tolerance_rad = 0.08;
+        config.far_tolerance_rad = 0.03;
+        config.max_image_age_s = 0.10;
+        FireController controller(config);
+
+        FireControlInput input;
+        input.observed = false;
+        input.solution_valid = true;
+        input.track_id = 7;
+        input.image_age_s = 0.02;
+        input.target_distance_m = 2.0;
+        input.ballistic_yaw_pitch_rad = {0.5, 0.1};
+        input.current_yaw_pitch_rad = {0.5, 0.1};
+
+        // 从未观测到的新目标不允许发射
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "UNOBSERVED");
+        EXPECT_FALSE(controller.evaluate(input));
+
+        // 仅观测到 1 帧后立刻漏检 尚未稳定也不允许发射
+        input.observed = true;
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "WARMUP");
+        input.observed = false;
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "WARMUP");
+
+        // 连续 2 帧稳定观测后允许发射
+        input.observed = true;
+        EXPECT_TRUE(controller.evaluate(input));
+        EXPECT_TRUE(controller.status().permitted);
+        EXPECT_EQ(controller.status().reason, "READY");
+
+        // 漏检第 1 帧在预测平稳且到位时仍允许发射
+        input.observed = false;
+        input.ballistic_yaw_pitch_rad = {0.52, 0.1};
+        input.current_yaw_pitch_rad = {0.51, 0.1};
+        EXPECT_TRUE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "PRED GRACE");
+        EXPECT_EQ(controller.status().missed_frames, 1u);
+
+        // 连续漏检第 2 帧停止发射 但保留轨迹历史
+        input.ballistic_yaw_pitch_rad = {0.54, 0.1};
+        input.current_yaw_pitch_rad = {0.53, 0.1};
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "MISSED LIMIT");
+        EXPECT_EQ(controller.status().missed_frames, 2u);
+
+        // 恢复观测且指令平稳时当帧即可恢复发射
+        input.observed = true;
+        input.ballistic_yaw_pitch_rad = {0.55, 0.1};
+        input.current_yaw_pitch_rad = {0.54, 0.1};
+        EXPECT_TRUE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "READY");
+        EXPECT_EQ(controller.status().missed_frames, 0u);
+
+        // 漏检期间若复现大幅跳变 恢复观测当帧仍阻止发射 下一帧平稳后再发射
+        input.observed = false;
+        EXPECT_TRUE(controller.evaluate(input));
         input.observed = false;
         EXPECT_FALSE(controller.evaluate(input));
         input.observed = true;
+        input.ballistic_yaw_pitch_rad = {0.9, 0.1};
+        input.current_yaw_pitch_rad = {0.9, 0.1};
         EXPECT_FALSE(controller.evaluate(input));
         EXPECT_TRUE(controller.evaluate(input));
-
-        input.image_age_s = 0.15;
-        EXPECT_FALSE(controller.evaluate(input));
     }
 
     TEST(FireControllerTest, UsesCurrentAttitudeAndRequiresFreshFeedback) {

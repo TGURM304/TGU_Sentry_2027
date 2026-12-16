@@ -316,7 +316,6 @@ namespace auto_aim {
             cfg.debug.panel_width = param("debug_panel_width", 320);
             cfg.debug.show_status = param("debug_show_status", true);
             cfg.debug.show_performance = param("debug_show_performance", true);
-            cfg.debug.show_frame_info = param("debug_show_frame_info", true);
             cfg.debug.show_diagnostics = param("debug_show_diagnostics", true);
 
             if (read_ms <= 0 || timeout_ms < read_ms || status_ms <= 0 || reconnect_ms <= 0)
@@ -494,12 +493,12 @@ namespace auto_aim {
             }
         }
 
-        FireControlInput build_fire_input(bool tracking_available, bool selected_observed,
+        FireControlInput build_fire_input(bool tracking_available, bool vehicle_observed,
                                           const std::optional<TrackedTarget> &selected_target,
                                           const std::optional<AimSolution> &solution,
                                           SteadyClock::time_point received_at) {
             FireControlInput fire_input;
-            fire_input.observed = selected_observed;
+            fire_input.observed = vehicle_observed;
             fire_input.solution_valid = tracking_available && solution &&
                                         solution->lead_yaw_pitch_muzzle_rad &&
                                         solution->ballistic_yaw_pitch_reference_rad &&
@@ -600,8 +599,9 @@ namespace auto_aim {
                                   : std::nullopt,
                               *vehicle_track_, tracker_transform, image_age_s)
                         : std::nullopt;
+                    const bool vehicle_observed = vehicle_track_ && vehicle_track_->observed;
                     const bool fire_permitted = fire_controller_->evaluate(build_fire_input(
-                        tracking_available, selected_observed, selected_target, solution,
+                        tracking_available, vehicle_observed, selected_target, solution,
                         image->camera.received_at));
 
                     // 每帧都更新控制状态 双轴无效表示撤销上一请求
@@ -655,20 +655,22 @@ namespace auto_aim {
                         debug_input.pose_ms = pose_ms_;
                         debug_input.track_and_aim_ms = track_ms_;
                         debug_input.image_age_ms = latency_ms_;
-                        debug_input.image_width = image->camera.image.cols;
-                        debug_input.image_height = image->camera.image.rows;
-                        debug_input.sequence = image->camera.sequence;
                         debug_input.image_timestamp =
                             cv::format("%.6f", rclcpp::Time(image->header.stamp).seconds());
-                        debug_input.timestamp_source =
-                            get_clock()->ros_time_is_active() ? "ROS CLOCK" : "HOST RECEIVE";
-                        debug_input.connection_id = image->connection_id;
                         debug_input.tracking = &tracking;
                         debug_input.selected_target =
                             selected_target ? &*selected_target : nullptr;
                         debug_input.vehicle_track = vehicle_track_ ? &*vehicle_track_ : nullptr;
                         debug_input.tracker_transform = &tracker_transform;
                         debug_input.solution = solution ? &*solution : nullptr;
+                        const auto &fire_status = fire_controller_->status();
+                        debug_input.fire_control = DebugFireControl{
+                            fire_status.enabled,
+                            fire_status.permitted,
+                            fire_status.reason,
+                            fire_status.missed_frames,
+                            fire_status.tolerance_rad,
+                            fire_status.error_yaw_pitch_rad};
                         preview_snapshot_ =
                             build_active_debug_snapshot(debug_input, collect_debug_metrics());
                         preview_image_ = std::move(image);

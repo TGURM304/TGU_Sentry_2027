@@ -296,12 +296,13 @@ namespace auto_aim {
                             {245, 195, 100}, 1, cv::LINE_AA);
             y += row_height;
         };
-        auto row = [&](const char *name, const std::string &data) {
+        auto row = [&](const char *name, const std::string &data,
+                       const cv::Scalar &value_color = {235, 240, 245}) {
             if (y <= height - 6) {
                 cv::putText(canvas, name, {left, y}, cv::FONT_HERSHEY_SIMPLEX, font,
                             {170, 180, 190}, 1, cv::LINE_AA);
                 cv::putText(canvas, clip(data), {left + config_.panel_width / 3, y},
-                            cv::FONT_HERSHEY_SIMPLEX, font, {235, 240, 245}, 1, cv::LINE_AA);
+                            cv::FONT_HERSHEY_SIMPLEX, font, value_color, 1, cv::LINE_AA);
             }
             y += row_height;
         };
@@ -335,6 +336,38 @@ namespace auto_aim {
         row("Pitch +up", angles ? cv::format("%+.1f deg", (*angles)[1] * 180 / CV_PI) : "N/A");
         row("Frame", "camera X forward");
         row("Stamp", snapshot.image_timestamp);
+        title("FIRE CONTROL");
+        if (snapshot.fire_control) {
+            const auto &fire = *snapshot.fire_control;
+            const std::string state = !fire.enabled
+                ? "DISABLED"
+                : fire.permitted
+                      ? (fire.missed_frames > 0 ? "FIRE (PRED)" : "FIRE")
+                      : "HOLD";
+            const cv::Scalar state_color = !fire.enabled
+                ? cv::Scalar(160, 165, 175)
+                : fire.permitted
+                      ? (fire.missed_frames > 0 ? cv::Scalar(80, 220, 250)
+                                                : cv::Scalar(90, 235, 110))
+                      : cv::Scalar(95, 145, 245);
+            row("State", state, state_color);
+            row("Reason", fire.reason);
+            row("Err Y/P", fire.error_yaw_pitch_rad
+                               ? cv::format("%+.1f / %+.1f deg",
+                                            (*fire.error_yaw_pitch_rad)[0] * 180 / CV_PI,
+                                            (*fire.error_yaw_pitch_rad)[1] * 180 / CV_PI)
+                               : "N/A");
+            row("Tol / Miss", fire.tolerance_rad
+                                  ? cv::format("%.1f deg / %zu",
+                                               *fire.tolerance_rad * 180 / CV_PI,
+                                               fire.missed_frames)
+                                  : cv::format("N/A / %zu", fire.missed_frames));
+        } else {
+            row("State", "N/A");
+            row("Reason", "N/A");
+            row("Err Y/P", "N/A");
+            row("Tol / Miss", "N/A");
+        }
         if (config_.show_performance) {
             title("PERFORMANCE");
             row("Camera FPS", show(snapshot.camera_fps, 1, "fps"));
@@ -347,17 +380,6 @@ namespace auto_aim {
             row("Image age", show(snapshot.image_age_ms, 1, "ms"));
             row("Overwritten", std::to_string(snapshot.replaced_frames));
             row("Failures", std::to_string(snapshot.failed_frames));
-        }
-        if (config_.show_frame_info) {
-            title("FRAME INFO");
-            row("Resolution", snapshot.image_width > 0
-                                  ? std::to_string(snapshot.image_width) + "x" +
-                                    std::to_string(snapshot.image_height)
-                                  : "N/A");
-            row("Sequence", snapshot.sequence ? std::to_string(*snapshot.sequence) : "N/A");
-            row("Time source", snapshot.timestamp_source);
-            row("Connection",
-                snapshot.connection_id ? std::to_string(*snapshot.connection_id) : "N/A");
         }
         if (config_.show_diagnostics) {
             title("DIAGNOSTICS");

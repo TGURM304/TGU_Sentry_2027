@@ -95,12 +95,8 @@ namespace auto_aim {
         snapshot.pose_ms = input.pose_ms;
         snapshot.track_and_aim_ms = input.track_and_aim_ms;
         snapshot.image_age_ms = input.image_age_ms;
-        snapshot.image_width = input.image_width;
-        snapshot.image_height = input.image_height;
-        snapshot.sequence = input.sequence;
         snapshot.image_timestamp = input.image_timestamp;
-        snapshot.timestamp_source = input.timestamp_source;
-        snapshot.connection_id = input.connection_id;
+        snapshot.fire_control = input.fire_control;
         snapshot.stale = false;
         if (input.tracking) snapshot.selected_track_id = input.tracking->selected_track_id;
         if (input.selected_target) {

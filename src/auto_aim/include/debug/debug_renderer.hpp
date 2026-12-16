@@ -29,6 +29,16 @@ namespace auto_aim {
         double probability = 0;
     };
 
+    // 火控当前判定状态与误差信息
+    struct DebugFireControl {
+        bool enabled = false;
+        bool permitted = false;
+        std::string reason = "N/A";
+        std::size_t missed_frames = 0;
+        std::optional<double> tolerance_rad;
+        std::optional<cv::Vec2d> error_yaw_pitch_rad;
+    };
+
     struct DebugSnapshot {
         bool camera_connected = false, stale = true;
         std::optional<bool> imu_available, extrinsics_available;
@@ -37,10 +47,7 @@ namespace auto_aim {
         std::optional<double> detect_ms, pose_ms, track_and_aim_ms;
         std::uint64_t replaced_frames = 0, failed_frames = 0, read_timeouts = 0;
         std::uint64_t reconnects = 0, encode_failures = 0;
-        int image_width = 0, image_height = 0;
-        std::optional<std::uint32_t> sequence;
-        std::string image_timestamp = "N/A", timestamp_source = "N/A";
-        std::optional<std::uint64_t> connection_id;
+        std::string image_timestamp = "N/A";
         std::optional<std::uint64_t> selected_track_id;
         std::optional<bool> selected_observed;
         std::optional<cv::Vec2d> observed_yaw_pitch_rad;
@@ -52,6 +59,7 @@ namespace auto_aim {
         std::optional<DebugImmMode> imm_mode;
         // 当前选中装甲板中心及瞬时速度 均为图像时刻相机机体系
         std::optional<DebugMotion> selected_motion;
+        std::optional<DebugFireControl> fire_control;
     };
 
     // 输入为图像时刻的相机机体系位置 X 前 Y 左 Z 上
@@ -61,7 +69,7 @@ namespace auto_aim {
     struct DebugRendererConfig {
         int image_width = 960, panel_width = 320;
         bool show_status = true, show_performance = true;
-        bool show_frame_info = true, show_diagnostics = true;
+        bool show_diagnostics = true;
         cv::Matx33d camera_matrix = cv::Matx33d::eye();
         cv::Vec<double, 5> distortion = {};
         double small_armor_width_m = 0.140;
