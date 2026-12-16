@@ -173,7 +173,8 @@ namespace auto_aim {
         VehicleState state;
         VehicleImmUkf filter;
         VehicleGeometry geometry;
-        std::uint64_t selected_track_id = 0;
+        // 以首块装甲板轨迹 ID 初始化 同一整车换板时保持不变
+        std::uint64_t vehicle_id = 0;
         std::size_t armor_number = 0;
         std::string label;
         std::string color;

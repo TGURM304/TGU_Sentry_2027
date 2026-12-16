@@ -264,12 +264,34 @@ namespace auto_aim {
         const auto second = track_vehicle(first, selected, {selected.last_armor}, {},
                                           {4}, start + 100ms, 0.4, 150ms);
         ASSERT_TRUE(second);
-        EXPECT_EQ(second->selected_track_id, 7U);
+        EXPECT_EQ(second->vehicle_id, 7U);
         EXPECT_NEAR(second->state.yaw_rad, 0.1, 0.01);
         EXPECT_NEAR(cv::norm(second->state.center_m -
                              cv::Vec3d(2.0 * std::cos(0.1),
                                        2.0 * std::sin(0.1), 0)),
                     0, 0.03);
+    }
+
+    TEST(VehicleModelTest, ReinitializesIdentityWhenVehicleChanges) {
+        VehicleState truth;
+        truth.center_m = {3, 0, 0};
+        TrackedTarget selected;
+        selected.track_id = 7;
+        selected.observed = true;
+        selected.last_armor = armor_from(generate_vehicle_armor(truth, 0), {});
+        const auto start = TrackerClock::time_point{} + 1s;
+        const auto first = track_vehicle(std::nullopt, selected, {selected.last_armor},
+                                         {}, {4}, start, 0.4, 150ms);
+        ASSERT_TRUE(first);
+        EXPECT_EQ(first->vehicle_id, 7U);
+
+        selected.track_id = 8;
+        selected.last_armor.detection.label = "four";
+        const auto next = track_vehicle(first, selected, {selected.last_armor},
+                                        {}, {4}, start + 20ms, 0.4, 150ms);
+        ASSERT_TRUE(next);
+        EXPECT_EQ(next->vehicle_id, 8U);
+        EXPECT_EQ(next->label, "four");
     }
 
     TEST(VehicleModelTest, FitsCenterAndYawFromAssociatedPlatePositionsAndNormals) {
@@ -573,6 +595,7 @@ namespace auto_aim {
                                   start + frame * 20ms, 0.4, 150ms,
                                   8.0, 12.0, config);
             ASSERT_TRUE(track) << "frame " << frame;
+            EXPECT_EQ(track->vehicle_id, 1U);
             EXPECT_EQ(track->armor_number, number);
             EXPECT_NEAR(cv::norm(track->state.center_m - truth.center_m), 0, 0.015);
             EXPECT_DOUBLE_EQ(track->state.radius_forward_m, truth.radius_forward_m);
@@ -613,6 +636,7 @@ namespace auto_aim {
                                             {}, {4}, sampled_at, 0.4, 150ms);
             ASSERT_TRUE(next) << "frame " << frame;
             // 换板时整车状态不重置 中心与观测板位置保持连续
+            EXPECT_EQ(next->vehicle_id, 1U);
             EXPECT_NEAR(cv::norm(next->state.center_m - current.center_m), 0, 0.12);
             if (frame > 40) {
                 // 单板观测下 yaw 以首帧板为零点 因此按 90 度取模比较
@@ -654,6 +678,7 @@ namespace auto_aim {
             const auto predicted = track_vehicle(track, std::nullopt, {},
                                                  {}, {4}, sampled_at, 0.4, 150ms);
             ASSERT_TRUE(predicted) << "frame " << frame;
+            EXPECT_EQ(predicted->vehicle_id, 3U);
             EXPECT_FALSE(predicted->observed);
             track = predicted;
         }
@@ -669,6 +694,7 @@ namespace auto_aim {
         const auto recovered = track_vehicle(track, selected, {selected.last_armor},
                                              {}, {4}, sampled_at + 10ms, 0.4, 150ms);
         ASSERT_TRUE(recovered);
+        EXPECT_EQ(recovered->vehicle_id, 3U);
         EXPECT_TRUE(recovered->observed);
         EXPECT_NEAR(cv::norm(recovered->state.center_m - observed.center_m), 0, 0.12);
 

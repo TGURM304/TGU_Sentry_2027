@@ -1,11 +1,13 @@
 #include "aim/aim_solver.hpp"
 #include "aim/fire_control.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
+#include <opencv2/calib3d.hpp>
 
 namespace auto_aim {
     namespace {
@@ -624,6 +626,21 @@ namespace auto_aim {
         input.ballistic_yaw_pitch_rad = {0.8, 0.1};
         input.current_yaw_pitch_rad = {0.78, 0.11};
         EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "UNSTABLE");
+        EXPECT_TRUE(controller.evaluate(input));
+
+        // 真正切换整车时仍需重新建立稳定历史
+        input.track_id = 8;
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "WARMUP");
+        EXPECT_TRUE(controller.evaluate(input));
+
+        // 整车丢失后即使沿用原单板 ID 重建 也不能继承火控历史
+        input.solution_valid = false;
+        EXPECT_FALSE(controller.evaluate(input));
+        input.solution_valid = true;
+        EXPECT_FALSE(controller.evaluate(input));
+        EXPECT_EQ(controller.status().reason, "WARMUP");
         EXPECT_TRUE(controller.evaluate(input));
 
         // 图像过期时重置状态且不允许发射 恢复后需重新建立两帧稳定历史
@@ -632,6 +649,46 @@ namespace auto_aim {
         input.image_age_s = 0.02;
         EXPECT_FALSE(controller.evaluate(input));
         EXPECT_TRUE(controller.evaluate(input));
+    }
+
+    TEST(FireControllerTest, PreservesHistoryAcrossVehiclePlateSwitches) {
+        FireController controller(FireControlConfig{});
+        FireControlInput input;
+        input.image_age_s = 0.02;
+        input.target_distance_m = 3.0;
+        input.ballistic_yaw_pitch_rad = {0.5, 0.1};
+        input.current_yaw_pitch_rad = input.ballistic_yaw_pitch_rad;
+
+        VehicleState truth;
+        truth.center_m = {3, 0.2, 0};
+        std::optional<VehicleTrack> track;
+        const auto start = TrackerClock::time_point{} + std::chrono::seconds{1};
+        for (int frame = 0; frame < 5; ++frame) {
+            SCOPED_TRACE(frame);
+            const auto number = static_cast<std::size_t>(frame > 0 ? frame - 1 : 0);
+            const auto armor = generate_vehicle_armor(truth, number);
+            TrackedTarget selected;
+            selected.track_id = 7 + number;
+            selected.observed = true;
+            selected.last_armor.detection.label = "three";
+            selected.last_armor.detection.color = "red";
+            selected.last_armor.position_camera_m = armor.position_m;
+            cv::Rodrigues(armor.rotation_reference_armor, selected.last_armor.rotation_vector);
+            track = track_vehicle(track, selected, {selected.last_armor}, {}, {4},
+                                  start + std::chrono::milliseconds{20 * frame},
+                                  0.4, std::chrono::milliseconds{150});
+            ASSERT_TRUE(track);
+            ASSERT_TRUE(track->observed);
+            EXPECT_EQ(track->vehicle_id, 7U);
+            EXPECT_EQ(track->armor_number, number);
+
+            // 固定有效瞄准输入 只验证换板身份不会清空火控历史
+            input.track_id = track->vehicle_id;
+            input.observed = track->observed;
+            input.solution_valid = true;
+            EXPECT_EQ(controller.evaluate(input), frame > 0);
+            EXPECT_EQ(controller.status().reason, frame > 0 ? "READY" : "WARMUP");
+        }
     }
 
     TEST(FireControllerTest, AllowsSingleMissedFrameAndRecoversImmediately) {

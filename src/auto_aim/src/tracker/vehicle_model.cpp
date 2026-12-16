@@ -414,7 +414,7 @@ namespace auto_aim {
             track.state.center_m = observation.position_m -
                 body_rotation(track.state) * cv::Vec3d(imm_config.radius_forward_m, 0, 0);
             track.state.sampled_at = sampled_at;
-            track.selected_track_id = track_id;
+            track.vehicle_id = track_id;
             track.armor_number = 0;
             track.label = label;
             track.color = color;
@@ -489,7 +489,6 @@ namespace auto_aim {
         }
 
         VehicleTrack result = *previous;
-        result.selected_track_id = selected ? selected->track_id : result.selected_track_id;
         result.association_count = associations.size();
         result.associated_armor_number = 4;
         result.association_center_residual_m = 0;

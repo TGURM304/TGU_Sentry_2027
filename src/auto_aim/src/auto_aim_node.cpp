@@ -494,7 +494,6 @@ namespace auto_aim {
         }
 
         FireControlInput build_fire_input(bool tracking_available, bool vehicle_observed,
-                                          const std::optional<TrackedTarget> &selected_target,
                                           const std::optional<AimSolution> &solution,
                                           SteadyClock::time_point received_at) {
             FireControlInput fire_input;
@@ -504,10 +503,7 @@ namespace auto_aim {
                                         solution->ballistic_yaw_pitch_reference_rad &&
                                         solution->gimbal_delta_yaw_pitch_rad &&
                                         solution->predicted_position_pitch_m;
-            fire_input.track_id = solution
-                ? (selected_target ? selected_target->track_id
-                                   : (vehicle_track_ ? vehicle_track_->selected_track_id : 0))
-                : 0;
+            fire_input.track_id = vehicle_track_ ? vehicle_track_->vehicle_id : 0;
             fire_input.image_age_s =
                 std::chrono::duration<double>(SteadyClock::now() - received_at).count();
             if (fire_input.solution_valid) {
@@ -601,7 +597,7 @@ namespace auto_aim {
                         : std::nullopt;
                     const bool vehicle_observed = vehicle_track_ && vehicle_track_->observed;
                     const bool fire_permitted = fire_controller_->evaluate(build_fire_input(
-                        tracking_available, vehicle_observed, selected_target, solution,
+                        tracking_available, vehicle_observed, solution,
                         image->camera.received_at));
 
                     // 每帧都更新控制状态 双轴无效表示撤销上一请求
