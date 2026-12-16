@@ -670,4 +670,78 @@ namespace auto_aim {
         EXPECT_FALSE(controller.evaluate(input));
         EXPECT_TRUE(controller.evaluate(input));
     }
+
+    TEST(AimSolverTest, AppliesDelayTimeAndStaticOffsets) {
+        AimSolverConfig base_config;
+        base_config.projectile_speed_mps = 25.0;
+        base_config.air_resistance_coefficient_per_m = 0.0;
+        const AimSolver base_solver(base_config);
+
+        AimSolverConfig offset_config = base_config;
+        offset_config.delay_time_s = 0.05;
+        offset_config.yaw_offset_rad = 0.03;
+        offset_config.pitch_offset_rad = -0.02;
+        const AimSolver offset_solver(offset_config);
+
+        // 线性目标下发弹延时等效于增加预测时长，静态偏置直接叠加到输出角度
+        const cv::Vec3d position{4.0, 0.0, 0.0};
+        const cv::Vec3d velocity{0.0, 2.0, 0.0};
+        const auto base_with_extra_age = base_solver.solve(position, velocity, 0.07);
+        const auto with_delay_and_offset = offset_solver.solve(position, velocity, 0.02);
+        ASSERT_TRUE(base_with_extra_age && base_with_extra_age->ballistic_yaw_pitch_reference_rad);
+        ASSERT_TRUE(with_delay_and_offset &&
+                    with_delay_and_offset->ballistic_yaw_pitch_reference_rad);
+        EXPECT_NEAR(*with_delay_and_offset->prediction_horizon_s,
+                    *base_with_extra_age->prediction_horizon_s, 1e-6);
+        EXPECT_NEAR((*with_delay_and_offset->predicted_position_pitch_m)[1],
+                    (*base_with_extra_age->predicted_position_pitch_m)[1], 1e-6);
+        EXPECT_NEAR((*with_delay_and_offset->ballistic_yaw_pitch_reference_rad)[0],
+                    (*base_with_extra_age->ballistic_yaw_pitch_reference_rad)[0] + 0.03, 1e-6);
+        EXPECT_NEAR((*with_delay_and_offset->ballistic_yaw_pitch_reference_rad)[1],
+                    (*base_with_extra_age->ballistic_yaw_pitch_reference_rad)[1] - 0.02, 1e-6);
+        EXPECT_NEAR((*with_delay_and_offset->gimbal_delta_yaw_pitch_rad)[0],
+                    (*base_with_extra_age->gimbal_delta_yaw_pitch_rad)[0] + 0.03, 1e-6);
+        EXPECT_NEAR((*with_delay_and_offset->gimbal_delta_yaw_pitch_rad)[1],
+                    (*base_with_extra_age->gimbal_delta_yaw_pitch_rad)[1] - 0.02, 1e-6);
+        EXPECT_NEAR(*with_delay_and_offset->ballistic_pitch_offset_rad,
+                    *base_with_extra_age->ballistic_pitch_offset_rad, 1e-6);
+
+        // 整车解算中发弹延时与静态偏置均只生效一次
+        VehicleTrack vehicle;
+        vehicle.armor_number = 0;
+        vehicle.state.center_m = {4.2, 0.0, 0.0};
+        vehicle.state.velocity_mps = {0.0, 1.5, 0.0};
+        vehicle.state.yaw_rad = std::numbers::pi;
+        vehicle.state.yaw_rate_radps = 0.0;
+        vehicle.state.sampled_at = std::chrono::steady_clock::time_point{
+            std::chrono::seconds{10}};
+        const auto transform = base_solver.tracker_transform(cv::Matx33d::eye());
+        const auto base_vehicle =
+            base_solver.solve_vehicle(std::nullopt, vehicle, transform, 0.07);
+        const auto offset_vehicle =
+            offset_solver.solve_vehicle(std::nullopt, vehicle, transform, 0.02);
+        ASSERT_TRUE(base_vehicle && base_vehicle->ballistic_yaw_pitch_reference_rad);
+        ASSERT_TRUE(offset_vehicle && offset_vehicle->ballistic_yaw_pitch_reference_rad);
+        EXPECT_NEAR(*offset_vehicle->prediction_horizon_s,
+                    *base_vehicle->prediction_horizon_s, 1e-6);
+        EXPECT_NEAR((*offset_vehicle->ballistic_yaw_pitch_reference_rad)[0],
+                    (*base_vehicle->ballistic_yaw_pitch_reference_rad)[0] + 0.03, 1e-6);
+        EXPECT_NEAR((*offset_vehicle->ballistic_yaw_pitch_reference_rad)[1],
+                    (*base_vehicle->ballistic_yaw_pitch_reference_rad)[1] - 0.02, 1e-6);
+        EXPECT_NEAR((*offset_vehicle->gimbal_delta_yaw_pitch_rad)[0],
+                    (*base_vehicle->gimbal_delta_yaw_pitch_rad)[0] + 0.03, 1e-6);
+        EXPECT_NEAR((*offset_vehicle->gimbal_delta_yaw_pitch_rad)[1],
+                    (*base_vehicle->gimbal_delta_yaw_pitch_rad)[1] - 0.02, 1e-6);
+
+        // 非法发弹延时或非有限静态偏置必须拒绝构造
+        AimSolverConfig invalid = base_config;
+        invalid.delay_time_s = -0.01;
+        EXPECT_THROW(AimSolver{invalid}, std::invalid_argument);
+        invalid = base_config;
+        invalid.yaw_offset_rad = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_THROW(AimSolver{invalid}, std::invalid_argument);
+        invalid = base_config;
+        invalid.pitch_offset_rad = std::numeric_limits<double>::infinity();
+        EXPECT_THROW(AimSolver{invalid}, std::invalid_argument);
+    }
 } // namespace auto_aim

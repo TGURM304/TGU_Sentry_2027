@@ -32,6 +32,10 @@ class LaunchConfigTest(unittest.TestCase):
         self.assertNotIn('gain', self.config['camera'])
         self.assertNotIn('publish_armor_observations', aim)
         self.assertNotIn('publish_pose_array', aim)
+        self.assertIn(aim['enemy_color'], ('red', 'blue'))
+        self.assertEqual(aim['delay_time_s'], 0.0)
+        self.assertEqual(aim['yaw_offset_rad'], 0.0)
+        self.assertEqual(aim['pitch_offset_rad'], 0.0)
         self.assertEqual(aim['detector_device'], 'GPU')
         self.assertEqual(aim['detector_confidence_threshold'], 0.8)
         self.assertTrue(Path(aim['detector_config']).is_file())
@@ -143,6 +147,12 @@ class LaunchConfigTest(unittest.TestCase):
             config_file = Path(directory) / 'sentry.yaml'
             config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'auto_aim_node'):
+                load_config(config_file)
+
+            config['common']['nodes']['auto_aim_node'] = True
+            config['auto_aim']['enemy_color'] = 'green'
+            config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'enemy_color'):
                 load_config(config_file)
 
 

@@ -83,7 +83,10 @@ namespace auto_aim {
             config_.projectile_speed_mps < 0 || !std::isfinite(config_.gravity_mps2) ||
             config_.gravity_mps2 <= 0 ||
             !std::isfinite(config_.air_resistance_coefficient_per_m) ||
-            config_.air_resistance_coefficient_per_m < 0)
+            config_.air_resistance_coefficient_per_m < 0 ||
+            !std::isfinite(config_.delay_time_s) || config_.delay_time_s < 0 ||
+            !std::isfinite(config_.yaw_offset_rad) ||
+            !std::isfinite(config_.pitch_offset_rad))
             throw std::invalid_argument("Invalid aim extrinsics or ballistic parameters");
     }
 
@@ -171,13 +174,12 @@ namespace auto_aim {
         constexpr double time_tolerance_s = 0.0001;
         double flight_time_s = 0;
         for (int iteration = 0; iteration < max_lead_iterations; ++iteration) {
-            const auto target = position_reference +
-                                velocity_reference * (image_age_s + flight_time_s);
+            const double horizon_s = image_age_s + config_.delay_time_s + flight_time_s;
+            const auto target = position_reference + velocity_reference * horizon_s;
             const auto ballistic = solve_ballistic(target);
             if (!ballistic) return solution;
             const double next_flight_time_s = ballistic->second;
             if (std::abs(next_flight_time_s - flight_time_s) < time_tolerance_s) {
-                const double horizon_s = image_age_s + flight_time_s;
                 const cv::Vec3d predicted_pitch = solution.position_pitch_m +
                     config_.rotation_pitch_camera * velocity_camera_mps * horizon_s;
                 const cv::Vec3d predicted_muzzle = config_.rotation_pitch_muzzle.t() *
@@ -191,7 +193,11 @@ namespace auto_aim {
                                std::hypot(predicted_muzzle[0], predicted_muzzle[1]))
                 };
                 solution.prediction_horizon_s = horizon_s;
-                solution.ballistic_yaw_pitch_reference_rad = ballistic->first;
+                const cv::Vec2d ballistic_yaw_pitch{
+                    wrap_pi(ballistic->first[0] + config_.yaw_offset_rad),
+                    ballistic->first[1] + config_.pitch_offset_rad
+                };
+                solution.ballistic_yaw_pitch_reference_rad = ballistic_yaw_pitch;
                 solution.flight_time_s = next_flight_time_s;
                 solution.ballistic_pitch_offset_rad = ballistic->first[1] -
                     std::atan2(target[2], std::hypot(target[0], target[1]));
@@ -203,8 +209,8 @@ namespace auto_aim {
                     muzzle_forward[2], std::hypot(muzzle_forward[0], muzzle_forward[1]));
                 solution.reference_yaw_pitch_rad = {reference_yaw, reference_pitch};
                 solution.gimbal_delta_yaw_pitch_rad = {
-                    wrap_pi(ballistic->first[0] - reference_yaw),
-                    ballistic->first[1] - reference_pitch
+                    wrap_pi(ballistic_yaw_pitch[0] - reference_yaw),
+                    ballistic_yaw_pitch[1] - reference_pitch
                 };
                 return solution;
             }
@@ -316,7 +322,7 @@ namespace auto_aim {
         std::size_t chosen = armor_number;
         constexpr int max_iterations = 8;
         for (int iteration = 0; iteration < max_iterations; ++iteration) {
-            const double horizon_s = image_age_s + flight_time_s;
+            const double horizon_s = image_age_s + config_.delay_time_s + flight_time_s;
             const auto predicted_state = state_at(horizon_s);
             const auto predicted_armors = generate_vehicle_armors(predicted_state);
             const auto visible = choose_armor(

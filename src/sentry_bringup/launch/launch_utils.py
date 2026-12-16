@@ -43,6 +43,7 @@ _SENTRY_REQUIRED = (
     ('detector', 'device', str),
     ('detector', 'confidence_threshold', float),
     ('detector', 'nms_threshold', float),
+    ('auto_aim', 'enemy_color', str),
     ('auto_aim', 'exposure_us', float),
     ('auto_aim', 'gain', float),
     ('auto_aim', 'frame_rate', float),
@@ -114,6 +115,9 @@ def load_config(path, calibration=False):
     for group, key, expected in required:
         _require(config[group], group, key, expected)
     _validate_camera_intrinsics(config['camera'])
+
+    if not calibration and config['auto_aim']['enemy_color'] not in ('red', 'blue'):
+        raise ValueError('auto_aim.enemy_color 必须为 red 或 blue')
 
     if not calibration and (
             len(config['robot_model_preview']['name']) !=

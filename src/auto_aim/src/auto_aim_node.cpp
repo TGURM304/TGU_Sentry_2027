@@ -68,6 +68,7 @@ namespace auto_aim {
         AimSolverConfig aim;
         FireControlConfig fire;
         DebugRendererConfig debug;
+        std::string enemy_color;
         std::string camera_frame_id;
         std::string imu_topic;
         std::string imu_frame_id;
@@ -184,6 +185,9 @@ namespace auto_aim {
             };
 
             NodeConfig cfg;
+            cfg.enemy_color = param("enemy_color", std::string{"red"});
+            if (cfg.enemy_color != "red" && cfg.enemy_color != "blue")
+                throw std::invalid_argument("enemy_color must be red or blue");
             cfg.camera.serial_number = param("serial_number", std::string{});
             cfg.camera.exposure_us = param("exposure_us", 5000.0);
             cfg.camera.gain = param("gain", 1.0);
@@ -283,6 +287,9 @@ namespace auto_aim {
             cfg.aim.gravity_mps2 = param("gravity_mps2", 9.81);
             cfg.aim.air_resistance_coefficient_per_m =
                 param("air_resistance_coefficient_per_m", 0.003);
+            cfg.aim.delay_time_s = param("delay_time_s", 0.0);
+            cfg.aim.yaw_offset_rad = param("yaw_offset_rad", 0.0);
+            cfg.aim.pitch_offset_rad = param("pitch_offset_rad", 0.0);
 
             cfg.fire.enabled = param("fire_enabled", true);
             cfg.fire.judge_distance_m = param("fire_judge_distance_m", 3.0);
@@ -531,6 +538,10 @@ namespace auto_aim {
                 try {
                     const auto start = SteadyClock::now();
                     auto detections = detector_->detect(image->camera.image);
+                    // 仅保留配置指定的敌方颜色装甲板
+                    std::erase_if(detections, [this](const ArmorDetection &detection) {
+                        return detection.color != config_.enemy_color;
+                    });
                     const auto detected = SteadyClock::now();
                     TrackerFrameTransform tracker_transform;
                     std::string tracker_error;

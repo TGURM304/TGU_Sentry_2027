@@ -1,162 +1,167 @@
-# 整车运行配置，标定工具使用独立的 camera_calibration.yaml
+# 整车运行配置，标定工具使用独立的 camera_calibration 配置
 common:
-  use_sim_time: false  # 使用 ROS 仿真时钟
-  camera_frame_id: camera_optical_frame
-  imu_frame_id: imu_link
-  nodes: # 节点启动开关
-    host_comm_node: true
-    robot_state_node: true
-    robot_state_publisher: true
-    auto_aim_node: true
-    motion_control_node: true
-    robot_model_preview: true
-    foxglove_bridge: true
+  use_sim_time: false  # 是否使用 ROS 仿真时钟
+  camera_frame_id: camera_optical_frame  # 相机光学坐标系名称
+  imu_frame_id: imu_link  # IMU 坐标系名称
+  nodes:  # 各节点启动开关
+    host_comm_node: true  # 下位机串口通信节点
+    robot_state_node: true  # 机器人状态与 IMU 姿态解算节点
+    robot_state_publisher: true  # URDF 静态与关节 TF 发布节点
+    auto_aim_node: true  # 自瞄视觉与火控节点
+    motion_control_node: true  # 云台控制指令仲裁与转发节点
+    robot_model_preview: true  # 预览模式草稿关节角发布开关
+    foxglove_bridge: true  # Foxglove 可视化桥接节点
 
-# 自瞄相机硬件设置和当前镜头的标定数据
+# 自瞄相机硬件设置与当前镜头标定内参
 camera:
-  serial_number: ""  # 留空自动选择相机
-  calibration_width: 1440  # 标定分辨率，单位 px
-  calibration_height: 1080
-  camera_matrix: [ 1804.732870826014, 0.0, 699.2553888553208, 0.0, 1801.5524133344552, 565.5724890898845, 0.0, 0.0, 1.0 ]
-  distortion_coefficients: [ -0.07872401754824426, 0.13600600141212216, -0.0003433336633584451, -0.00020620460656843034, -0.011610267305318868 ]
+  serial_number: ""  # 相机序列号，留空自动选择
+  calibration_width: 1440  # 标定图像宽度，单位 px
+  calibration_height: 1080  # 标定图像高度，单位 px
+  camera_matrix: [ 1804.732870826014, 0.0, 699.2553888553208, 0.0, 1801.5524133344552, 565.5724890898845, 0.0, 0.0, 1.0 ]  # 相机内参矩阵 K，按行排列
+  distortion_coefficients: [ -0.07872401754824426, 0.13600600141212216, -0.0003433336633584451, -0.00020620460656843034, -0.011610267305318868 ]  # 畸变系数 k1 k2 p1 p2 k3
 
 host_comm:
-  device: /dev/ttyACM0
-  baud_rate: 921600
-  poll_period_ms: 1  # 串口轮询周期
-  reconnect_period_ms: 1000  # 重连间隔
-  status_period_ms: 500  # 诊断发布周期
-  imu_timeout_ms: 500
-  big_yaw_feedback_available: false
+  device: /dev/ttyACM0  # 下位机串口设备路径
+  baud_rate: 921600  # 串口波特率
+  poll_period_ms: 1  # 串口轮询周期，单位 ms
+  reconnect_period_ms: 1000  # 串口断线重连间隔，单位 ms
+  status_period_ms: 500  # 诊断状态发布周期，单位 ms
+  imu_timeout_ms: 500  # IMU 报文超时阈值，单位 ms
+  big_yaw_feedback_available: false  # 下位机是否回传大 Yaw 关节角
 
 robot_state:
-  imu_topic: /host_comm/imu
-  joint_states_topic: /host_comm/joint_states
-  imu_target_frame_id: imu_link
+  imu_topic: /host_comm/imu  # 原始 IMU 输入话题
+  joint_states_topic: /host_comm/joint_states  # 关节状态输入话题
+  status_period_ms: 500  # 诊断状态发布周期，单位 ms
+  imu_timeout_ms: 500  # IMU 数据超时阈值，单位 ms
+  joint_timeout_ms: 500  # 关节数据超时阈值，单位 ms
+  imu_target_frame_id: imu_link  # 旋转校正后的 IMU 目标坐标系
   imu_rotation_matrix: [ 1.0, 0.0, 0.0,
                          0.0, 1.0, 0.0,
-                         0.0, 0.0, 1.0 ]
-  history_capacity: 256  # 历史样本数上限
-  history_retention_ms: 5000  # 历史数据保留时长
-  imu_timeout_ms: 500
-  joint_timeout_ms: 500
-  status_period_ms: 500  # 诊断发布周期
-  publish_tf: true
+                         0.0, 0.0, 1.0 ]  # IMU 安装旋转矩阵，按行排列
+  history_capacity: 256  # 历史姿态样本缓存上限
+  history_retention_ms: 5000  # 历史姿态样本保留时长，单位 ms
+  publish_tf: true  # 是否发布姿态与关节 TF
 
 robot_state_publisher:
-  frame_prefix: ""
+  frame_prefix: ""  # TF 坐标系名称前缀
   publish_frequency: 20.0  # TF 发布频率上限，单位 Hz
 
 # 草稿关节角仅在预览模式发布，不替代真实关节反馈
 robot_model_preview:
-  header: auto
-  name: [ chassis_joint, small_yaw_joint, pitch_joint ]
-  position: [ 0.0, 0.0, 0.0 ]  # 与 name 顺序一致，单位 rad
+  header: auto  # 自动填充消息头与时间戳
+  name: [ chassis_joint, small_yaw_joint, pitch_joint ]  # 预览关节名称列表
+  position: [ 0.0, 0.0, 0.0 ]  # 预览关节角度，与 name 顺序一致，单位 rad
 
 auto_aim:
-  read_timeout_ms: 100  # 单次取帧超时
-  frame_timeout_ms: 1000  # 图像过期时间
-  reconnect_period_ms: 1000  # 重连间隔
-  status_period_ms: 1000  # 诊断发布周期
-  exposure_us: 5000.0
-  gain: 10.0
-  frame_rate: 165.0  # 期望采集帧率，单位 Hz
-  bayer_conversion_quality: 0
-  camera_body_frame_id: camera
-  imu_topic: /robot_state/imu
-  imu_max_skew_ms: 20
+  # 连接、超时与周期
+  imu_topic: /robot_state/imu  # 订阅的 IMU 姿态话题
+  imu_max_skew_ms: 20  # 图像与 IMU 时间戳最大允许偏差，单位 ms
+  read_timeout_ms: 100  # 相机单次取帧超时，单位 ms
+  frame_timeout_ms: 1000  # 图像过期判定阈值，单位 ms
+  reconnect_period_ms: 1000  # 相机断线重连间隔，单位 ms
+  status_period_ms: 1000  # 诊断状态发布周期，单位 ms
 
-  # 模拟安装外参，R 按行排列，位置单位为 m
-  pitch_frame_id: pitch
-  muzzle_frame_id: muzzle
-  imu_reference_frame_id: imu_reference
+  # 相机采集参数
+  exposure_us: 5000.0  # 相机曝光时间，单位 us
+  gain: 10.0  # 相机增益，单位 dB
+  frame_rate: 165.0  # 期望采集帧率，单位 Hz
+  bayer_conversion_quality: 0  # Bayer 插值质量，-1 自动，0 到 3 递增
+  camera_body_frame_id: camera  # 相机机体坐标系名称
+
+  # 目标筛选
+  enemy_color: red  # 敌方装甲板颜色，可选 red 或 blue
+
+  # 安装外参与弹道解算
+  pitch_frame_id: pitch  # 云台俯仰坐标系名称
+  muzzle_frame_id: muzzle  # 枪口坐标系名称
+  imu_reference_frame_id: imu_reference  # 重力对齐的跟踪参考坐标系名称
   rotation_pitch_camera: [ 1.0, 0.0, 0.0,
                            0.0, 1.0, 0.0,
-                           0.0, 0.0, 1.0 ]
-  position_pitch_camera_m: [ 0.12, 0.0, 0.025 ]
+                           0.0, 0.0, 1.0 ]  # 相机到 pitch 系的旋转矩阵，按行排列
+  position_pitch_camera_m: [ 0.12, 0.0, 0.025 ]  # 相机在 pitch 系中的平移，单位 m
   rotation_pitch_imu: [ 1.0, 0.0, 0.0,
                         0.0, 1.0, 0.0,
-                        0.0, 0.0, 1.0 ]
-  position_pitch_imu_m: [ 0.0, 0.0, 0.0 ]
+                        0.0, 0.0, 1.0 ]  # IMU 到 pitch 系的旋转矩阵，按行排列
+  position_pitch_imu_m: [ 0.0, 0.0, 0.0 ]  # IMU 在 pitch 系中的平移，单位 m
   rotation_pitch_muzzle: [ 1.0, 0.0, 0.0,
                            0.0, 1.0, 0.0,
-                           0.0, 0.0, 1.0 ]
-  position_pitch_muzzle_m: [ 0.17, 0.0, 0.005 ]
-  projectile_speed_mps: 23.0
-  gravity_mps2: 9.81
-  air_resistance_coefficient_per_m: 0.003
-  # 火控允许发射判定参数，角度单位 rad，距离单位 m
-  fire_enabled: true
-  fire_judge_distance_m: 3.0
-  fire_near_tolerance_rad: 0.087
-  fire_far_tolerance_rad: 0.035
-  fire_max_image_age_s: 0.10
+                           0.0, 0.0, 1.0 ]  # 枪口到 pitch 系的旋转矩阵，按行排列
+  position_pitch_muzzle_m: [ 0.17, 0.0, 0.005 ]  # 枪口在 pitch 系中的平移，单位 m
+  projectile_speed_mps: 23.0  # 固定弹速，单位 m/s
+  gravity_mps2: 9.81  # 重力加速度，单位 m/s^2
+  air_resistance_coefficient_per_m: 0.003  # 空气阻力系数，单位 1/m
+  delay_time_s: 0.0  # 发弹延时补偿，含通信与机械击发延时，单位 s
+  yaw_offset_rad: 0.0  # 静态标定偏置，单位 rad，左正右负
+  pitch_offset_rad: 0.0  # 静态标定偏置，单位 rad，上正下负
 
-  tracker_max_match_distance_m: 0.4
-  tracker_confirmation_ms: 30
-  tracker_lost_timeout_ms: 150
-  tracker_max_velocity_mps: 8.0
-  tracker_switch_margin_m: 0.4
-  tracker_switch_margin_rad: 0.08
-  tracker_switch_hold_ms: 80
-  tracker_max_angular_rate_radps: 12.0
+  # 火控允许发射判定
+  fire_enabled: true  # 火控允许发射总开关
+  fire_judge_distance_m: 3.0  # 近远距容差切换距离，单位 m
+  fire_near_tolerance_rad: 0.087  # 近距允许发射角度容差，单位 rad
+  fire_far_tolerance_rad: 0.035  # 远距允许发射角度容差，单位 rad
+  fire_max_image_age_s: 0.10  # 允许发射的最大图像龄期，单位 s
 
-  # 整车 IMM-UKF 模型切换与过程噪声
-  vehicle_imm_mode_transition_probability: 0.03
-  vehicle_imm_translational_acceleration_noise_mps2: 2.0
-  vehicle_imm_angular_acceleration_noise_radps2: 5.0
-  # 方位与俯仰的测量标准差 单位弧度 斜视时按法向与视线夹角放大
-  vehicle_imm_angle_measurement_sigma_rad: 0.040
-  # 距离测量标准差为该系数乘距离平方 单位每米
-  vehicle_imm_range_measurement_sigma_ratio: 0.024
-  vehicle_imm_attitude_measurement_sigma_rad: 0.12
-  # 倾角随机游走 决定整车模型跟随板面俯仰侧倾的速度 过小会让倾角停在初值
-  vehicle_imm_attitude_random_walk_radps: 0.02
-  # 连续采样的 NIS 失败率超过该阈值时重建整车轨迹
-  vehicle_nis_window: 100
-  vehicle_nis_failure_rate: 0.4
+  # 单板跟踪与目标切换
+  tracker_max_match_distance_m: 0.4  # 装甲板关联最大距离，单位 m
+  tracker_confirmation_ms: 30  # 新目标确认所需持续观测时长，单位 ms
+  tracker_lost_timeout_ms: 150  # 目标丢失后的预测保持超时，单位 ms
+  tracker_max_velocity_mps: 8.0  # 目标线速度限幅，单位 m/s
+  tracker_switch_margin_m: 0.4  # 切换目标的距离优势裕度，单位 m
+  tracker_switch_margin_rad: 0.08  # 切换目标的角度优势裕度，单位 rad
+  tracker_switch_hold_ms: 80  # 切换目标前需持续占优的时长，单位 ms
+  tracker_max_angular_rate_radps: 12.0  # 目标自旋角速度限幅，单位 rad/s
 
-  # 首次观测定义为前后组的 0 号板 非等半径或高度差目标需保证首板组与标定一致
-  # 前后板到整车中心的距离 需实测 单位米
-  vehicle_radius_forward_m: 0.2
-  # 左右板到整车中心的距离 需实测 单位米
-  vehicle_radius_lateral_m: 0.2
-  # 左右组相对前后组的高度差 左右组高为正 需实测 单位米
-  vehicle_height_offset_m: 0.0
+  # 整车 IMM-UKF 滤波与一致性监测
+  vehicle_imm_mode_transition_probability: 0.03  # IMM 运动模型切换概率
+  vehicle_imm_translational_acceleration_noise_mps2: 2.0  # 平动加速度过程噪声，单位 m/s^2
+  vehicle_imm_angular_acceleration_noise_radps2: 5.0  # 旋转角加速度过程噪声，单位 rad/s^2
+  vehicle_imm_angle_measurement_sigma_rad: 0.040  # 方位与俯仰观测标准差，单位 rad，斜视时自动放大
+  vehicle_imm_range_measurement_sigma_ratio: 0.024  # 距离观测标准差系数，乘以距离平方，单位 1/m
+  vehicle_imm_attitude_measurement_sigma_rad: 0.12  # 板面姿态角观测标准差，单位 rad
+  vehicle_imm_attitude_random_walk_radps: 0.02  # 整车倾角随机游走速率，单位 rad/s
+  vehicle_nis_window: 100  # NIS 一致性统计窗口帧数
+  vehicle_nis_failure_rate: 0.4  # NIS 失败率超过该阈值时重建整车轨迹
 
-  small_armor_width_m: 0.135
-  big_armor_width_m: 0.230
-  lightbar_length_m: 0.056
-  max_reprojection_rms_px: 6.3
-  max_reprojection_rms_ratio: 0.02
+  # 整车几何参数，首次观测定义为前后组的 0 号板
+  vehicle_radius_forward_m: 0.2  # 前后板到整车中心的半径
+  vehicle_radius_lateral_m: 0.2  # 左右板到整车中心的半径
+  vehicle_height_offset_m: 0.0  # 左右组相对前后组的高度差，左右组高为正，单位 m
 
-  debug_enabled: true
-  debug_fps: 30.0  # 调试图像帧率上限
-  debug_width: 960  # 图像区宽度，单位 px
-  debug_panel_width: 320  # 信息栏宽度，单位 px
-  debug_small_armor_width_m: 0.140
-  debug_small_armor_height_m: 0.125
-  debug_big_armor_width_m: 0.235
-  debug_big_armor_height_m: 0.127
-  debug_armor_depth_m: 0.020
-  debug_jpeg_quality: 70
-  debug_show_status: true
-  debug_show_performance: true
-  debug_show_frame_info: true
-  debug_show_diagnostics: true
+  # 装甲板尺寸与 PnP 校验
+  small_armor_width_m: 0.135  # 小装甲板灯条中心间距，单位 m
+  big_armor_width_m: 0.230  # 大装甲板灯条中心间距，单位 m
+  lightbar_length_m: 0.056  # 装甲板灯条长度，单位 m
+  max_reprojection_rms_px: 6.3  # PnP 重投影 RMS 绝对上限，单位 px
+  max_reprojection_rms_ratio: 0.02  # PnP 重投影 RMS 相对目标尺寸比例上限
+
+  # 调试图像与信息栏
+  debug_enabled: true  # 调试叠加图发布开关
+  debug_fps: 30.0  # 调试图像帧率上限，单位 Hz
+  debug_width: 960  # 调试画面图像区宽度，单位 px
+  debug_panel_width: 320  # 调试画面信息栏宽度，单位 px
+  debug_small_armor_width_m: 0.140  # 调试线框小装甲板外宽，单位 m
+  debug_small_armor_height_m: 0.125  # 调试线框小装甲板外高，单位 m
+  debug_big_armor_width_m: 0.235  # 调试线框大装甲板外宽，单位 m
+  debug_big_armor_height_m: 0.127  # 调试线框大装甲板外高，单位 m
+  debug_armor_depth_m: 0.020  # 调试线框装甲板厚度，单位 m
+  debug_jpeg_quality: 70  # 调试图 JPEG 压缩质量，范围 1 到 100
+  debug_show_status: true  # 信息栏显示节点运行状态
+  debug_show_performance: true  # 信息栏显示耗时与帧率
+  debug_show_frame_info: true  # 信息栏显示帧序号与时间戳
+  debug_show_diagnostics: true  # 信息栏显示跟踪与火控诊断
 
 # 模型描述相对 sentry_bringup 安装目录，XML 相对模型描述文件
 detector:
-  model_config: models/yolov5.yaml
-  device: GPU
-  confidence_threshold: 0.8
-  nms_threshold: 0.3
-  # 网络角点送入 PnP 前用灯条图像二次精修，阈值用于三通道最大值二值化
-  corner_refine_enabled: true
-  corner_refine_threshold: 150
+  model_config: models/yolov5.yaml  # 模型描述文件路径
+  device: GPU  # OpenVINO 推理设备，如 GPU 或 CPU
+  confidence_threshold: 0.8  # 检测置信度阈值
+  nms_threshold: 0.3  # 非极大值抑制 IoU 阈值
+  corner_refine_enabled: true  # 是否启用灯条角点图像二次精修
+  corner_refine_threshold: 150  # 角点精修三通道最大值二值化阈值
 
 motion_control:
-  request_timeout_ms: 200
-  host_timeout_ms: 1000
-  processing_hz: 100.0  # 请求处理频率
-  status_period_ms: 200  # 诊断发布周期
+  processing_hz: 100.0  # 请求处理与下发频率，单位 Hz
+  status_period_ms: 200  # 诊断状态发布周期，单位 ms
+  request_timeout_ms: 200  # 自瞄请求超时阈值，单位 ms
+  host_timeout_ms: 1000  # 下位机连接超时阈值，单位 ms

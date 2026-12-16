@@ -18,6 +18,9 @@ namespace auto_aim {
         double projectile_speed_mps = 0;
         double gravity_mps2 = 9.81;
         double air_resistance_coefficient_per_m = 0.003;
+        double delay_time_s = 0;
+        double yaw_offset_rad = 0;
+        double pitch_offset_rad = 0;
     };
 
     struct AimSolution {
