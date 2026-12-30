@@ -8,7 +8,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, Shutdown
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import AndSubstitution, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -40,9 +40,17 @@ def generate_launch_description():
     if driver['is_topic_name_with_lidar_ip']:
         raise ValueError('基础 LIO 仅支持单雷达固定话题')
     inputs = {key: driver[key] for key in ('lidar_topic', 'imu_topic', 'lidar_frame', 'imu_frame')}
+    lio = params['lio']['ros__parameters']
+    mapping = {
+        'imu_frame': driver['imu_frame'],
+        'lidar_origin': lio['algorithm']['sensor']['body_from_lidar']['translation'],
+        'base_from_imu': lio['base_from_imu'],
+        'timeout_s': lio['timeout_s'],
+    }
     return LaunchDescription([
         DeclareLaunchArgument('driver', default_value='true'),
         DeclareLaunchArgument('backend', default_value='true'),
+        DeclareLaunchArgument('world_model', default_value='true'),
         DeclareLaunchArgument('robot_state', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
         *(model_preview(share) if params['robot_model']['ros__parameters']['enabled'] else []),
@@ -81,12 +89,12 @@ def generate_launch_description():
         Node(
             package='lio', executable='backend_node', output='screen',
             condition=IfCondition(LaunchConfiguration('backend')),
-            parameters=[str(config), {
-                'imu_frame': driver['imu_frame'],
-                'lidar_origin': params['lio']['ros__parameters']['algorithm']['sensor']['body_from_lidar'][
-                    'translation'],
-                'base_from_imu': params['lio']['ros__parameters']['base_from_imu'],
-                'timeout_s': params['lio']['ros__parameters']['timeout_s'],
-            }],
+            parameters=[str(config), mapping],
+        ),
+        Node(
+            package='world_model', executable='world_model_node', output='screen',
+            condition=IfCondition(AndSubstitution(
+                LaunchConfiguration('backend'), LaunchConfiguration('world_model'))),
+            parameters=[str(config), mapping, {'model_file': str(share / 'urdf' / 'sentry.urdf')}],
         ),
     ])

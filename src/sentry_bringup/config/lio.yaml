@@ -21,10 +21,10 @@ lio:
     # 仅供独立 LIO 测试，安装外参为估计值，固定轴 RPY 分别为 +45、0、180 度
     base_frame_id: base_link
     base_from_imu:
-      #      translation: [-0.1046, 0.1307, 0.2409]  # IMU 原点在大 Yaw 系中的 xyz，单位米
-      #      rotation_xyzw: [0.0, 0.382683432365, 0.923879532511, 0.0]  # 将 IMU 系向量旋转到大 Yaw 系
-      translation: [ 0., 0., 0. ]  # IMU 原点在大 Yaw 系中的 xyz，单位米
-      rotation_xyzw: [ 0., 0., 0., 1.0 ]  # 将 IMU 系向量旋转到大 Yaw 系
+      translation: [-0.1046, 0.1307, 0.2409]  # IMU 原点在大 Yaw 系中的 xyz，单位米
+      rotation_xyzw: [0.0, 0.406736643076, 0.913545457643, 0.0]  # 将 IMU 系向量旋转到大 Yaw 系
+#      translation: [ 0., 0., 0. ]  # IMU 原点在大 Yaw 系中的 xyz，单位米
+#      rotation_xyzw: [ 0., 0., 0., 1.0 ]  # 将 IMU 系向量旋转到大 Yaw 系
     algorithm:
       tracking:
         # 有效回波速率相对正常基准的比例，低于门槛的观测不入图
@@ -83,3 +83,23 @@ backend:
     map_temporary_timeout: 2.5  # 候选和临时体素未再次命中的过期时间，单位秒
     map_clear_misses: 4  # 多少帧的光线穿过后清除，重新命中则清零
     raycast_range: 8.0  # 从雷达光心起算的清除距离，单位米，0 关闭光线清除
+
+world_model:
+  ros__parameters:
+    local:
+      map_size_m: 8.0  # 跟随大 Yaw 原点平移，随观测帧发布
+      resolution_m: 0.025  # 栅格边长
+      observation_timeout_s: 1.0  # 未重新观测的栅格恢复未知
+    global:
+      publish_period_s: 0.5  # 每帧融合，按此周期发布
+      map_size_m: 30.0  # 以 map 原点为中心的正方形边长
+      resolution_m: 0.05
+      min_hits: 3  # 确认障碍所需的命中帧数
+      candidate_timeout_s: 3.0  # 候选命中超时清零，稳定栅格长期保留
+    floor_timeout_s: 3.0  # 允许沿用上次可信地面高度的时间
+    range_m: 8.0  # 雷达光心水平观测半径
+    obstacle_min_m: 0.05  # 相对地面的最低障碍高度
+    obstacle_max_m: 0.8  # 相对地面的最高障碍高度
+    # 大 Yaw 系下的车体自滤包围盒，单位米，按实车调整
+    body_min: [-0.28, -0.26, -0.22]
+    body_max: [0.28, 0.26, 0.20]

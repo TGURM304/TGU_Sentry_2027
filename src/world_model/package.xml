@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package format="3">
+    <name>world_model</name>
+    <version>0.1.0</version>
+    <description>Live occupancy grid from synchronized LIO observations.</description>
+    <maintainer email="interweave@qq.com">Interweave</maintainer>
+    <license>Unspecified</license>
+    <buildtool_depend>ament_cmake</buildtool_depend>
+    <depend>eigen</depend>
+    <depend>geometry_msgs</depend>
+    <depend>grid_map_core</depend>
+    <depend>grid_map_msgs</depend>
+    <depend>grid_map_ros</depend>
+    <depend>message_filters</depend>
+    <depend>nav_msgs</depend>
+    <depend>rclcpp</depend>
+    <depend>sensor_msgs</depend>
+    <depend>std_msgs</depend>
+    <depend>urdf</depend>
+    <test_depend>ament_cmake_gtest</test_depend>
+    <export>
+        <build_type>ament_cmake</build_type>
+    </export>
+</package>
