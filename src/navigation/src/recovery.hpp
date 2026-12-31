@@ -7,8 +7,6 @@
 #include <limits>
 
 namespace navigation {
-using XY = Eigen::Vector2d;
-using Field = Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 constexpr double blocked = std::numeric_limits<double>::infinity();
 
 // 坐标单位为栅格，过顶点时同时检查两侧，调用方保证端点在图内

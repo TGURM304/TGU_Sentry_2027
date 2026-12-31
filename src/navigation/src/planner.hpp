@@ -1,5 +1,7 @@
 #pragma once
 
+#include "optimizer.hpp"
+
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/path.hpp>
 
@@ -15,7 +17,9 @@ struct Confirmation {
 
 struct Result {
     Grid cost;
-    Path path;
+    Path path, raw;
+    Curve curve;
+    bool fallback = false;
     bool adjusted = false;
     Confirmation confirmed;
     std::string status;
@@ -31,8 +35,9 @@ struct MapOptions {
     bool allow_start_overlap = false;
     int release_frames = 3;
     double collision_radius = 0.05, search_radius = 0.8, angle_step = 5, goal_tolerance = 0.3;
+    OptimizerOptions optimizer;
 };
 
 Result plan(const Grid &grid, Point start, const Point *goal, MapOptions options, bool debug,
-            const Path &previous = Path{}, Confirmation confirmed = {});
+            const Path &previous = Path{}, Confirmation confirmed = {}, Curve cached = {});
 }  // namespace navigation

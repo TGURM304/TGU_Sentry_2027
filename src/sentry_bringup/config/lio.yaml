@@ -135,3 +135,13 @@ navigation:
       angle_step_deg: 5.0  # 全向搜索角度间隔，单位度
       goal_tolerance_m: 0.30  # 目标最大修正距离，单位米，0 关闭修正
       retry_interval_s: 0.5  # 无可行路径时的重试间隔，单位秒
+    optimizer:
+      enabled: true  # 平滑脱困出口之后的路径，失败时保留原折线
+      max_speed: 3.0  # 仅用于分段时间分配，单位米每秒
+      max_acceleration: 2.0  # 仅用于分段时间分配，单位米每二次方秒
+      sample_dt: 0.03  # 曲线采样时间间隔上限，单位秒
+      corridor_range: 0.6  # 基于已膨胀代价图扩张方形走廊的边长上限，单位米
+      corridor_shrink: 0.05  # 走廊单侧内缩，单位米
+      max_cost_ratio: 1.10  # 平滑后允许的加权代价与原折线代价之比上限
+      max_iterations: 4  # 含首次求解的碰撞修复轮数上限
+      time_limit_ms: 20.0  # 单次优化预算，超时回退

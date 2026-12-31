@@ -5,6 +5,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,7 @@ using Pose = geometry_msgs::msg::PoseStamped;
 using Goals = geometry_msgs::msg::PoseArray;
 using Flag = std_msgs::msg::Bool;
 using Status = std_msgs::msg::String;
+using Markers = visualization_msgs::msg::MarkerArray;
 
 class Navigation final : public rclcpp::Node {
 public:
@@ -38,6 +40,22 @@ public:
         options_.angle_step = declare_parameter("recovery.angle_step_deg", 5.0);
         options_.goal_tolerance = declare_parameter("recovery.goal_tolerance_m", 0.3);
         retry_interval_ = declare_parameter("recovery.retry_interval_s", 0.5);
+        auto &opt = options_.optimizer;
+        opt.enabled = declare_parameter("optimizer.enabled", opt.enabled);
+        opt.speed = declare_parameter("optimizer.max_speed", opt.speed);
+        opt.acceleration = declare_parameter("optimizer.max_acceleration", opt.acceleration);
+        opt.dt = declare_parameter("optimizer.sample_dt", opt.dt);
+        opt.range = declare_parameter("optimizer.corridor_range", opt.range);
+        opt.shrink = declare_parameter("optimizer.corridor_shrink", opt.shrink);
+        opt.max_cost_ratio = declare_parameter("optimizer.max_cost_ratio", opt.max_cost_ratio);
+        opt.iterations = declare_parameter("optimizer.max_iterations", opt.iterations);
+        opt.budget_ms = declare_parameter("optimizer.time_limit_ms", opt.budget_ms);
+        if (opt.enabled && !(opt.speed > 0 && opt.acceleration > 0 && opt.dt >= 0.001 && opt.dt <= 1 &&
+              opt.range > 0 && opt.range <= 100 && opt.shrink >= 0 && opt.shrink * 2 < opt.range &&
+              opt.max_cost_ratio >= 1 && std::isfinite(opt.max_cost_ratio) &&
+              opt.iterations > 0 && opt.iterations <= 10 && opt.budget_ms > 0 &&
+              opt.budget_ms < timeout_ * 1000 && std::isfinite(float(opt.speed + opt.acceleration))))
+            throw std::invalid_argument("路径优化参数无效，优化预算需小于定位超时");
         if (options_.recovery && !(options_.collision_radius > 0 && options_.collision_radius < options_.radius &&
               options_.release_frames > 0 && options_.search_radius > 0 &&
               options_.angle_step >= 1 && options_.angle_step <= 90 &&
@@ -53,6 +71,8 @@ public:
             throw std::invalid_argument("导航参数无效");
 
         path_ = create_publisher<Path>("~/path", 1);
+        raw_ = create_publisher<Path>("~/raw_path", 1);
+        corridor_ = create_publisher<Markers>("~/corridor", 1);
         adjusted_ = create_publisher<Goals>("~/adjusted_goal", 1);
         cost_ = create_publisher<Grid>("~/costmap", 1);
         status_ = create_publisher<Status>("~/status", 1);
@@ -105,6 +125,30 @@ private:
 
     void publishPath(const Path &path, bool adjusted) {
         path_->publish(path);
+        if (raw_->get_subscription_count()) raw_->publish(previous_.poses.empty() ? path : previous_);
+        if (corridor_->get_subscription_count()) {
+            Markers msg;
+            auto &lines = msg.markers.emplace_back();
+            lines.header = path.header;
+            lines.ns = "sfc";
+            lines.type = lines.LINE_LIST;
+            lines.pose.orientation.w = 1;
+            lines.scale.x = 0.015;
+            lines.color.g = 0.85f;
+            lines.color.b = 1.f;
+            lines.color.a = 0.8f;
+            for (const auto &b : curve_.boxes) {
+                if (b[0] == b[2] && b[1] == b[3]) continue;
+                for (int i : {0, 1, 1, 2, 2, 3, 3, 0}) {
+                    auto &p = lines.points.emplace_back();
+                    p.x = origin_.x + b[i == 1 || i == 2 ? 2 : 0];
+                    p.y = origin_.y + b[i >= 2 ? 3 : 1];
+                    p.z = origin_.z + 0.02;
+                }
+            }
+            lines.action = lines.points.empty() ? lines.DELETE : lines.ADD;
+            corridor_->publish(msg);
+        }
         if (adjusted_->get_subscription_count()) {
             Goals msg;
             msg.header = path.header;
@@ -136,6 +180,7 @@ private:
         ++generation_;
         failed_at_ = 0;
         previous_.poses.clear();
+        curve_ = {};
         confirmed_ = {};
         ready_ = false;
         dirty_ = true;
@@ -181,8 +226,11 @@ private:
             if (generation_ == active_ && !dirty_ && (!local_sub_ || fresh(local_stamp_, timeout_))) {
                 if (!result.cost.data.empty()) cost_->publish(result.cost);
                 if (goal_) {
+                    previous_ = std::move(result.raw);
+                    curve_ = std::move(result.curve);
                     publishPath(result.path, result.adjusted);
-                    previous_ = std::move(result.path);
+                    if (result.fallback)
+                        RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 2000, "路径优化未通过，保留原折线");
                     confirmed_ = result.confirmed;
                     failed_at_ = previous_.poses.empty() ? t : 0;
                     report(result.status);
@@ -194,12 +242,14 @@ private:
         if (!dirty_ && stamp == local_stamp_ && std::hypot(start_.x - p.x, start_.y - p.y) < 0.15) return;
         local_stamp_ = stamp;
         start_ = p;
+        origin_ = grid_->info.origin.position;
         dirty_ = false;
         active_ = generation_;
         job_ = std::async(std::launch::async, [grid = grid_, prior = prior_, start = start_, goal = goal_,
-                          local = local_, options = options_, previous = previous_, confirmed = confirmed_, debug]() mutable {
+                          local = local_, options = options_, previous = previous_, confirmed = confirmed_,
+                          cached = std::move(curve_), debug]() mutable {
             const auto *target = goal ? &goal->pose.position : nullptr;
-            if (!prior && !local) return plan(*grid, start, target, options, debug, previous, confirmed);
+            if (!prior && !local) return plan(*grid, start, target, options, debug, previous, confirmed, std::move(cached));
             // 静态空地只填实时未知，任一层障碍都保留
             Grid fused = *grid;
             if (prior) {
@@ -210,7 +260,7 @@ private:
                 if (addLocalObstacles(fused, *local, start, options)) options.allow_start_overlap = false;
                 fused.header.stamp = local->header.stamp;
             }
-            return plan(fused, start, target, options, debug, previous, confirmed);
+            return plan(fused, start, target, options, debug, previous, confirmed, std::move(cached));
         });
     }
 
@@ -220,14 +270,16 @@ private:
     uint64_t generation_ = 0, active_ = 0;
     bool dirty_ = false, ready_ = false;
     std::string state_;
-    Point start_;
+    Point start_, origin_;
     Path previous_;
+    Curve curve_;
     Confirmation confirmed_;
     int64_t local_stamp_ = 0, failed_at_ = 0;
     Grid::ConstSharedPtr grid_, prior_, local_;
     Pose::ConstSharedPtr pose_, goal_;
     std::future<Result> job_;
-    rclcpp::Publisher<Path>::SharedPtr path_;
+    rclcpp::Publisher<Path>::SharedPtr path_, raw_;
+    rclcpp::Publisher<Markers>::SharedPtr corridor_;
     rclcpp::Publisher<Goals>::SharedPtr adjusted_;
     rclcpp::Publisher<Grid>::SharedPtr cost_;
     rclcpp::Publisher<Status>::SharedPtr status_;

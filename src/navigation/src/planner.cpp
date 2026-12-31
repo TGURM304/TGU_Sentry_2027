@@ -8,7 +8,6 @@
 
 namespace navigation {
 namespace {
-using Route = std::vector<XY>;
 
 // 只检查原始观测，超限立即停止，避免补洞结果向外扩展
 bool smallHole(const Grid &grid, int start, int threshold, int limit) {
@@ -110,13 +109,27 @@ public:
             sum += segment(route[i - 1], route[i]);
         return sum;
     }
+
+    Curve smooth(const Route &route, const OptimizerOptions &options, Curve cached) const {
+        // 与原折线用同一张图逐段检查，包括跨越格角和重接起点的线段
+        const double limit = cost(route) * options.max_cost_ratio;
+        if (!std::isfinite(limit)) return {};
+        if (cached.reusable(route, costMap, mapping)) {
+            cached.points.front() = route.front();
+            cached.points.back() = route.back();
+            if (cost(cached.points) <= limit) return cached;
+        }
+        auto curve = optimize(route, costMap, mapping, options);
+        if (cost(curve.points) <= limit) return curve;
+        return {};
+    }
 };
 }  // namespace
 
 Result plan(const Grid &grid, Point start, const Point *goal, MapOptions options, bool debug,
-            const Path &previous, Confirmation confirmed) {
+            const Path &previous, Confirmation confirmed, Curve cached) {
     Result result;
-    result.path.header = grid.header;
+    result.raw.header = result.path.header = grid.header;
     if (debug) result.cost = grid;
     const auto &m = grid.info;
     const auto &o = m.origin.position;
@@ -190,7 +203,7 @@ Result plan(const Grid &grid, Point start, const Point *goal, MapOptions options
                 result.confirmed.better_path = confirmed.better_path + fresh;
         } else if (!std::isfinite(old_cost)) route.clear();
     }
-    if (route.empty()) {
+    if (!std::isfinite(planner.cost(route))) {
         result.status = "no_path";
         return result;
     }
@@ -199,15 +212,31 @@ Result plan(const Grid &grid, Point start, const Point *goal, MapOptions options
     result.confirmed.recovery_left = escape ? options.release_frames :
         std::max(0, confirmed.recovery_left - fresh);
     result.status = result.confirmed.recovery_left ? "recovering" : result.adjusted ? "goal_adjusted" : "planned";
-    if (escape) route.insert(route.begin(), origin);
-    for (const auto &p : route) {
-        auto &pose = result.path.poses.emplace_back();
-        pose.header = grid.header;
-        pose.pose.orientation.w = 1;
-        pose.pose.position.x = o.x + p.x() * m.resolution;
-        pose.pose.position.y = o.y + p.y() * m.resolution;
-        pose.pose.position.z = o.z + 0.03;
+    if (options.optimizer.enabled && route.size() > 2) {
+        try {
+            result.curve = planner.smooth(route, options.optimizer, std::move(cached));
+        } catch (const std::exception &) {
+            result.curve = {};
+        }
+        result.fallback = result.curve.points.empty();
     }
+    // 脱困段只由 recover 验证，原样拼回两条路径，不参与走廊求解
+    auto write = [&](Path &path, const Route &points) {
+        path.poses.reserve(points.size() + escape);
+        auto append = [&](const XY &p) {
+            auto &pose = path.poses.emplace_back();
+            pose.header = grid.header;
+            pose.pose.orientation.w = 1;
+            pose.pose.position.x = o.x + p.x() * m.resolution;
+            pose.pose.position.y = o.y + p.y() * m.resolution;
+            pose.pose.position.z = o.z + 0.03;
+        };
+        if (escape) append(origin);
+        for (const auto &p : points) append(p);
+    };
+    write(result.raw, route);
+    if (!result.curve.points.empty()) write(result.path, result.curve.points);
+    else result.path = result.raw;
     return result;
 }
 }  // namespace navigation
