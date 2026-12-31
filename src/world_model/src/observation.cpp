@@ -16,6 +16,8 @@ ObservationFilter::ObservationFilter(Sensor sensor) : sensor_(sensor) {
 
 // 在重力对齐的 map 系中寻找雷达下方的水平面，已有地面时只跟踪附近的峰
 bool ObservationFilter::estimateFloor(int64_t stamp, const Point &origin, const Points &points) {
+    // 地面跟踪超时后清空旧高度，允许坡道或 Z 轴跳变后重新初始化
+    if (floor_ && stamp - floor_stamp_ > sensor_.floor_timeout * 1e9) floor_.reset();
     constexpr double bin = 0.02;
     std::array<int, 110> counts{};
     int candidates = 0;
