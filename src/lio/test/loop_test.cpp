@@ -1,9 +1,19 @@
+#include <algorithm>
+#include <array>
 #include <gtest/gtest.h>
 #include "backend/loop.hpp"
 
 namespace {
     using namespace backend;
     using Cloud = std::vector<Eigen::Vector3f>;
+
+    // 体素哈希表的桶数不同，不应要求遍历顺序一致
+    auto sorted(const KeyframeMap &map) {
+        std::vector<std::array<double, 3>> xyz;
+        for (const auto &p : map.snapshot().points) xyz.push_back({p.x(), p.y(), p.z()});
+        std::sort(xyz.begin(), xyz.end());
+        return xyz;
+    }
 
     // 不对称的两面墙与地面，避免对称场景的偏航歧义
     Cloud room(bool flat = false) {
@@ -23,13 +33,14 @@ namespace {
         KeyframeMap map{0.05};
         PoseGraph graph;
         LoopClosure loops;
+        LoopTiming timing;
 
         bool add(double x, const Cloud &cloud, double yaw = 0) {
             zlio::Pose odom;
             odom.position.x() = x;
             odom.rotation = Eigen::AngleAxisd(yaw, zlio::Vec3::UnitZ());
-            map.add({zlio::nanoseconds(1.0 + map.size()), odom, graph.append(odom), cloud});
-            return loops.update(map, graph, 15);
+            map.record({zlio::nanoseconds(1.0 + map.size()), odom, graph.append(odom), cloud}, true);
+            return loops.update(map, graph, 15, timing);
         }
 
         void leave(const Cloud &cloud) {
@@ -52,10 +63,63 @@ namespace {
         EXPECT_LT(last.map_pose.position.norm(), 0.07);
         EXPECT_LT(last.map_pose.rotation.angularDistance(
                       Eigen::Quaterniond(Eigen::AngleAxisd(yaw, zlio::Vec3::UnitZ()))), 0.02);
-        for (const auto &p : route.map.centroids())
+        for (const auto &p : route.map.rebuilt().centroids())
             EXPECT_FALSE(p.x() > 2.35 && p.x() < 2.65);
         EXPECT_FALSE(route.add(0.4, points, yaw + 0.04));
         EXPECT_EQ(route.loops.count(), 1u);
+    }
+
+    TEST(LoopClosure, ReplayTailMatchesSerialMapping) {
+        Route live, serial;
+        const auto points = room();
+        serial.leave(points);
+        ASSERT_TRUE(serial.add(0.3, points));
+        serial.map = serial.map.rebuilt();
+        KeyframeMap history(0.05);
+        PoseGraph graph;
+        LoopClosure loops;
+        LoopTiming timing;
+        for (size_t i = 0; i < serial.map.size(); ++i) {
+            auto key = serial.map[i];
+            key.map_pose = live.graph.append(key.odom_pose);
+            live.map.add(key);
+            key.map_pose = graph.append(key.odom_pose);
+            history.record(key, true);
+            EXPECT_EQ(loops.update(history, graph, 15, timing), i + 1 == serial.map.size());
+        }
+        auto next = history.rebuilt();
+        PoseGraph trial(graph);
+        EXPECT_EQ(next[0].cloud, live.map[0].cloud);
+        EXPECT_NEAR(live.map[18].map_pose.position.x(), 0.3, 1e-6);
+        EXPECT_LT(next[18].map_pose.position.norm(), 0.07);
+
+        // 重建期间静止补帧、移动并再次补帧，不能沿用旧地图的位姿
+        for (auto *route : {&live, &serial}) {
+            zlio::Pose odom = route->map[18].odom_pose;
+            route->map.observe({zlio::nanoseconds(19.5), odom, {}, {{1, 0, 0}}});
+            odom.position.x() += 1;
+            route->map.add({zlio::nanoseconds(20.), odom, route->graph.append(odom), {{2, 0, 0}}});
+            route->map.observe({zlio::nanoseconds(20.5), odom, {}, {{3, 0, 0}}});
+        }
+        while (next.frameCount() < live.map.frameCount()) {
+            auto [frame, key] = live.map.frame(next.frameCount());
+            if (key) {
+                frame.map_pose = trial.append(frame.odom_pose);
+                next.add(frame);
+            } else {
+                next.observe(frame);
+            }
+        }
+        EXPECT_EQ(next.size(), serial.map.size());
+        EXPECT_EQ(next.stamp(), serial.map.stamp());
+        EXPECT_EQ(sorted(next), sorted(serial.map));
+        EXPECT_TRUE(trial.mapFromOdom().position.isApprox(serial.graph.mapFromOdom().position));
+        EXPECT_EQ(history.size(), 19u);
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        EXPECT_THROW(next.rebuild(std::vector<zlio::Pose>(next.size()), cancelled.get_token()),
+                     std::runtime_error);
+        EXPECT_EQ(sorted(next), sorted(serial.map));
     }
 
     TEST(LoopClosure, RejectPlaneAndWrongGeometry) {
@@ -76,6 +140,33 @@ namespace {
         const auto points = room();
         for (int i = 0; i < 20; ++i) EXPECT_FALSE(route.add(0.03 * i, points));
         EXPECT_EQ(route.loops.count(), 0u);
+    }
+
+    TEST(LoopClosure, BatchUsesFinalPosesAndAllObservations) {
+        Route batch;
+        const auto points = room();
+        batch.leave(points);
+        ASSERT_TRUE(batch.add(0.3, points));
+        auto serial = batch.map.rebuilt();
+        backend::Keyframe observation{zlio::nanoseconds(19.5), {}, {}, {{0, 1, 0}}};
+        batch.map.record(observation, false);
+        serial.observe(observation);
+        for (int i = 0; i < 16; ++i) {
+            EXPECT_FALSE(batch.add(3. + i * .3, {{0, 0, 0}}));
+            serial.add(batch.map[batch.map.size() - 1]);
+        }
+        ASSERT_TRUE(batch.add(.32, points));
+        serial.add(batch.map[batch.map.size() - 1]);
+        ASSERT_EQ(batch.loops.count(), 2u);
+        EXPECT_TRUE(batch.map.centroids().empty());
+        std::vector<zlio::Pose> poses;
+        for (size_t i = 0; i < batch.map.size(); ++i) poses.push_back(batch.map[i].map_pose);
+        serial.rebuild(poses);
+        auto result = batch.map.rebuilt();
+        EXPECT_EQ(result.frameCount(), serial.frameCount());
+        EXPECT_EQ(result.size(), serial.size());
+        EXPECT_EQ(result.stamp(), serial.stamp());
+        EXPECT_EQ(sorted(result), sorted(serial));
     }
 
     TEST(LoopClosure, RejectContradictoryReturnThenAcceptConsistentOne) {

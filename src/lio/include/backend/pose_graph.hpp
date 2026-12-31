@@ -12,6 +12,7 @@ namespace backend {
     public:
         PoseGraph();
         PoseGraph(const PoseGraph &other);
+        PoseGraph(PoseGraph &&other) noexcept;
         PoseGraph &operator=(PoseGraph &&other) noexcept;
         ~PoseGraph();
         zlio::Pose append(const zlio::Pose &odom);

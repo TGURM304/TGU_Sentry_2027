@@ -15,9 +15,13 @@ namespace backend {
     std::optional<Transform> registerLoop(const KeyframeMap &map, size_t history,
                                           Transform initial);
 
+    struct LoopTiming {
+        double search_ms = 0, registration_ms = 0, optimization_ms = 0;
+    };
+
     class LoopClosure {
     public:
-        bool update(KeyframeMap &map, PoseGraph &graph, double min_interval);
+        bool update(KeyframeMap &map, PoseGraph &graph, double min_interval, LoopTiming &timing);
         size_t count() const { return accepted_.size(); }
 
     private:

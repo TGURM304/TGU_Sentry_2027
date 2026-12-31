@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 namespace backend {
@@ -45,6 +46,59 @@ namespace backend {
         return moment.hits < stable_hits_ && now - moment.last_hit >= timeout_;
     }
 
+    KeyframeMap::ObservationGate::ObservationGate(const KeyframeMap &map, int frames)
+        : inverse_leaf_(map.inverse_leaf_), window_(std::max(map.stable_hits_, map.clear_misses_)),
+          frames_(frames == 0 ? 0 : std::max(frames, window_)) {
+        if (frames < 0) throw std::invalid_argument("静止补帧数不能为负");
+    }
+
+    bool KeyframeMap::ObservationGate::changed(const Scan &from, const Scan &to) const {
+        // 同一表面的小幅抖动可能跨格，只对持续出现且另一窗口邻域为空的回波响应
+        for (const auto &[key, hit] : from) {
+            if (hit.count < window_ || to.contains(key)) continue;
+            bool nearby = false;
+            for (int x = -1; x <= 1 && !nearby; ++x)
+                for (int y = -1; y <= 1 && !nearby; ++y)
+                    for (int z = -1; z <= 1 && !nearby; ++z)
+                        nearby = to.contains({key[0] + x, key[1] + y, key[2] + z});
+            if (!nearby) return true;
+        }
+        return false;
+    }
+
+    bool KeyframeMap::ObservationGate::accept(const Keyframe &frame, bool keyframe) {
+        if (!frames_) return true;
+        if (keyframe || !anchor_ || shouldCreateKeyframe(*anchor_, frame.odom_pose,
+                                                        0.5 / inverse_leaf_, std::numbers::pi / 360)) {
+            anchor_ = frame.odom_pose;
+            remaining_ = frames_;
+            scans_ = 0;
+            current_.clear();
+            reference_.clear();
+        }
+        const bool collecting = remaining_ > 0;
+        if (collecting && --remaining_ >= window_) return true;
+
+        // 在连续的 odom 系比较两个窗口，回环修正不会被当成场景变化
+        ++scans_;
+        for (const auto &point : *frame.cloud) {
+            auto &hit = current_[keyOf(frame.odom_pose.apply(point.cast<double>()) * inverse_leaf_)];
+            if (hit.last != scans_) {
+                hit.last = scans_;
+                ++hit.count;
+            }
+        }
+        if (scans_ < window_) return collecting;
+        scans_ = 0;
+        if (collecting) {
+            reference_.swap(current_);
+        } else if (changed(current_, reference_) || changed(reference_, current_)) {
+            remaining_ = frames_;
+        }
+        current_.clear();
+        return collecting || remaining_ > 0;
+    }
+
     // 读取和再次命中时即时判断过期，定期回收无人再访问的体素
     void KeyframeMap::cleanup(zlio::Time now) {
         if (now - last_cleanup_ < timeout_) return;
@@ -72,23 +126,50 @@ namespace backend {
     void KeyframeMap::add(Keyframe frame) {
         cleanup(frame.stamp);
         project(voxels_, frame, frame.map_pose, frames_.size() + 1);
-        keys_.push_back(frames_.size());
+        record(std::move(frame), true);
+    }
+
+    std::pair<Keyframe, bool> KeyframeMap::frame(size_t index) const {
+        return {frames_.at(index), std::binary_search(keys_.begin(), keys_.end(), index)};
+    }
+
+    void KeyframeMap::record(Keyframe frame, bool keyframe) {
+        if (keyframe) keys_.push_back(frames_.size());
         frames_.push_back(std::move(frame));
     }
 
-    void KeyframeMap::rebuild(const std::vector<zlio::Pose> &poses) {
+    void KeyframeMap::setPoses(const std::vector<zlio::Pose> &poses) {
+        if (poses.size() != size()) throw std::invalid_argument("关键帧数量不匹配");
+        for (size_t k = 0; k < size(); ++k)
+            frames_[keys_[k]].map_pose = poses[k];
+    }
+
+    KeyframeMap KeyframeMap::rebuilt(std::stop_token stop) const {
+        // 回环历史仅含位姿和只读点云引用，按本批最终位姿重投影一次
+        if (!voxels_.empty()) throw std::logic_error("回环历史不应包含实时体素");
+        KeyframeMap result(*this);
+        std::vector<zlio::Pose> poses;
+        poses.reserve(size());
+        for (auto i : keys_) poses.push_back(frames_[i].map_pose);
+        result.rebuild(poses, stop);
+        return result;
+    }
+
+    void KeyframeMap::rebuild(const std::vector<zlio::Pose> &poses, std::stop_token stop) {
         if (poses.size() != size()) throw std::invalid_argument("关键帧数量不匹配");
         // 重投影全部成功后再替换，避免残留优化前的重影或半张地图
         Grid next;
         next.reserve(voxels_.size());
         for (size_t k = 0; k < size(); ++k) {
+            if (stop.stop_requested()) throw std::runtime_error("取消地图重建");
             const size_t first = keys_[k], end = k + 1 < size() ? keys_[k + 1] : frames_.size();
             project(next, frames_[first], poses[k], first + 1);
-            for (size_t i = first + 1; i < end; ++i)
+            for (size_t i = first + 1; i < end; ++i) {
+                if (stop.stop_requested()) throw std::runtime_error("取消地图重建");
                 project(next, frames_[i], observationPose(frames_[first], poses[k], frames_[i].odom_pose), i + 1);
+            }
         }
-        for (size_t k = 0; k < size(); ++k)
-            frames_[keys_[k]].map_pose = poses[k];
+        setPoses(poses);
         if (!frames_.empty())
             std::erase_if(next, [&](const auto &item) { return expired(item.second, stamp()); });
         voxels_.swap(next);
@@ -138,10 +219,10 @@ namespace backend {
                               size_t id) const {
         // 先登记所有端点，同帧命中优先于穿透，每个体素每帧最多投一票
         std::vector<zlio::Vec3> rays;
-        if (ray_cells_ > 0 && id > 1) rays.reserve(frame.cloud.size());
+        if (ray_cells_ > 0 && id > 1) rays.reserve(frame.cloud->size());
         // 保留机体系几何，按上游单精度体素归属和双精度质心规则增量投影
         const auto rotation = pose.rotation.toRotationMatrix();
-        for (const auto &point : frame.cloud) {
+        for (const auto &point : *frame.cloud) {
             const Eigen::Vector3f world =
                 (rotation * point.cast<double>() + pose.position).cast<float>();
             const zlio::Vec3 cell = (world * inverse_leaf_).cast<double>();
@@ -161,11 +242,11 @@ namespace backend {
         for (const auto &end : rays) clearRay(grid, start, end, id);
     }
 
-    std::vector<zlio::Vec3> KeyframeMap::centroids(bool stable_only) const {
+    std::vector<zlio::Vec3> KeyframeMap::centroids(bool stable_only, zlio::Time now) const {
         std::vector<zlio::Vec3> points;
         points.reserve(voxels_.size());
         for (const auto &[key, moment] : voxels_)
-            if (moment.hits >= (stable_only ? stable_hits_ : min_hits_) && !expired(moment, stamp()))
+            if (moment.hits >= (stable_only ? stable_hits_ : min_hits_) && !expired(moment, std::max(now, stamp())))
                 points.push_back(moment.sum / static_cast<double>(moment.count));
         return points;
     }

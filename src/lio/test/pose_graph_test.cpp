@@ -4,6 +4,54 @@
 #include "backend/keyframe_map.hpp"
 #include "backend/pose_graph.hpp"
 
+TEST(KeyframeMap, StationaryHistoryAndSceneChanges) {
+    backend::KeyframeMap map(.05, 2, 4, 8., zlio::Vec3::Zero(), 6);
+    backend::KeyframeMap::ObservationGate gate(map, 24);
+    zlio::Pose pose;
+    zlio::Time stamp = 0;
+    auto feed = [&](float x, bool key = false) {
+        backend::Keyframe frame{++stamp, pose, pose, {{x, 0, 0}, {x, 0, 0}}};
+        if (!gate.accept(frame, key)) return false;
+        if (key) map.add(frame);
+        else map.observe(frame);
+        return true;
+    };
+    ASSERT_TRUE(feed(3, true));
+    for (int i = 1; i < 1000; ++i) EXPECT_EQ(feed(3), i < 24);
+    EXPECT_EQ(map.frameCount(), 24u);
+    ASSERT_EQ(map.snapshot().points.size(), 1u);
+    for (int i = 0; i < 36; ++i) feed(1);
+    ASSERT_EQ(map.snapshot().points.size(), 2u);
+    for (int i = 0; i < 36; ++i) feed(3);
+    ASSERT_EQ(map.snapshot().points.size(), 1u);
+    EXPECT_DOUBLE_EQ(map.snapshot().points.front().x(), 3.);
+    EXPECT_FALSE(feed(3));
+    pose.position.x() = .01;
+    EXPECT_FALSE(feed(3));
+    pose.position.x() = .03;
+    EXPECT_TRUE(feed(3));
+    for (int i = 0; i < 30; ++i) feed(3);
+    EXPECT_FALSE(feed(3));
+    pose.rotation = Eigen::AngleAxisd(.01, zlio::Vec3::UnitZ());
+    EXPECT_TRUE(feed(3));
+    EXPECT_TRUE(feed(3, true));
+    EXPECT_EQ(map.size(), 2u);
+}
+
+TEST(KeyframeMap, ObservationGateLimitsAndExpiry) {
+    backend::KeyframeMap map(.05, 1, 2, 8., zlio::Vec3::Zero(), 4);
+    EXPECT_THROW(backend::KeyframeMap::ObservationGate(map, -1), std::invalid_argument);
+    backend::KeyframeMap::ObservationGate disabled(map, 0), gate(map, 1);
+    for (int i = 0; i < 20; ++i) {
+        backend::Keyframe frame{i + 1, {}, {}, {{1, 0, 0}}};
+        EXPECT_TRUE(disabled.accept(frame, !i));
+        EXPECT_EQ(gate.accept(frame, !i), i < 4);
+    }
+    map.add({1, {}, {}, {{1, 0, 0}}});
+    EXPECT_EQ(map.centroids().size(), 1u);
+    EXPECT_TRUE(map.centroids(false, zlio::nanoseconds(2.)).empty());
+}
+
 TEST(KeyframeMap, OccludedTrailExpiresAndOnlyStablePointsAreSaved) {
     backend::KeyframeMap map(.1, 2, 2, 8., zlio::Vec3::Zero(), 3, 1.5);
     const Eigen::Vector3f wall(0, 4.05f, 0), far(3.05f, 0, 0), near(1.05f, 0, 0);
@@ -77,7 +125,7 @@ TEST(KeyframeMap, FilterRebuildAndSave) {
     zlio::Pose pose;
     pose.position.x() = -4;
     map.rebuild(std::vector<zlio::Pose>(map.size(), pose));
-    EXPECT_EQ(map[0].cloud.size(), 3u);
+    EXPECT_EQ(map[0].cloud->size(), 3u);
     const auto snapshot = map.snapshot();
     ASSERT_EQ(snapshot.points.size(), 1u);
     EXPECT_EQ(snapshot.trajectory.size(), 5u);

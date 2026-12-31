@@ -1,10 +1,12 @@
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <mutex>
 #include <numbers>
 #include <optional>
+#include <thread>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <interfaces/msg/lio_status.hpp>
 #include <interfaces/srv/save_map.hpp>
@@ -35,7 +37,8 @@ public:
         map_(positive("map_resolution", 0.1), declare_parameter<int>("map_min_hits", 2),
              declare_parameter<int>("map_clear_misses", 3), declare_parameter("raycast_range", 8.0),
              lidarOrigin(), declare_parameter<int>("map_stable_hits", 10),
-             positive("map_temporary_timeout", 1.5)) {
+             positive("map_temporary_timeout", 1.5)),
+        observations_(map_, declare_parameter<int>("map_stationary_frames", 24)) {
         body_ = declare_parameter("imu_frame", "lidar_imu_link");
         mount_ = zlio::ros::mountingPose(
             declare_parameter<std::vector<double>>("base_from_imu.translation", {0., 0., 0.}),
@@ -45,7 +48,7 @@ public:
         observation_interval_ = declare_parameter("map_observation_interval", 0.5);
         if (!std::isfinite(observation_interval_) || observation_interval_ < 0)
             throw std::invalid_argument("地图观测周期不能为负或非有限值");
-        loop_enabled_ = declare_parameter("loop_enabled", true);
+        const bool loop_enabled = declare_parameter("loop_enabled", true);
         loop_interval_ = positive("loop_min_interval", 15.0);
         angle_ = positive("keyframe_angle", 10.0) * std::numbers::pi / 180.0;
         if (angle_ > std::numbers::pi) throw std::invalid_argument("关键帧角度不能超过 180 度");
@@ -80,9 +83,21 @@ public:
             [this](SaveMap::Request::SharedPtr request, SaveMap::Response::SharedPtr response) {
                 saveMap(request->directory, *response);
             }, rclcpp::ServicesQoS(), writer_);
+        if (loop_enabled)
+            loop_worker_ = std::jthread([this, history = map_](std::stop_token token) mutable {
+                try {
+                    runLoops(history, token);
+                } catch (const std::exception &error) {
+                    if (!token.stop_requested())
+                        RCLCPP_ERROR(get_logger(), "回环线程已停止，保留实时建图：%s", error.what());
+                }
+            });
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+    using Ms = std::chrono::duration<double, std::milli>;
+
     struct Pending {
         zlio::Pose pose;
         Cloud::ConstSharedPtr cloud;
@@ -119,6 +134,7 @@ private:
         if (stopped_) return;
         stop_reason_ = reason;
         stopped_ = true;
+        loop_worker_.request_stop();
         queue_.clear();
         RCLCPP_ERROR(get_logger(), "%s", reason);
     }
@@ -168,8 +184,10 @@ private:
             const bool keyframe = !anchor_ || backend::shouldCreateKeyframe(*anchor_, body, distance_, angle_);
             const bool due = observation_interval_ > 0 &&
                              zlio::seconds(stamp - last_observation_) >= observation_interval_;
-            if (keyframe || (due && queue_.empty())) {
-                if (queue_.size() >= 5) return;
+            // 队列满时只跳过本次入图，定位和 TF 仍按同步帧发布
+            if (keyframe && queue_.size() >= 5) {
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "建图队列满，跳过本次关键帧");
+            } else if (keyframe || (due && queue_.empty())) {
                 queue_.push_back({body, cloud, keyframe});
                 last_observation_ = stamp;
                 if (keyframe) anchor_ = body;
@@ -219,6 +237,88 @@ private:
         return true;
     }
 
+    // 实时建图和重建追帧使用相同的位姿图与体素更新规则
+    static void append(backend::KeyframeMap &map, backend::PoseGraph &graph,
+                       backend::Keyframe frame, bool keyframe) {
+        if (keyframe) {
+            frame.map_pose = graph.append(frame.odom_pose);
+            map.add(std::move(frame));
+        } else {
+            map.observe(std::move(frame));
+        }
+    }
+
+    void runLoops(backend::KeyframeMap &history, std::stop_token token) {
+        backend::LoopClosure loops;
+        backend::PoseGraph graph;
+        while (!token.stop_requested()) {
+            std::unique_lock lock(map_mutex_);
+            loop_ready_.wait(lock, token, [&] { return map_.size() > history.size(); });
+            if (token.stop_requested() || stopped_ || !map_complete_) return;
+            // 积压期间的所有回环逐条优化，只重建最终版本
+            size_t target = map_.size();
+            bool draining = target - history.size() > 1;
+            const size_t before = loops.count();
+            backend::LoopTiming t;
+            const auto start = Clock::now();
+            while (history.size() < target) {
+                auto [frame, keyframe] = map_.frame(history.frameCount());
+                lock.unlock();
+                if (keyframe) frame.map_pose = graph.append(frame.odom_pose);
+                history.record(std::move(frame), keyframe);
+                if (keyframe) loops.update(history, graph, loop_interval_, t);
+                lock.lock();
+                // 积压批次只追加一次边界处的新帧，避免持续运动让重建一直推迟
+                if (draining && history.size() == target && loops.count() != before) {
+                    loop_ready_.wait_for(lock, token, 100ms, [&] { return map_.size() > target; });
+                    draining = false;
+                    target = map_.size();
+                }
+                if (token.stop_requested() || stopped_ || !map_complete_) return;
+            }
+            lock.unlock();
+            if (loops.count() == before) {
+                RCLCPP_DEBUG(get_logger(), "关键帧 %zu，检索 %.1f ms，配准 %.1f ms，图优化 %.1f ms",
+                             history.size(), t.search_ms, t.registration_ms, t.optimization_ms);
+                continue;
+            }
+
+            const auto building = Clock::now();
+            auto next = history.rebuilt(token);
+            const auto rebuilt = Clock::now();
+            backend::PoseGraph next_graph(graph);
+            // 锁内只读取下一帧或切换版本，追帧计算和旧图释放都在锁外
+            for (;;) {
+                lock.lock();
+                if (token.stop_requested() || stopped_ || !map_complete_) return;
+                if (next.frameCount() == map_.frameCount()) break;
+                auto [tail, is_key] = map_.frame(next.frameCount());
+                lock.unlock();
+                append(next, next_graph, std::move(tail), is_key);
+            }
+            const auto correction = next_graph.mapFromOdom();
+            {
+                std::lock_guard state_lock(mutex_);
+                if (stopped_) return;
+                std::swap(map_, next);
+                std::swap(graph_, next_graph);
+                correction_ = correction;
+                loop_count_ = loops.count();
+            }
+            lock.unlock();
+            const auto end = Clock::now();
+            const size_t added = next.size() - history.size();
+            RCLCPP_INFO(get_logger(),
+                        "累计回环 %zu，本批 %zu 次，关键帧 %zu，追补 %zu 个关键帧和 %zu 个补充观测，"
+                        "检索 %.1f ms，配准 %.1f ms，图优化 %.1f ms，重建 %.1f ms，"
+                        "追帧切换 %.1f ms，总计 %.1f ms",
+                        loops.count(), loops.count() - before, history.size(), added,
+                        next.frameCount() - history.frameCount() - added, t.search_ms, t.registration_ms,
+                        t.optimization_ms, Ms(rebuilt - building).count(), Ms(end - rebuilt).count(),
+                        Ms(end - start).count());
+        }
+    }
+
     void integrate() {
         Pending frame;
         {
@@ -228,51 +328,60 @@ private:
             queue_.pop_front();
         }
         try {
+            const auto start = Clock::now();
             const auto &cloud = *frame.cloud;
-            backend::Keyframe key{zlio::ros::messageTime(cloud.header.stamp), frame.pose, frame.pose, {}};
-            key.cloud.reserve(cloud.width);
+            backend::Keyframe::Cloud points;
+            points.reserve(cloud.width);
             for (size_t i = 0; i < cloud.width; ++i) {
                 Eigen::Vector3f point;
                 std::memcpy(point.data(), cloud.data.data() + i * cloud.point_step, 3 * sizeof(float));
-                if (point.allFinite()) key.cloud.push_back(point);
+                if (point.allFinite()) points.push_back(point);
             }
-            if (key.cloud.empty()) return stop("关键帧没有有效点");
-            std::lock_guard map_lock(map_mutex_);
+            if (points.empty()) return stop("关键帧没有有效点");
+            backend::Keyframe key{zlio::ros::messageTime(cloud.header.stamp), frame.pose, frame.pose,
+                                  std::move(points)};
+            observation_stamp_ = key.stamp;
+            if (!observations_.accept(key, frame.keyframe)) return;
+            const auto decoded = Clock::now();
+            std::unique_lock map_lock(map_mutex_);
             {
                 std::lock_guard lock(mutex_);
                 if (stopped_ || !tracking_) return;
             }
+            const auto ready = Clock::now();
             map_complete_ = false;
-            if (!frame.keyframe) {
-                map_.observe(std::move(key));
-                map_complete_ = true;
-                return;
+            append(map_, graph_, std::move(key), frame.keyframe);
+            if (frame.keyframe) {
+                const auto correction = graph_.mapFromOdom();
+                std::lock_guard lock(mutex_);
+                correction_ = correction;
+                committed_ = frame.pose;
+                if (!tracking_) anchor_ = committed_;
+                count_ = map_.size();
             }
-            key.map_pose = graph_.append(key.odom_pose);
-            map_.add(std::move(key));
-            if (loop_enabled_ && loops_.update(map_, graph_, loop_interval_)) {
-                RCLCPP_INFO(get_logger(), "回环优化完成，关键帧 %zu，累计回环 %zu",
-                            map_.size(), loops_.count());
-            }
-            const auto correction = graph_.mapFromOdom();
-            std::lock_guard lock(mutex_);
-            correction_ = correction;
-            committed_ = frame.pose;
-            if (!tracking_) anchor_ = committed_;
-            count_ = map_.size();
-            loop_count_ = loops_.count();
             map_complete_ = true;
+            map_lock.unlock();
+            if (frame.keyframe) loop_ready_.notify_one();
+            const auto end = Clock::now();
+            if (end - start >= 100ms)
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
+                    "实时建图慢帧：%s，解码 %.1f ms，等锁 %.1f ms，入图 %.1f ms",
+                    frame.keyframe ? "关键帧" : "补充观测", Ms(decoded - start).count(),
+                    Ms(ready - decoded).count(), Ms(end - ready).count());
         } catch (const std::exception &error) {
             stop(error.what());
         }
     }
 
     void publishMap() {
-        if (stopped_ || !map_.size() || !map_pub_->get_subscription_count()) return;
+        if (stopped_ || !map_pub_->get_subscription_count()) return;
         try {
             std_msgs::msg::Header header;
-            header.stamp = zlio::ros::makeTimeMessage(map_.stamp());
-            const auto points = map_.centroids();
+            std::unique_lock lock(map_mutex_);
+            if (!map_complete_ || !map_.size()) return;
+            header.stamp = zlio::ros::makeTimeMessage(observation_stamp_);
+            const auto points = map_.centroids(false, observation_stamp_);
+            lock.unlock();
             Cloud cloud;
             if (points.empty()) {
                 // 尚无可显示体素或旧点全部清除时，避免在空缓冲区上构造迭代器
@@ -312,15 +421,15 @@ private:
             s.reason = "等待前端初始化";
         } else {
             s.state = s.odometry_valid || fresh(last_) ? Status::DEGRADED : Status::INVALID;
-            s.reason = s.odometry_valid ? "缺少有效同步帧或队列已满" : "前端退化或超时，暂停建图";
+            s.reason = s.odometry_valid ? "缺少有效同步帧" : "前端退化或超时，暂停建图";
         }
         status_pub_->publish(s);
     }
 
     backend::KeyframeMap map_;
+    backend::KeyframeMap::ObservationGate observations_;
+    zlio::Time observation_stamp_ = 0;
     backend::PoseGraph graph_;
-    backend::LoopClosure loops_;
-    bool loop_enabled_;
     double loop_interval_;
     zlio::Pose correction_, mount_;
     std::string body_, stop_reason_;
@@ -347,6 +456,8 @@ private:
     rclcpp::CallbackGroup::SharedPtr worker_, writer_;
     rclcpp::Service<SaveMap>::SharedPtr save_;
     rclcpp::TimerBase::SharedPtr watchdog_, integrate_, publish_;
+    std::condition_variable_any loop_ready_;
+    std::jthread loop_worker_;
 };
 
 int main(int argc, char **argv) {

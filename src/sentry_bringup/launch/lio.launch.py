@@ -41,6 +41,9 @@ def generate_launch_description():
         raise ValueError('基础 LIO 仅支持单雷达固定话题')
     inputs = {key: driver[key] for key in ('lidar_topic', 'imu_topic', 'lidar_frame', 'imu_frame')}
     lio = params['lio']['ros__parameters']
+    world = params['world_model']['ros__parameters']
+    use_static = ParameterValue(LaunchConfiguration('static_map'), value_type=bool)
+    body_radius = min(*world['body_max'][:2], *(-v for v in world['body_min'][:2]))
     mapping = {
         'imu_frame': driver['imu_frame'],
         'lidar_origin': lio['algorithm']['sensor']['body_from_lidar']['translation'],
@@ -50,7 +53,11 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('driver', default_value='true'),
         DeclareLaunchArgument('backend', default_value='true'),
+        DeclareLaunchArgument('loop_enabled', default_value=str(
+            params['backend']['ros__parameters']['loop_enabled']).lower()),
         DeclareLaunchArgument('world_model', default_value='true'),
+        DeclareLaunchArgument('static_map', default_value='false'),
+        DeclareLaunchArgument('navigation', default_value='true'),
         DeclareLaunchArgument('robot_state', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
         *(model_preview(share) if params['robot_model']['ros__parameters']['enabled'] else []),
@@ -89,12 +96,24 @@ def generate_launch_description():
         Node(
             package='lio', executable='backend_node', output='screen',
             condition=IfCondition(LaunchConfiguration('backend')),
-            parameters=[str(config), mapping],
+            parameters=[str(config), mapping, {
+                'loop_enabled': ParameterValue(LaunchConfiguration('loop_enabled'), value_type=bool)}],
         ),
         Node(
             package='world_model', executable='world_model_node', output='screen',
             condition=IfCondition(AndSubstitution(
                 LaunchConfiguration('backend'), LaunchConfiguration('world_model'))),
-            parameters=[str(config), mapping, {'model_file': str(share / 'urdf' / 'sentry.urdf')}],
+            parameters=[str(config), mapping, {
+                'occupied_threshold': params['navigation']['ros__parameters']['occupied_threshold'],
+                'model_file': str(share / 'urdf' / 'sentry.urdf'),
+                'use_static': use_static, 'static_map_yaml': str(share / world['static_map_yaml'])}],
+        ),
+        Node(
+            package='navigation', executable='navigation_node', output='screen',
+            condition=IfCondition(AndSubstitution(
+                AndSubstitution(LaunchConfiguration('backend'), LaunchConfiguration('world_model')),
+                AndSubstitution(LaunchConfiguration('robot_state'), LaunchConfiguration('navigation')))),
+            parameters=[str(config), {'timeout_s': lio['timeout_s'], 'body_radius_m': max(0.0, body_radius),
+                                      'use_static': use_static}],
         ),
     ])

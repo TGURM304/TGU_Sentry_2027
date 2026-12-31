@@ -9,6 +9,7 @@ install(FILES config/sentry.yaml config/lio.yaml config/camera_calibration.yaml
         DESTINATION share/${PROJECT_NAME}/config)
 install(DIRECTORY models DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY urdf DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY maps DESTINATION share/${PROJECT_NAME} OPTIONAL)
 
 if (BUILD_TESTING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)

@@ -1,4 +1,5 @@
 #include "world_model/world_model.hpp"
+#include "static_map.hpp"
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <grid_map_ros/GridMapRosConverter.hpp>
@@ -62,12 +63,24 @@ public:
                {positive("global.map_size_m"), positive("global.resolution_m"),
                 positive("global.candidate_timeout_s"), declare_parameter<int64_t>("global.min_hits")}) {
         timeout_ = positive("timeout_s") * 1e9;
+        if (occupied_threshold_ < 1 || occupied_threshold_ > 100)
+            throw std::invalid_argument("occupied_threshold 必须在 1 到 100 之间");
         imu_frame_ = declare_parameter<std::string>("imu_frame");
         loadWheels();
         if (wheels_.empty())
             RCLCPP_WARN(get_logger(), "未获取底盘车轮几何，二维地图改用观测地面高度显示");
         local_ = publishers("~/local");
         global_ = publishers("~/global");
+        if (declare_parameter("use_static", false)) {
+            prior_.emplace(declare_parameter<std::string>("static_map_yaml"), AlignmentConfig{
+                declare_parameter("initial_alignment.enabled", true),
+                positive("initial_alignment.search_xy_m"), positive("initial_alignment.search_yaw_deg"),
+                positive("initial_alignment.coarse_step_deg"), positive("initial_alignment.fine_step_deg"),
+                positive("initial_alignment.min_score"), positive("initial_alignment.min_margin"),
+                declare_parameter("initial_alignment.min_cells", 40),
+                declare_parameter("initial_alignment.confirm_frames", 5)});
+            static_pub_ = create_publisher<Image>("~/static/occupancy", 1);
+        }
         valid_ = create_publisher<Flag>("~/valid", 1);
         ground_ = create_publisher<Cloud>("~/ground", rclcpp::SensorDataQoS());
         obstacles_ = create_publisher<Cloud>("~/obstacles", rclcpp::SensorDataQoS());
@@ -77,6 +90,8 @@ public:
                     model_.reset();
                     clearOutputs();
                     epoch_ = msg.data;
+                    anchored_ = started_ = false;
+                    attempt_ = 0;
                     heartbeat_ = last_ = received_ = 0;
                 }
             });
@@ -188,6 +203,7 @@ private:
     }
 
     void clearOutputs(bool clear_global = true) {
+        if (prior_ && prior_->matcher && !anchored_) prior_->matcher->reset();
         dirty_ = false;
         valid_->publish(Flag{});
         std_msgs::msg::Header header;
@@ -229,31 +245,51 @@ private:
         last_ = stamp;
         // 与 LIO 一样允许有限时钟偏差，另按到达时间检查断流
         received_ = now().nanoseconds();
+        bool realigned = false;
         try {
             const Transform global = transform(pose->pose);
             const Transform correction = global * transform(odom->pose.pose).inverse();
-            if (!model_.align(correction)) clearOutputs();
-            const auto frame = model_.update(stamp, global, decode(*cloud));
+            auto points = decode(*cloud);
+            if (prior_ && !started_) {
+                prior_->begin(global * sensor_.base_from_imu.inverse());
+                started_ = true;
+                anchored_ = !prior_->matcher;
+                if (anchored_) RCLCPP_INFO(get_logger(), "按建图起点原位同向对齐静态地图");
+            }
+            // 回环后用当前同步帧直接替换旧图，不在两次发布之间插入空图
+            realigned = !model_.align(correction);
+            if (realigned && prior_ && !anchored_ && prior_->matcher) prior_->matcher->reset();
+            const auto frame = model_.update(stamp, global, std::move(points));
             if (!frame) {
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "等待可靠地面或有效局部观测");
-                return invalidate();
+                return realigned ? clearOutputs() : invalidate();
             }
             display_z_ = displayHeight(global, frame->floor);
             floor_z_ = frame->floor;
             publish(local_, model_.local());
             dirty_ = model_.global().valid();
-            if (!dirty_)
+            if (realigned) {
+                publish(global_, model_.global());
+                dirty_ = false;
+            }
+            if (!model_.global().valid())
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "超出全局地图范围，仅更新局部地图");
             if (ground_->get_subscription_count()) debugCloud(*ground_, pose->header, frame->ground);
             if (obstacles_->get_subscription_count()) debugCloud(*obstacles_, pose->header, frame->obstacles);
         } catch (const std::invalid_argument &error) {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "%s", error.what());
-            invalidate();
+            if (realigned) clearOutputs();
+            else invalidate();
         }
     }
 
     void publish(const Publishers &out, const Occupancy &map) {
-        if (!out.grid->get_subscription_count() && !out.image->get_subscription_count()) return;
+        const bool send_static = &map == &model_.global() && prior_ && anchored_ && map.valid() &&
+                                 static_pub_->get_subscription_count();
+        const bool calibrate = prior_ && started_ && !anchored_ && &map == &model_.local() &&
+                               map.valid() && last_ - attempt_ >= 300000000;
+        if (!out.grid->get_subscription_count() && !out.image->get_subscription_count() &&
+            !send_static && !calibrate) return;
         const auto view = map.snapshot();
         const auto stamp = view->valid ? rclcpp::Time(view->map.getTimestamp()) : now();
         if (out.grid->get_subscription_count()) {
@@ -263,12 +299,34 @@ private:
             msg->info.pose.position.z = floor_z_;
             out.grid->publish(std::move(msg));
         }
-        if (out.image->get_subscription_count()) {
+        if (out.image->get_subscription_count() || send_static || calibrate) {
             Image msg;
             grid_map::GridMapRosConverter::toOccupancyGrid(view->map, "occupancy", 0, 1, msg);
             msg.header.stamp = stamp;
             msg.info.origin.position.z = display_z_;
-            out.image->publish(msg);
+            if (calibrate) {
+                attempt_ = last_;
+                anchored_ = prior_->calibrate(msg);
+                const auto &match = *prior_->matcher;
+                if (anchored_)
+                    RCLCPP_INFO(get_logger(), "二维地图校准成功，起点修正 x=%.3f m y=%.3f m yaw=%.2f deg",
+                                match.shift.x, match.shift.y, match.yaw * 180 / std::numbers::pi);
+                else
+                    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
+                        "二维地图校准中: %s，得分 %.3f，连续确认 %ld 次",
+                        match.reason, match.score_value, static_cast<long>(match.confirmations()));
+            }
+            if (send_static) {
+                prior_->project(msg.info);
+                prior_->grid.header = msg.header;
+                static_pub_->publish(prior_->grid);
+            }
+            if (out.image->get_subscription_count()) {
+                // 仅对外发布三值图，校准和 GridMap 保留原始概率
+                for (auto &v : msg.data)
+                    if (v >= 0) v = v >= occupied_threshold_ ? 100 : 0;
+                out.image->publish(msg);
+            }
         }
     }
 
@@ -276,7 +334,12 @@ private:
     std::vector<Wheel> wheels_;
     double display_z_ = 0, floor_z_ = 0;
     WorldModel model_;
+    const int occupied_threshold_ = declare_parameter("occupied_threshold", 50);
     Publishers local_, global_;
+    std::optional<StaticMap> prior_;
+    bool anchored_ = false, started_ = false;
+    int64_t attempt_ = 0;
+    rclcpp::Publisher<Image>::SharedPtr static_pub_;
     std::string imu_frame_;
     double timeout_;
     int64_t epoch_ = 0, heartbeat_ = 0, last_ = 0, received_ = 0;

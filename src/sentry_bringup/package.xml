@@ -13,6 +13,7 @@
     <exec_depend>mid360_driver</exec_depend>
     <exec_depend>lio</exec_depend>
     <exec_depend>world_model</exec_depend>
+    <exec_depend>navigation</exec_depend>
     <exec_depend>host_comm</exec_depend>
     <exec_depend>motion_control</exec_depend>
     <exec_depend>robot_state</exec_depend>

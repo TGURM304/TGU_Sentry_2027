@@ -159,6 +159,10 @@ namespace robot_state {
             }
             Flag valid;
             valid.data = out.global_valid;
+            if (was_valid_ && !valid.data)
+                RCLCPP_WARN(node_.get_logger(), "定位失效：%s，后端待处理帧 %u",
+                            out.reason.c_str(), static_cast<unsigned>(out.pending_frames));
+            was_valid_ = valid.data;
             valid_pub_->publish(valid);
             status_pub_->publish(out);
             Diagnostics diagnostics;
@@ -178,6 +182,7 @@ namespace robot_state {
         std::unique_ptr<History<Pose>> poses_;
         SteadyClock::time_point heartbeat_{}, status_at_{};
         Status status_;
+        bool was_valid_ = false;
         rclcpp::Subscription<Flag>::SharedPtr valid_sub_;
         rclcpp::Subscription<Status>::SharedPtr status_sub_;
         rclcpp::Subscription<Odom>::SharedPtr odom_sub_;

@@ -40,6 +40,7 @@ namespace backend {
         : solver_(std::make_unique<gtsam::ISAM2>(*other.solver_)), size_(other.size_),
           last_odom_(other.last_odom_) {}
 
+    PoseGraph::PoseGraph(PoseGraph &&other) noexcept = default;
     PoseGraph &PoseGraph::operator=(PoseGraph &&other) noexcept = default;
 
     zlio::Pose PoseGraph::append(const zlio::Pose &odom) {

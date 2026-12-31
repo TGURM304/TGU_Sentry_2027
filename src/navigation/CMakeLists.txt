@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.16)
+project(navigation)
+
+find_package(ament_cmake REQUIRED)
+find_package(Eigen3 REQUIRED)
+set(deps geometry_msgs nav_msgs rclcpp std_msgs)
+foreach(dep IN LISTS deps)
+    find_package(${dep} REQUIRED)
+endforeach()
+
+add_executable(navigation_node src/navigation_node.cpp src/planner.cpp src/recovery.cpp src/tdt/yastar.cpp)
+target_compile_features(navigation_node PRIVATE cxx_std_20)
+target_link_libraries(navigation_node PRIVATE Eigen3::Eigen)
+ament_target_dependencies(navigation_node PUBLIC ${deps})
+install(TARGETS navigation_node DESTINATION lib/${PROJECT_NAME})
+install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
+ament_package()

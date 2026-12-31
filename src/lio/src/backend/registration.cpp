@@ -61,13 +61,13 @@ namespace backend {
     } // namespace
 
     std::optional<Transform> registerLoop(const KeyframeMap &map, size_t history, Transform pose) {
-        const auto &source = map[map.size() - 1].cloud;
+        const auto &source = *map[map.size() - 1].cloud;
         Target target;
         const Transform local = transform(map[history].odom_pose).inverse();
         // 在历史帧坐标下拼接相邻扫描，不使用全局地图或当前帧构造目标
         for (size_t i = history ? history - 1 : 0; i <= history + 1 && i + 1 < map.size(); ++i) {
             const Transform relative = local * transform(map[i].odom_pose);
-            for (const auto &p : map[i].cloud) target.points.push_back(relative * p.cast<double>());
+            for (const auto &p : *map[i].cloud) target.points.push_back(relative * p.cast<double>());
         }
         if (source.size() < 80 || target.points.size() < 80) return {};
         Tree tree(3, target, {10});

@@ -2,16 +2,22 @@
 
 #include <array>
 #include <filesystem>
+#include <memory>
 #include <optional>
+#include <stop_token>
 #include <unordered_map>
 #include "zlio/types.hpp"
 
 namespace backend {
     struct Keyframe {
+        using Cloud = std::vector<Eigen::Vector3f>;
+        Keyframe(zlio::Time time, zlio::Pose odom, zlio::Pose pose, Cloud points)
+            : stamp(time), odom_pose(odom), map_pose(pose),
+              cloud(std::make_shared<const Cloud>(std::move(points))) {}
         zlio::Time stamp;
         zlio::Pose odom_pose;
         zlio::Pose map_pose;
-        std::vector<Eigen::Vector3f> cloud;
+        std::shared_ptr<const Cloud> cloud;
     };
 
     struct MapSnapshot {
@@ -25,13 +31,20 @@ namespace backend {
 
     class KeyframeMap {
     public:
+        class ObservationGate;
         explicit KeyframeMap(double resolution, int min_hits = 1, int clear_misses = 3,
                              double ray_range = 0, zlio::Vec3 origin = zlio::Vec3::Zero(),
                              std::optional<int> stable_hits = {}, double temporary_timeout = 1.5);
         void add(Keyframe frame);
         void observe(Keyframe frame);
-        void rebuild(const std::vector<zlio::Pose> &poses);
-        std::vector<zlio::Vec3> centroids(bool stable_only = false) const;
+        void rebuild(const std::vector<zlio::Pose> &poses, std::stop_token stop = {});
+        // 回环线程按原始顺序读取关键帧和补充观测，仅在回环通过后生成体素
+        size_t frameCount() const { return frames_.size(); }
+        std::pair<Keyframe, bool> frame(size_t index) const;
+        void record(Keyframe frame, bool keyframe);
+        void setPoses(const std::vector<zlio::Pose> &poses);
+        KeyframeMap rebuilt(std::stop_token stop = {}) const;
+        std::vector<zlio::Vec3> centroids(bool stable_only = false, zlio::Time now = 0) const;
         MapSnapshot snapshot() const;
         size_t size() const { return keys_.size(); }
         const Keyframe &operator[](size_t index) const { return frames_.at(keys_.at(index)); }
@@ -63,5 +76,21 @@ namespace backend {
         void project(Grid &grid, const Keyframe &frame, const zlio::Pose &pose, size_t id) const;
         void clearRay(Grid &grid, const zlio::Vec3 &start, const zlio::Vec3 &end, size_t id) const;
         Grid voxels_;
+    };
+
+    // 仅实时入口判断是否补帧，重建始终回放所有已接收的观测
+    class KeyframeMap::ObservationGate {
+    public:
+        ObservationGate(const KeyframeMap &map, int frames);
+        bool accept(const Keyframe &frame, bool keyframe);
+
+    private:
+        struct Hit { int last = 0, count = 0; };
+        using Scan = std::unordered_map<Key, Hit, Hash>;
+        bool changed(const Scan &from, const Scan &to) const;
+        Scan reference_, current_;
+        std::optional<zlio::Pose> anchor_;
+        double inverse_leaf_;
+        int window_, frames_, remaining_ = 0, scans_ = 0;
     };
 } // namespace backend
