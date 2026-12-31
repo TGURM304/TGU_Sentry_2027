@@ -14,6 +14,7 @@ struct AlignmentConfig {
     bool enabled;
     double xy, degrees, coarse, fine, ratio, margin;
     int64_t cells, frames;
+    int occupied_threshold = 50;
 };
 
 class InitialAlignment {
@@ -54,9 +55,9 @@ public:
         const auto &m = local.info;
         const cv::Mat data = cv::Mat(local.data).reshape(1, m.height);
         cv::Mat obstacle, free;
-        cv::compare(data, 50, obstacle, cv::CMP_GE);
+        cv::compare(data, cfg_.occupied_threshold, obstacle, cv::CMP_GE);
         obstacle.convertTo(obstacle, CV_32F, 1.0 / 255);
-        cv::inRange(data, 0, 49, free);
+        cv::inRange(data, 0, cfg_.occupied_threshold - 1, free);
         free.convertTo(free, CV_32F, 1.0 / 255);
         const double scale = m.resolution / res_;
         const auto moments = cv::moments(obstacle);

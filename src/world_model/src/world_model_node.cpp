@@ -78,7 +78,8 @@ public:
                 positive("initial_alignment.coarse_step_deg"), positive("initial_alignment.fine_step_deg"),
                 positive("initial_alignment.min_score"), positive("initial_alignment.min_margin"),
                 declare_parameter("initial_alignment.min_cells", 40),
-                declare_parameter("initial_alignment.confirm_frames", 5)});
+                declare_parameter("initial_alignment.confirm_frames", 5),
+                occupied_threshold_});
             static_pub_ = create_publisher<Image>("~/static/occupancy", 1);
         }
         valid_ = create_publisher<Flag>("~/valid", 1);
