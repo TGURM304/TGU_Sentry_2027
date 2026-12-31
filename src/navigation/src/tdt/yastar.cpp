@@ -802,8 +802,13 @@ std::vector<Eigen::Vector2f> YAstar::search(Eigen::Vector2f start, Eigen::Vector
     std::lock_guard<std::mutex> locker(mapLocker);
     reseted = false;
     resetedCostMap = false;
-    // 创建最大堆(index存储)
-    std::priority_queue<size_t, std::vector<size_t>, CompareNode> openList(CompareNode(nodeMap, std::placeholders::_1));
+    // 使用不可变代价快照入堆，避免节点松弛破坏堆序
+    struct OpenItem {
+        float total;
+        size_t index;
+        bool operator>(const OpenItem &other) const { return total > other.total; }
+    };
+    std::priority_queue<OpenItem, std::vector<OpenItem>, std::greater<OpenItem>> openList;
     int startx = static_cast<int>((start.x() - originPos.x()) / mapping);
     int starty = static_cast<int>((start.y() - originPos.y()) / mapping);      // 起点
     int endx = static_cast<int>((end.x() - originPos.x()) / mapping);
@@ -818,12 +823,15 @@ std::vector<Eigen::Vector2f> YAstar::search(Eigen::Vector2f start, Eigen::Vector
     }
     Node startNode(0, std::hypotf(static_cast<float>(startx - endx), static_cast<float>(starty - endy)), -1);
     nodeMap(starty, startx) = startNode;
-    openList.push(starty*nodeMap.cols()+startx);
+    openList.push({startNode.getCostTotal(), static_cast<size_t>(starty) * nodeMap.cols() + startx});
     while(!openList.empty()){
-        int index = static_cast<int>(openList.top());
+        const auto item = openList.top();
         openList.pop();
+        int index = static_cast<int>(item.index);
         int y = index / static_cast<int>(nodeMap.cols());
         int x = index % (static_cast<int>(nodeMap.cols()));
+        if (nodeMap(y, x).closed)
+            continue;
         if(x==endx && y==endy){
             // 找到终点
             std::vector<Eigen::Vector2f> path;
@@ -864,7 +872,7 @@ std::vector<Eigen::Vector2f> YAstar::search(Eigen::Vector2f start, Eigen::Vector
                         auto dely = static_cast<float>(ny - endy);
                         nd.estim = std::hypotf(delx, dely);
                         nd.parent = index;
-                        openList.push(nindex);
+                        openList.push({nd.getCostTotal(), nindex});
                     }
                 }
             }
