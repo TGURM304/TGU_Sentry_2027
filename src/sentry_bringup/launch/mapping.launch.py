@@ -1,4 +1,4 @@
-"""采集二维场地地图和大 Yaw 初始位姿"""
+"""三维回环建图及二维场地地图采集"""
 
 from pathlib import Path
 
@@ -14,10 +14,12 @@ def generate_launch_description():
     share = Path(get_package_share_directory('sentry_bringup'))
     params = yaml.safe_load((share / 'config' / 'lio.yaml').read_text(encoding='utf-8'))
     return LaunchDescription([
-        # 避免回环修正触发实时二维栅格重置
+        # 仅采集二维地图时可用 loop_enabled:=false 避免回环修正重置实时栅格
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(share / 'launch' / 'lio.launch.py')),
-            launch_arguments={'navigation': 'false', 'loop_enabled': 'false'}.items(),
+            launch_arguments={
+                'navigation': 'false', 'full_mapping': 'true', 'static_map': 'false',
+            }.items(),
         ),
         Node(
             package='world_model', executable='map_saver', output='screen',

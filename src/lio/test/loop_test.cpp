@@ -32,7 +32,7 @@ namespace {
     struct Route {
         KeyframeMap map{0.05};
         PoseGraph graph;
-        LoopClosure loops;
+        LoopClosure loops{15, 1.0};
         LoopTiming timing;
 
         bool add(double x, const Cloud &cloud, double yaw = 0) {
@@ -40,7 +40,7 @@ namespace {
             odom.position.x() = x;
             odom.rotation = Eigen::AngleAxisd(yaw, zlio::Vec3::UnitZ());
             map.record({zlio::nanoseconds(1.0 + map.size()), odom, graph.append(odom), cloud}, true);
-            return loops.update(map, graph, 15, timing);
+            return loops.update(map, graph, timing);
         }
 
         void leave(const Cloud &cloud) {
@@ -69,6 +69,20 @@ namespace {
         EXPECT_EQ(route.loops.count(), 1u);
     }
 
+    TEST(LoopClosure, PoseCorrectionWithoutVoxels) {
+        Route route;
+        const auto points = room();
+        route.leave(points);
+        ASSERT_TRUE(route.add(0.3, points));
+        const auto correction = route.graph.mapFromOdom();
+        EXPECT_GT(correction.position.norm(), 0.2);
+        ASSERT_FALSE(route.add(0.7, points));
+        const auto &last = route.map[route.map.size() - 1];
+        EXPECT_NEAR(last.odom_pose.position.x(), 0.7, 1e-6);
+        EXPECT_LT((last.map_pose.position - correction.apply(last.odom_pose.position)).norm(), 0.001);
+        EXPECT_TRUE(route.map.centroids().empty());
+    }
+
     TEST(LoopClosure, ReplayTailMatchesSerialMapping) {
         Route live, serial;
         const auto points = room();
@@ -77,7 +91,7 @@ namespace {
         serial.map = serial.map.rebuilt();
         KeyframeMap history(0.05);
         PoseGraph graph;
-        LoopClosure loops;
+        LoopClosure loops{15, 1.0};
         LoopTiming timing;
         for (size_t i = 0; i < serial.map.size(); ++i) {
             auto key = serial.map[i];
@@ -85,7 +99,7 @@ namespace {
             live.map.add(key);
             key.map_pose = graph.append(key.odom_pose);
             history.record(key, true);
-            EXPECT_EQ(loops.update(history, graph, 15, timing), i + 1 == serial.map.size());
+            EXPECT_EQ(loops.update(history, graph, timing), i + 1 == serial.map.size());
         }
         auto next = history.rebuilt();
         PoseGraph trial(graph);
@@ -140,6 +154,21 @@ namespace {
         const auto points = room();
         for (int i = 0; i < 20; ++i) EXPECT_FALSE(route.add(0.03 * i, points));
         EXPECT_EQ(route.loops.count(), 0u);
+    }
+
+    TEST(LoopClosure, ReopenOnlyAfterLeavingLastLoop) {
+        Route route;
+        const auto points = room();
+        route.leave(points);
+        ASSERT_TRUE(route.add(0.25, points));
+        // 转头和小幅往复不能累计成离开距离，超过十帧后仍应抑制相同回环
+        for (int i = 0; i < 12; ++i)
+            EXPECT_FALSE(route.add(i % 2 ? 0.25 : 1.24, {{0, 0, 0}}, i * 0.5));
+        EXPECT_FALSE(route.add(0.25, points));
+        EXPECT_EQ(route.loops.count(), 1u);
+        EXPECT_FALSE(route.add(1.25, {{0, 0, 0}}));
+        EXPECT_TRUE(route.add(0.25, points));
+        EXPECT_EQ(route.loops.count(), 2u);
     }
 
     TEST(LoopClosure, BatchUsesFinalPosesAndAllObservations) {

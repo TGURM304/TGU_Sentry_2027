@@ -48,15 +48,16 @@ public:
         observation_interval_ = declare_parameter("map_observation_interval", 0.5);
         if (!std::isfinite(observation_interval_) || observation_interval_ < 0)
             throw std::invalid_argument("地图观测周期不能为负或非有限值");
-        const bool loop_enabled = declare_parameter("loop_enabled", true);
+        full_mapping_ = declare_parameter("full_mapping", false);
+        loop_enabled_ = declare_parameter("loop_enabled", true);
         loop_interval_ = positive("loop_min_interval", 15.0);
+        loop_min_travel_ = positive("loop_min_travel", 1.0);
         angle_ = positive("keyframe_angle", 10.0) * std::numbers::pi / 180.0;
         if (angle_ > std::numbers::pi) throw std::invalid_argument("关键帧角度不能超过 180 度");
 
         pose_pub_ = create_publisher<Pose>("/lio/pose", 5);
         base_pose_pub_ = create_publisher<Pose>("/lio/base_pose", 5);
         status_pub_ = create_publisher<Status>("/lio/status", 1);
-        map_pub_ = create_publisher<Cloud>("/lio/map", rclcpp::QoS(1).transient_local());
         epoch_sub_ = create_subscription<Epoch>("/lio/epoch", rclcpp::QoS(1).transient_local(),
             [this](const Epoch &msg) {
                 if (last_ && epoch_ != msg.data) stop("前端已重置，请重新启动建图");
@@ -73,23 +74,30 @@ public:
                                          std::placeholders::_1, std::placeholders::_2));
         watchdog_ = create_wall_timer(50ms, [this] { report(); });
 
-        // 地图更新和发布串行执行，保存只在提取快照时与更新互斥
-        worker_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-        integrate_ = create_wall_timer(20ms, [this] { integrate(); }, worker_);
-        publish_ = create_wall_timer(std::chrono::duration<double>(positive("map_publish_period", 2.0)),
-                                     [this] { publishMap(); }, worker_);
-        writer_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-        save_ = create_service<SaveMap>("/lio/save_map",
-            [this](SaveMap::Request::SharedPtr request, SaveMap::Response::SharedPtr response) {
-                saveMap(request->directory, *response);
-            }, rclcpp::ServicesQoS(), writer_);
-        if (loop_enabled)
+        RCLCPP_INFO(get_logger(), "后端模式：%s，回环%s", full_mapping_ ? "三维建图" : "定位",
+                    loop_enabled_ ? "开启" : "关闭");
+        if (full_mapping_ || loop_enabled_) {
+            worker_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+            integrate_ = create_wall_timer(20ms, [this] { integrate(); }, worker_);
+        }
+        if (full_mapping_) {
+            // 地图更新和发布串行执行，保存只在提取快照时与更新互斥
+            map_pub_ = create_publisher<Cloud>("/lio/map", rclcpp::QoS(1).transient_local());
+            publish_ = create_wall_timer(std::chrono::duration<double>(positive("map_publish_period", 2.0)),
+                                         [this] { publishMap(); }, worker_);
+            writer_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+            save_ = create_service<SaveMap>("/lio/save_map",
+                [this](SaveMap::Request::SharedPtr request, SaveMap::Response::SharedPtr response) {
+                    saveMap(request->directory, *response);
+                }, rclcpp::ServicesQoS(), writer_);
+        }
+        if (loop_enabled_)
             loop_worker_ = std::jthread([this, history = map_](std::stop_token token) mutable {
                 try {
                     runLoops(history, token);
                 } catch (const std::exception &error) {
                     if (!token.stop_requested())
-                        RCLCPP_ERROR(get_logger(), "回环线程已停止，保留实时建图：%s", error.what());
+                        RCLCPP_ERROR(get_logger(), "回环线程已停止，保留上次位姿修正：%s", error.what());
                 }
             });
     }
@@ -181,8 +189,9 @@ private:
             if (stopped_) return;
             tracking_ = true;
             correction = correction_;
-            const bool keyframe = !anchor_ || backend::shouldCreateKeyframe(*anchor_, body, distance_, angle_);
-            const bool due = observation_interval_ > 0 &&
+            const bool keyframe = (full_mapping_ || loop_enabled_) &&
+                                  (!anchor_ || backend::shouldCreateKeyframe(*anchor_, body, distance_, angle_));
+            const bool due = full_mapping_ && observation_interval_ > 0 &&
                              zlio::seconds(stamp - last_observation_) >= observation_interval_;
             // 队列满时只跳过本次入图，定位和 TF 仍按同步帧发布
             if (keyframe && queue_.size() >= 5) {
@@ -249,14 +258,14 @@ private:
     }
 
     void runLoops(backend::KeyframeMap &history, std::stop_token token) {
-        backend::LoopClosure loops;
+        backend::LoopClosure loops(loop_interval_, loop_min_travel_, mount_.inverseApply(zlio::Vec3::Zero()));
         backend::PoseGraph graph;
         while (!token.stop_requested()) {
             std::unique_lock lock(map_mutex_);
             loop_ready_.wait(lock, token, [&] { return map_.size() > history.size(); });
             if (token.stop_requested() || stopped_ || !map_complete_) return;
             // 积压期间的所有回环逐条优化，只重建最终版本
-            size_t target = map_.size();
+            size_t target = full_mapping_ ? map_.size() : history.size() + 1;
             bool draining = target - history.size() > 1;
             const size_t before = loops.count();
             backend::LoopTiming t;
@@ -266,7 +275,7 @@ private:
                 lock.unlock();
                 if (keyframe) frame.map_pose = graph.append(frame.odom_pose);
                 history.record(std::move(frame), keyframe);
-                if (keyframe) loops.update(history, graph, loop_interval_, t);
+                if (keyframe) loops.update(history, graph, t);
                 lock.lock();
                 // 积压批次只追加一次边界处的新帧，避免持续运动让重建一直推迟
                 if (draining && history.size() == target && loops.count() != before) {
@@ -280,6 +289,22 @@ private:
             if (loops.count() == before) {
                 RCLCPP_DEBUG(get_logger(), "关键帧 %zu，检索 %.1f ms，配准 %.1f ms，图优化 %.1f ms",
                              history.size(), t.search_ms, t.registration_ms, t.optimization_ms);
+                continue;
+            }
+
+            if (!full_mapping_) {
+                // 定位模式只用回环线程的位姿图，后续里程计直接沿用最新修正
+                const auto correction = graph.mapFromOdom();
+                {
+                    std::lock_guard state_lock(mutex_);
+                    if (stopped_) return;
+                    correction_ = correction;
+                    loop_count_ = loops.count();
+                }
+                RCLCPP_INFO(get_logger(),
+                            "累计回环 %zu，关键帧 %zu，检索 %.1f ms，配准 %.1f ms，图优化 %.1f ms，总计 %.1f ms",
+                            loops.count(), history.size(), t.search_ms, t.registration_ms, t.optimization_ms,
+                            Ms(Clock::now() - start).count());
                 continue;
             }
 
@@ -341,7 +366,7 @@ private:
             backend::Keyframe key{zlio::ros::messageTime(cloud.header.stamp), frame.pose, frame.pose,
                                   std::move(points)};
             observation_stamp_ = key.stamp;
-            if (!observations_.accept(key, frame.keyframe)) return;
+            if (full_mapping_ && !observations_.accept(key, frame.keyframe)) return;
             const auto decoded = Clock::now();
             std::unique_lock map_lock(map_mutex_);
             {
@@ -350,11 +375,12 @@ private:
             }
             const auto ready = Clock::now();
             map_complete_ = false;
-            append(map_, graph_, std::move(key), frame.keyframe);
+            if (full_mapping_) append(map_, graph_, std::move(key), frame.keyframe);
+            else map_.record(std::move(key), true);
             if (frame.keyframe) {
-                const auto correction = graph_.mapFromOdom();
+                const auto correction = full_mapping_ ? graph_.mapFromOdom() : zlio::Pose{};
                 std::lock_guard lock(mutex_);
-                correction_ = correction;
+                if (full_mapping_) correction_ = correction;
                 committed_ = frame.pose;
                 if (!tracking_) anchor_ = committed_;
                 count_ = map_.size();
@@ -430,7 +456,8 @@ private:
     backend::KeyframeMap::ObservationGate observations_;
     zlio::Time observation_stamp_ = 0;
     backend::PoseGraph graph_;
-    double loop_interval_;
+    bool full_mapping_, loop_enabled_;
+    double loop_interval_, loop_min_travel_;
     zlio::Pose correction_, mount_;
     std::string body_, stop_reason_;
     double timeout_, distance_, angle_, observation_interval_;

@@ -41,6 +41,7 @@ def generate_launch_description():
         raise ValueError('基础 LIO 仅支持单雷达固定话题')
     inputs = {key: driver[key] for key in ('lidar_topic', 'imu_topic', 'lidar_frame', 'imu_frame')}
     lio = params['lio']['ros__parameters']
+    backend = params['backend']['ros__parameters']
     world = params['world_model']['ros__parameters']
     use_static = ParameterValue(LaunchConfiguration('static_map'), value_type=bool)
     body_radius = min(*world['body_max'][:2], *(-v for v in world['body_min'][:2]))
@@ -53,10 +54,10 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('driver', default_value='true'),
         DeclareLaunchArgument('backend', default_value='true'),
-        DeclareLaunchArgument('loop_enabled', default_value=str(
-            params['backend']['ros__parameters']['loop_enabled']).lower()),
+        DeclareLaunchArgument('full_mapping', default_value=str(backend['full_mapping']).lower()),
+        DeclareLaunchArgument('loop_enabled', default_value=str(backend['loop_enabled']).lower()),
         DeclareLaunchArgument('world_model', default_value='true'),
-        DeclareLaunchArgument('static_map', default_value='false'),
+        DeclareLaunchArgument('static_map', default_value='true'),
         DeclareLaunchArgument('navigation', default_value='true'),
         DeclareLaunchArgument('robot_state', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
@@ -97,6 +98,7 @@ def generate_launch_description():
             package='lio', executable='backend_node', output='screen',
             condition=IfCondition(LaunchConfiguration('backend')),
             parameters=[str(config), mapping, {
+                'full_mapping': ParameterValue(LaunchConfiguration('full_mapping'), value_type=bool),
                 'loop_enabled': ParameterValue(LaunchConfiguration('loop_enabled'), value_type=bool)}],
         ),
         Node(

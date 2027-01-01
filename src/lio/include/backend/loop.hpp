@@ -21,7 +21,9 @@ namespace backend {
 
     class LoopClosure {
     public:
-        bool update(KeyframeMap &map, PoseGraph &graph, double min_interval, LoopTiming &timing);
+        LoopClosure(double min_interval, double min_travel, const zlio::Vec3 &base_in_imu = zlio::Vec3::Zero())
+            : min_interval_(min_interval), min_travel_(min_travel), base_in_imu_(base_in_imu) {}
+        bool update(KeyframeMap &map, PoseGraph &graph, LoopTiming &timing);
         size_t count() const { return accepted_.size(); }
 
     private:
@@ -29,6 +31,9 @@ namespace backend {
             size_t history, current;
             Transform relative;
         };
+        double min_interval_, min_travel_;
+        zlio::Vec3 base_in_imu_;
+        std::optional<Eigen::Vector2d> loop_anchor_;
         std::vector<Eigen::MatrixXf> descriptors_;
         std::vector<Match> accepted_;
     };

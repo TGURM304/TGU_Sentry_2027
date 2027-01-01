@@ -70,8 +70,7 @@ namespace backend {
         }
     } // namespace
 
-    bool LoopClosure::update(KeyframeMap &map, PoseGraph &graph, double min_interval,
-                             LoopTiming &timing) {
+    bool LoopClosure::update(KeyframeMap &map, PoseGraph &graph, LoopTiming &timing) {
         auto lap = [start = std::chrono::steady_clock::now()]() mutable {
             const auto now = std::chrono::steady_clock::now();
             const std::chrono::duration<double, std::milli> elapsed = now - start;
@@ -82,7 +81,10 @@ namespace backend {
         if (n != descriptors_.size()) throw std::logic_error("回环描述子索引不连续");
         const auto &latest = map[n];
         descriptors_.push_back(describe(latest));
-        if (n < exclude_recent || (!accepted_.empty() && n - accepted_.back().current < 10)) {
+        // 用连续里程计中的大 Yaw 原点判断是否离开，冷却期间离开后再返回也允许回环
+        const Eigen::Vector2d base = latest.odom_pose.apply(base_in_imu_).head<2>();
+        if (loop_anchor_ && (base - *loop_anchor_).norm() >= min_travel_) loop_anchor_.reset();
+        if (loop_anchor_ || n < exclude_recent || (!accepted_.empty() && n - accepted_.back().current < 10)) {
             timing.search_ms += lap();
             return false;
         }
@@ -94,7 +96,7 @@ namespace backend {
             const double distance = (map[i].map_pose.position - latest.map_pose.position).norm();
             if (distance > 2.0) left = true;
             if (!left || distance > 1.5 || n - i < exclude_recent ||
-                zlio::seconds(latest.stamp - map[i].stamp) < min_interval) continue;
+                zlio::seconds(latest.stamp - map[i].stamp) < min_interval_) continue;
             const auto candidate = compare(descriptors_.back(), descriptors_[i], i);
             if (candidate.distance < 0.4) candidates.push_back(candidate);
         }
@@ -150,6 +152,7 @@ namespace backend {
             map.setPoses(poses);
             graph = std::move(trial);
             accepted_.push_back(match);
+            loop_anchor_ = base;
             return true;
         }
         return false;
