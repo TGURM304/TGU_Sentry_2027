@@ -168,12 +168,20 @@ private:
         return x >= 0 && y >= 0 && x < i.width * i.resolution && y < i.height * i.resolution;
     }
 
-    void report(const std::string &state) {
+    void report(const std::string &state, const std::string &reason = {}) {
         Status msg;
         msg.data = state;
         status_->publish(msg);
-        if (state != state_) RCLCPP_INFO(get_logger(), "规划状态: %s", state.c_str());
+        if (state == state_ && reason == reason_) return;
+        if (reason.empty()) {
+            RCLCPP_INFO(get_logger(), "规划状态: %s", state.c_str());
+        } else {
+            const auto &target = goal_->pose.position;
+            RCLCPP_WARN(get_logger(), "规划状态: %s，%s，map 起点 (%.2f, %.2f)，请求目标 (%.2f, %.2f)",
+                        state.c_str(), reason.c_str(), start_.x, start_.y, target.x, target.y);
+        }
         state_ = state;
+        reason_ = reason;
     }
 
     void clear(const std::string &state) {
@@ -233,7 +241,7 @@ private:
                         RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 2000, "路径优化未通过，保留原折线");
                     confirmed_ = result.confirmed;
                     failed_at_ = previous_.poses.empty() ? t : 0;
-                    report(result.status);
+                    report(result.status, result.reason);
                 }
             }
         }
@@ -269,7 +277,7 @@ private:
     int64_t location_stamp_ = 0, world_stamp_ = 0;
     uint64_t generation_ = 0, active_ = 0;
     bool dirty_ = false, ready_ = false;
-    std::string state_;
+    std::string state_, reason_;
     Point start_, origin_;
     Path previous_;
     Curve curve_;

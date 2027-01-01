@@ -22,7 +22,7 @@ struct Result {
     bool fallback = false;
     bool adjusted = false;
     Confirmation confirmed;
-    std::string status;
+    std::string status, reason;
 };
 
 struct MapOptions {

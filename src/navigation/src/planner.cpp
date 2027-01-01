@@ -172,12 +172,14 @@ Result plan(const Grid &grid, Point start, const Point *goal, MapOptions options
     const double old_cost = planner.cost(route);
     // 直线距离是加权代价下界，无法达到切换收益时直接复用
     const double threshold = old_cost * (1 - options.switch_gain);
+    bool found = false;
     if ((b - a).norm() < threshold) {
         auto center = [&](const XY &p) -> Eigen::Vector2f {
             return (p.array().floor() + 0.5).cast<float>() * m.resolution;
         };
         if (!std::isfinite(old_cost)) planner.preferCorridor(route, options);
         auto path = planner.search(center(a), center(b));
+        found = !path.empty();
         for (auto &p : path) p.array() += 0.5f * m.resolution;
         if (path.size() > 2) {
             path = planner.simplifyPath(path, 0.1f);
@@ -205,6 +207,13 @@ Result plan(const Grid &grid, Point start, const Point *goal, MapOptions options
     }
     if (!std::isfinite(planner.cost(route))) {
         result.status = "no_path";
+        // 两端已可通行且不指定偏好点时，脱困搜索只检查当前代价图的四邻域连通性
+        if (found)
+            result.reason = "路径碰撞检查失败：补入端点格心后仍有禁行栅格";
+        else if (planner.resolve(grid, options, a, b, nullptr))
+            result.reason = "搜索失败：起终点连通但 YAstar 未返回路径";
+        else
+            result.reason = "地图不连通：起终点不在同一可通行区域";
         return result;
     }
     result.adjusted = b != requested;
