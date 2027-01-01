@@ -45,7 +45,8 @@ namespace mid360_driver {
     private:
         // 两路接收协程运行在同一个 IO 线程，每台雷达共用一个时钟
         std::unordered_map<asio::ip::address, DeviceClock, IpAddressHasher> clocks;
-        double packet_time(const asio::ip::address &ip, uint64_t stamp, bool synced);
+        double packet_time(const asio::ip::address &ip, uint64_t stamp,
+                           bool synced, int64_t span_ns = 0);
         std::atomic<bool> is_running = true;
         asio::ip::address host_ip;
         asio::ip::udp::socket receive_pointcloud_socket;

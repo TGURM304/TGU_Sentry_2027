@@ -20,6 +20,7 @@ namespace robot_state {
         using Flag = std_msgs::msg::Bool;
         using Diagnostics = diagnostic_msgs::msg::DiagnosticArray;
         using Ms = std::chrono::milliseconds;
+        static constexpr Ms future_tolerance{25};
 
         template<class T>
         struct Sample {
@@ -61,17 +62,20 @@ namespace robot_state {
             diagnostics_ = node_.create_publisher<Diagnostics>("~/status", 1);
             valid_sub_ = node_.create_subscription<Flag>(
                 param<std::string>("lio_valid_topic", "/lio/valid"), 1, [this](const Flag &m) {
-                    const bool lost = !m.data && heartbeat_ != SteadyClock::time_point{};
-                    heartbeat_ = m.data ? SteadyClock::now() : SteadyClock::time_point{};
+                    const bool lost = !m.data && lio_valid_;
+                    heartbeat_ = SteadyClock::now();
+                    lio_valid_ = m.data;
                     if (lost) {
                         odometry_->clear();
                         poses_->clear();
+                        odom_time_.received = pose_time_.received = {};
                         report();
                     }
                 });
             status_sub_ = node_.create_subscription<Status>(
                 param<std::string>("lio_status_topic", "/lio/status"), 1, [this](const Status &m) {
-                    if (!fresh(m.header, map_) || rclcpp::Time(m.header.stamp) <= rclcpp::Time(status_.header.stamp))
+                    if (!fresh(m.header, map_, &status_time_) ||
+                        rclcpp::Time(m.header.stamp) <= rclcpp::Time(status_.header.stamp))
                         return;
                     const bool was_valid = status_.global_valid;
                     status_ = m;
@@ -84,7 +88,7 @@ namespace robot_state {
             odom_sub_ = node_.create_subscription<Odom>(
                 param<std::string>("odometry_topic", "/lio/base_odometry"), 5,
                 [this](Odom::ConstSharedPtr m) {
-                    if (!frontend_ready() || !fresh(m->header, odom_) || m->child_frame_id != base_ ||
+                    if (!frontend_ready() || !fresh(m->header, odom_, &odom_time_) || m->child_frame_id != base_ ||
                         !valid_pose(m->pose.pose) || !finite(m->twist.twist.linear) ||
                         !finite(m->twist.twist.angular) || !covariance(m->pose.covariance) ||
                         !covariance(m->twist.covariance)) return;
@@ -94,7 +98,7 @@ namespace robot_state {
                 param<std::string>("pose_topic", "/lio/base_pose"), 5,
                 [this](Pose::ConstSharedPtr m) {
                     if (!frontend_ready() || !backend_ready() || !current(*odometry_, odom_) ||
-                        !fresh(m->header, map_) || !valid_pose(m->pose)) return;
+                        !fresh(m->header, map_, &pose_time_) || !valid_pose(m->pose)) return;
                     if (store(*poses_, m)) pose_pub_->publish(*m);
                 });
             timer_ = node_.create_wall_timer(period, [this] { report(); });
@@ -116,12 +120,40 @@ namespace robot_state {
             return std::all_of(c.begin(), c.end(), [](double v) { return std::isfinite(v); });
         }
 
-        bool fresh(const std_msgs::msg::Header &header, const std::string &frame) const {
+        // 仅在收包时记录偏差，检查历史数据不能刷新接收时间
+        struct Timing {
+            const char *name;
+            SteadyClock::time_point received{};
+            std::chrono::nanoseconds age{};
+        };
+
+        bool fresh(const std_msgs::msg::Header &header, const std::string &frame, Timing *input = nullptr) const {
             if (header.frame_id != frame || header.stamp.sec < 0 || header.stamp.nanosec >= 1000000000)
                 return false;
             const auto stamp = rclcpp::Time(header.stamp).nanoseconds();
             const auto age = std::chrono::nanoseconds(node_.now().nanoseconds() - stamp);
-            return stamp > 0 && age.count() >= 0 && age < timeout_;
+            const bool valid = stamp > 0 && age >= -future_tolerance && age < timeout_;
+            if (input) {
+                input->received = SteadyClock::now();
+                input->age = age;
+                if (!valid)
+                    RCLCPP_WARN_THROTTLE(node_.get_logger(), *node_.get_clock(), 3000,
+                        "拒收%s，时间戳%s %.2f ms", input->name, age.count() < 0 ? "超前" : "过期",
+                        std::abs(age.count() * 1e-6));
+            }
+            return valid;
+        }
+
+        std::string reason(const Timing &input) const {
+            const std::string name = input.name;
+            if (input.received == SteadyClock::time_point{}) return "尚未收到" + name;
+            const auto gap = SteadyClock::now() - input.received;
+            if (gap >= timeout_)
+                return name + "断流 " + std::to_string(std::chrono::duration_cast<Ms>(gap).count()) + " ms";
+            const auto age = std::chrono::duration_cast<Ms>(input.age).count();
+            if (input.age < -future_tolerance) return name + "时间戳超前 " + std::to_string(-age) + " ms";
+            if (input.age >= timeout_) return name + "到达时已过期，帧龄 " + std::to_string(age) + " ms";
+            return name + "无有效新帧";
         }
 
         template<class T>
@@ -136,7 +168,7 @@ namespace robot_state {
             return last.status == LookupStatus::valid && fresh(last.value->message->header, frame);
         }
 
-        bool frontend_ready() const { return SteadyClock::now() - heartbeat_ < timeout_; }
+        bool frontend_ready() const { return lio_valid_ && SteadyClock::now() - heartbeat_ < timeout_; }
 
         bool backend_ready() const {
             return status_.state == Status::MAPPING && status_.global_valid && status_.odometry_valid &&
@@ -153,8 +185,10 @@ namespace robot_state {
                 const bool stale = SteadyClock::now() - status_at_ >= timeout_ || !fresh(status_.header, map_);
                 if (stale || out.state == Status::MAPPING) {
                     out.state = out.odometry_valid ? Status::DEGRADED : Status::INVALID;
-                    if (!out.odometry_valid) out.reason = "里程计不可用或超时";
-                    else out.reason = stale ? "后端状态不可用或超时" : "全局位姿不可用或超时";
+                    if (SteadyClock::now() - heartbeat_ >= timeout_) out.reason = "LIO 有效性心跳断流";
+                    else if (!lio_valid_) out.reason = "LIO 前端报告无效";
+                    else if (!out.odometry_valid) out.reason = reason(odom_time_);
+                    else out.reason = reason(stale ? status_time_ : pose_time_);
                 }
             }
             Flag valid;
@@ -181,8 +215,9 @@ namespace robot_state {
         std::unique_ptr<History<Odom>> odometry_;
         std::unique_ptr<History<Pose>> poses_;
         SteadyClock::time_point heartbeat_{}, status_at_{};
+        Timing odom_time_{"里程计"}, pose_time_{"全局位姿"}, status_time_{"后端状态"};
         Status status_;
-        bool was_valid_ = false;
+        bool lio_valid_ = false, was_valid_ = false;
         rclcpp::Subscription<Flag>::SharedPtr valid_sub_;
         rclcpp::Subscription<Status>::SharedPtr status_sub_;
         rclcpp::Subscription<Odom>::SharedPtr odom_sub_;

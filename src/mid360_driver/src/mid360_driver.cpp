@@ -104,19 +104,23 @@ namespace mid360_driver {
             offset = host - device;
             latest = device;
         } else if (device > latest) {
-            // 限制时钟校准速率为 100 ppm，避免网络抖动改变包间采样顺序
-            const int64_t limit = delta / 10000;
-            offset += std::clamp(host - device - offset, -limit, limit);
+            // 常规校时限速 1000 ppm，超前超过 1 ms 时加速回收，排队延迟不能触发加速
+            const int64_t error = host - device - offset;
+            const int64_t limit = delta / (error < -1'000'000 ? 200 : 1000);
+            offset += std::clamp(error, -limit, limit);
             latest = device;
         }
         return device + offset;
     }
 
-    double Mid360Driver::packet_time(const asio::ip::address &ip, uint64_t stamp, bool synced) {
+    double Mid360Driver::packet_time(const asio::ip::address &ip, uint64_t stamp,
+                                     bool synced, int64_t span_ns) {
         if (synced) return static_cast<double>(stamp) * 1e-9;
         const auto host = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
-        return static_cast<double>(stamp && stamp <= INT64_MAX ? clocks[ip].map(stamp, host) : host) * 1e-9;
+        // 用包尾采样时刻和接收时刻校准共用时钟，再还原首点时间，IMU 的包跨度为零
+        if (!stamp || stamp > uint64_t(INT64_MAX - span_ns)) return (host - span_ns) * 1e-9;
+        return (clocks[ip].map(int64_t(stamp) + span_ns, host) - span_ns) * 1e-9;
     }
 
     static double get_point_timestamp(double packet_timestamp, uint16_t time_interval, uint16_t dot_num,
@@ -173,7 +177,8 @@ namespace mid360_driver {
             }
             const auto &header = *reinterpret_cast<const DataHeader *>(buffer);
             const double header_timestamp = packet_time(sender_endpoint.address(), header.timestamp,
-                                                        header.time_type != kTimestampTypeNoSync);
+                                                        header.time_type != kTimestampTypeNoSync,
+                                                        header.dot_num > 1 ? header.time_interval * 100 : 0);
             points.clear();
             if (header.data_type == DataType::kLivoxLidarCartesianCoordinateHighData) {
                 if (header.dot_num > (received - sizeof(DataHeader)) / sizeof(CartesianHighPoint)) {

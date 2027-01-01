@@ -12,6 +12,7 @@ from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import PoseStamped
 from interfaces.msg import LioStatus
 from nav_msgs.msg import Odometry
+from rclpy.duration import Duration
 from std_msgs.msg import Bool
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
@@ -113,7 +114,16 @@ class LocalizationTest(NodeFixture):
             self.wait(lambda: states[-1].keyframe_count == count)
             o = Odometry(child_frame_id='base_link')
             o.header.frame_id = 'odom'
-            o.header.stamp = self.node.get_clock().now().to_msg()
+            if count == 2:
+                for offset, reason in [(0.15, '时间戳超前'), (-0.65, '到达时已过期')]:
+                    o.header.stamp = (self.node.get_clock().now() + Duration(seconds=offset)).to_msg()
+                    odom.publish(o)
+                    self.wait(lambda: reason in states[-1].reason)
+                    self.assertEqual(len(odoms), 1)
+                    self.assertFalse(states[-1].odometry_valid)
+            # 允许轻微超前，原样转发时间戳，拒收的未来帧不能污染历史
+            lead = Duration(seconds=0.018 if count == 2 else 0.0)
+            o.header.stamp = (self.node.get_clock().now() + lead).to_msg()
             o.twist.twist.linear.x = 1.25
             odom.publish(o)
             self.wait(lambda: len(odoms) == count)
