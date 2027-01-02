@@ -1,35 +1,25 @@
 """启动 MID-360 激光惯性里程计"""
 
+import sys
 from pathlib import Path
-from xml.etree import ElementTree
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, Shutdown
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, OpaqueFunction, Shutdown
 from launch.conditions import IfCondition
 from launch.substitutions import AndSubstitution, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
-def model_preview(share):
-    description = (share / 'urdf' / 'sentry.urdf').read_text(encoding='utf-8')
-    joints = [joint.attrib['name'] for joint in ElementTree.fromstring(description).findall('joint')
-              if joint.attrib['type'] != 'fixed']
-    topic = '/robot_model_preview/joint_states'
-    message = yaml.safe_dump({'header': 'auto', 'name': joints, 'position': [0.0] * len(joints)})
-    return [
-        Node(
-            package='robot_state_publisher', executable='robot_state_publisher',
-            parameters=[{'robot_description': ParameterValue(description, value_type=str)}],
-            remappings=[('joint_states', topic)], output='screen',
-        ),
-        ExecuteProcess(cmd=[
-            'ros2', 'topic', 'pub', topic, 'sensor_msgs/msg/JointState', message,
-            '--rate', '10', '--print', '0', '--node-name', 'robot_model_preview_joints',
-        ]),
-    ]
+sys.path.insert(0, str(Path(__file__).parent))
+from launch_utils import create_nodes, load_config
+
+
+def model_nodes(context):
+    config = load_config(LaunchConfiguration('sentry_config').perform(context))
+    return create_nodes(config, ('host_comm_node', 'robot_state_publisher', 'robot_model_preview'))
 
 
 def generate_launch_description():
@@ -60,7 +50,12 @@ def generate_launch_description():
         DeclareLaunchArgument('static_map', default_value='true'),
         DeclareLaunchArgument('navigation', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
-        *(model_preview(share) if params['robot_model']['ros__parameters']['enabled'] else []),
+        DeclareLaunchArgument('sentry_config', default_value=str(share / 'config' / 'sentry.yaml')),
+        DeclareLaunchArgument(
+            'robot_model', default_value=str(params['robot_model']['ros__parameters']['enabled']).lower(),
+            description='启动下位机通信和关节 TF，与整车同时运行时关闭',
+        ),
+        OpaqueFunction(function=model_nodes, condition=IfCondition(LaunchConfiguration('robot_model'))),
         Node(
             package='mid360_driver', executable='mid360_driver_node',
             parameters=[str(config)], output='screen',

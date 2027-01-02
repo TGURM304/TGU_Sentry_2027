@@ -4,6 +4,10 @@
 
 `ros2 launch sentry_bringup sentry.launch.py` 启动整车，`host_comm` 按 `sentry.yaml` 中的 `imu_rotation_matrix` 校正安装轴向，`auto_aim` 直接订阅 `/host_comm/imu`，`robot_state_publisher` 默认使用 `/joint_states` 的真实反馈
 
+`0x102` 关节反馈当前由下位机按 200 Hz 发送，40 字节载荷依次为毫秒时间戳、三轴角度、三轴角速度和三轴力矩，每组均按大 Yaw、小 Yaw、Pitch 排列，GM6020 力矩由电流估算
+
+`host_comm` 逐帧分发 IMU 和关节反馈，双路各 1 kHz 时共需 100000 字节/秒（含帧头和校验），使用 USB CDC 时需核实实际吞吐，普通 921600 波特率的 8N1 串口带宽不足
+
 `lio` 校验前端里程计和后端定位，导航与地图保存订阅 `/lio/localization/pose` 和 `/lio/localization/valid`，定位状态见 `/lio/localization/status`
 
 ## 导航独立测试
@@ -16,6 +20,8 @@ colcon build
 source install/setup.bash
 ros2 launch sentry_bringup lio.launch.py
 ```
+
+独立启动 LIO 时默认使用下位机关节反馈驱动 URDF，已启动整车时追加 `robot_model:=false foxglove:=false`，避免重复打开串口和发布 TF、重复启动 Bridge
 
 导航使用 WorldModel 栅格、T-DT YAstar 和 MinimumSnap，参数见 `lio.yaml` 的 `navigation.ros__parameters.optimizer`，不下发底盘指令
 

@@ -135,6 +135,24 @@ class LaunchConfigTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '内参'):
                 create_nodes(load_config(config_file), ('auto_aim_node',))
 
+    def test_lio_model_uses_sentry_feedback(self):
+        from launch import LaunchContext
+        from launch.actions import OpaqueFunction
+        spec = importlib.util.spec_from_file_location('lio_entry', ROOT / 'launch' / 'lio.launch.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        setup = next(action for action in entry.generate_launch_description().entities
+                     if isinstance(action, OpaqueFunction))
+        context = LaunchContext()
+        context.launch_configurations.update(
+            sentry_config=str(ROOT / 'config' / 'sentry.yaml'), robot_model='true')
+        self.assertTrue(setup.condition.evaluate(context))
+        actions = setup.execute(context)
+        self.assertEqual([node._Node__node_name for node in actions],
+                         ['host_comm', 'robot_state_publisher'])
+        context.launch_configurations['robot_model'] = 'false'
+        self.assertFalse(setup.condition.evaluate(context))
+
     def test_switches_and_validation(self):
         config = copy.deepcopy(self.config)
         config['common']['nodes']['auto_aim_node'] = False

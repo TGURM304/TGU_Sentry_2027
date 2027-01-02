@@ -11,7 +11,7 @@ mid360_driver_node:
 
 robot_model:
   ros__parameters:
-    enabled: true  # 独立测试时显示现有 URDF，活动关节使用零位预览
+    enabled: true  # 独立启动下位机通信和 URDF，关节反馈与整车共用 sentry.yaml
 
 lio:
   ros__parameters:
