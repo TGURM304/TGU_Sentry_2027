@@ -12,29 +12,29 @@ set(CMAKE_COLOR_DIAGNOSTICS ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # set build type
-if (NOT CMAKE_BUILD_TYPE)
+if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
-endif ()
+endif()
 
 # enable compile warning
-if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wno-unused-parameter")
-elseif (MSVC)
+elseif(MSVC)
     add_compile_options("/W4")
     add_compile_options("/wd4100")
-endif ()
+endif()
 
 # fix issues in MSVC
-if (MSVC)
+if(MSVC)
     add_compile_options("/utf-8")
-endif ()
+endif()
 
 # optimize performance
-if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     add_compile_options("-march=native")
     add_compile_options("-ffast-math")
     add_compile_options("-fno-math-errno")
-endif ()
+endif()
 
 #######################
 ## Find dependencies ##
@@ -49,6 +49,7 @@ ament_auto_find_build_dependencies()
 
 file(GLOB_RECURSE SOURCE src/*.cpp)
 ament_auto_add_library(${PROJECT_NAME} SHARED ${SOURCE})
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 rclcpp_components_register_node(${PROJECT_NAME}
         PLUGIN mid360_driver::Mid360DriverNode
         EXECUTABLE ${PROJECT_NAME}_node
@@ -58,14 +59,14 @@ rclcpp_components_register_node(${PROJECT_NAME}
 ## Testing ##
 #############
 
-if (BUILD_TESTING)
+if(BUILD_TESTING)
     find_package(ament_lint_auto REQUIRED)
     list(APPEND AMENT_LINT_AUTO_EXCLUDE
             ament_cmake_copyright
             ament_cmake_uncrustify
     )
     ament_lint_auto_find_test_dependencies()
-endif ()
+endif()
 
 #############
 ## Install ##
