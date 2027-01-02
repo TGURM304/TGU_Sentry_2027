@@ -9,7 +9,7 @@ from launch_utils import launch_description
 
 def generate_launch_description():
     return launch_description((
-        'host_comm_node', 'robot_state_node', 'robot_state_publisher',
+        'host_comm_node', 'robot_state_publisher',
         'motion_control_node', 'auto_aim_node', 'robot_model_preview',
         'foxglove_bridge',
     ))

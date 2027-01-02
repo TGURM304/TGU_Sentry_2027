@@ -1,5 +1,6 @@
 #include "host_packets.hpp"
 #include "host_serial.hpp"
+#include "imu_transform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -70,7 +71,7 @@ namespace host_comm {
             load_parameters();
             // 在此添加遥测发布者与对应的数据包处理函数
             imu_publisher_ = create_publisher<ImuMessage>("~/imu", rclcpp::SensorDataQoS());
-            joint_publisher_ = create_publisher<JointMessage>("~/joint_states",
+            joint_publisher_ = create_publisher<JointMessage>("/joint_states",
                                                               rclcpp::SensorDataQoS().keep_last(1));
             status_publisher_ = create_publisher<DiagnosticArray>("~/status", 5);
             connection_publisher_ = create_publisher<ConnectionState>("~/connection", 5);
@@ -104,15 +105,18 @@ namespace host_comm {
             reconnect_period_ = period("reconnect_period_ms", 1000);
             status_period_ = period("status_period_ms", 500);
             imu_timeout_ = period("imu_timeout_ms", 500);
+            joint_timeout_ = period("joint_timeout_ms", 500);
 
-            imu_frame_id_ =
+            const auto imu_frame_id =
                     declare_parameter("imu_frame_id", std::string("imu_link"), startup_only);
             big_yaw_feedback_available_ =
                     declare_parameter("big_yaw_feedback_available", false, startup_only);
 
-            if (device_.empty() || imu_frame_id_.empty()) {
+            if (device_.empty() || imu_frame_id.empty()) {
                 throw std::invalid_argument("device and imu_frame_id must be nonempty");
             }
+            imu_transform_.emplace(declare_parameter<std::vector<double>>(
+                "imu_rotation_matrix", {1., 0., 0., 0., 1., 0., 0., 0., 1.}, startup_only), imu_frame_id);
         }
 
         template<typename Packet>
@@ -179,7 +183,6 @@ namespace host_comm {
         void publish_imu(const host_packets::Imu &packet) {
             ImuMessage message;
             message.header.stamp = now();
-            message.header.frame_id = imu_frame_id_;
             message.orientation_covariance[0] = -1.0;
 
             message.linear_acceleration.x = packet.accel[0];
@@ -209,7 +212,13 @@ namespace host_comm {
                 message.orientation.z = z / norm;
                 message.orientation_covariance[0] = 0.0;
             }
-            imu_publisher_->publish(message);
+            const auto stamp_ns = rclcpp::Time(message.header.stamp).nanoseconds();
+            if (stamp_ns <= imu_stamp_ns_) {
+                ++invalid_imu_;
+                return;
+            }
+            imu_stamp_ns_ = stamp_ns;
+            imu_publisher_->publish(imu_transform_->apply(message));
             last_imu_at_ = SteadyClock::now();
             last_mcu_timestamp_ = packet.timestamp;
             ++published_imu_;
@@ -237,7 +246,14 @@ namespace host_comm {
                 return;
             }
             // 当前报文未提供关节速度和力矩，保留对应数组为空
+            const auto stamp_ns = rclcpp::Time(message.header.stamp).nanoseconds();
+            if (stamp_ns <= joint_stamp_ns_) {
+                ++invalid_joint_states_;
+                return;
+            }
+            joint_stamp_ns_ = stamp_ns;
             joint_publisher_->publish(message);
+            last_joint_at_ = SteadyClock::now();
             last_gimbal_timestamp_ = packet.timestamp;
             ++published_joint_states_;
         }
@@ -397,8 +413,13 @@ namespace host_comm {
             add_diagnostic_number(status, "invalid_joint_values", invalid_joint_values_);
             add_diagnostic_number(status, "big_yaw_feedback_available",
                                   big_yaw_feedback_available_);
-            if (last_gimbal_timestamp_)
+            add_diagnostic_number(status, "joint_timed_out",
+                                  !last_gimbal_timestamp_ || time - last_joint_at_ >= joint_timeout_);
+            if (last_gimbal_timestamp_) {
                 add_diagnostic_number(status, "last_gimbal_timestamp_ms", *last_gimbal_timestamp_);
+                add_diagnostic_number(status, "joint_age_ms",
+                                      std::chrono::duration_cast<Milliseconds>(time - last_joint_at_).count());
+            }
             if (last_mcu_timestamp_) {
                 add_diagnostic_number(
                     status, "imu_age_ms",
@@ -410,10 +431,12 @@ namespace host_comm {
             status_publisher_->publish(message);
         }
 
-        std::string device_, imu_frame_id_, connection_error_;
+        std::string device_, connection_error_;
+        std::optional<ImuTransform> imu_transform_;
+        std::int64_t imu_stamp_ns_{}, joint_stamp_ns_{};
         int baud_rate_{};
-        Milliseconds poll_period_{}, status_period_{}, reconnect_period_{}, imu_timeout_{};
-        SteadyClock::time_point last_imu_at_{}, next_open_{};
+        Milliseconds poll_period_{}, status_period_{}, reconnect_period_{}, imu_timeout_{}, joint_timeout_{};
+        SteadyClock::time_point last_imu_at_{}, last_joint_at_{}, next_open_{};
         std::optional<std::uint32_t> last_mcu_timestamp_, last_gimbal_timestamp_;
         std::uint64_t sessions_{}, session_id_{}, published_imu_{}, invalid_imu_{};
         std::uint64_t published_joint_states_{}, invalid_joint_states_{}, invalid_joint_values_{};

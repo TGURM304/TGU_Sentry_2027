@@ -35,7 +35,7 @@ public:
                 grid_.reset();
                 location_ = world_ = 0;
             });
-        pose_sub_ = create_subscription<Pose>("/robot_state/pose", 5, [this](Pose::ConstSharedPtr p) {
+        pose_sub_ = create_subscription<Pose>("/lio/localization/pose", 5, [this](Pose::ConstSharedPtr p) {
             const auto stamp = rclcpp::Time(p->header.stamp).nanoseconds();
             if (initial_ || !epoch_ || stamp < epoch_ || !fresh(stamp, timeout_) ||
                 !fresh(location_, timeout_) || p->header.frame_id != "map") return;
@@ -47,7 +47,7 @@ public:
             initial_ = p;
             RCLCPP_INFO(get_logger(), "已记录初始位姿 x=%.3f y=%.3f yaw=%.3f rad", v.x, v.y, yaw_);
         });
-        location_sub_ = create_subscription<Flag>("/robot_state/localization_valid", 1, [this](const Flag &m) {
+        location_sub_ = create_subscription<Flag>("/lio/localization/valid", 1, [this](const Flag &m) {
             location_ = m.data ? now().nanoseconds() : 0;
             if (!m.data) grid_.reset();
         });

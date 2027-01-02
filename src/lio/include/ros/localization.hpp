@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <utility>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <interfaces/msg/lio_status.hpp>
@@ -9,10 +11,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/bool.hpp>
 
-#include "robot_state/state_buffer.hpp"
-
-namespace robot_state {
-    // 独立 LIO 模式只消费大 Yaw 输出，不改变原始时间戳或发布 TF
+namespace zlio::ros {
+    // 直接接收前端数据，结合后端状态校验大 Yaw 位姿，不改变时间戳或发布 TF
     class Localization {
         using Odom = nav_msgs::msg::Odometry;
         using Pose = geometry_msgs::msg::PoseStamped;
@@ -22,58 +22,24 @@ namespace robot_state {
         using Ms = std::chrono::milliseconds;
         static constexpr Ms future_tolerance{25};
 
-        template<class T>
+        using SteadyClock = std::chrono::steady_clock;
+
+        // 仅保留最后一帧有效数据的时间信息，用于拒绝重复、乱序和过期数据
         struct Sample {
-            std::int64_t stamp_ns;
-            SteadyClock::time_point received_at;
-            typename T::ConstSharedPtr message;
-            bool valid() const { return bool(message); }
+            std_msgs::msg::Header header{};
+            SteadyClock::time_point received{};
         };
 
-        template<class T>
-        using History = StateBuffer<Sample<T>>;
-
-        template<class T>
-        T param(const char *name, T fallback) {
-            rcl_interfaces::msg::ParameterDescriptor descriptor;
-            descriptor.read_only = true;
-            return node_.declare_parameter<T>(name, fallback, descriptor);
-        }
-
     public:
-        explicit Localization(rclcpp::Node &node) : node_(node) {
-            const int capacity = param("history_capacity", 256);
-            const Ms retention(param("history_retention_ms", 5000));
-            const Ms period(param("status_period_ms", 50));
-            timeout_ = Ms(param("localization_timeout_ms", 500));
-            base_ = param<std::string>("base_frame_id", "base_link");
-            odom_ = param<std::string>("odom_frame_id", "odom");
-            map_ = param<std::string>("map_frame_id", "map");
-            if (capacity <= 0 || period.count() <= 0 || period >= timeout_ || retention < timeout_ ||
-                base_.empty() || odom_.empty() || map_.empty() || base_ == odom_ ||
-                base_ == map_ || odom_ == map_ || param("publish_tf", false))
-                throw std::invalid_argument("Invalid standalone localization settings");
-            odometry_ = std::make_unique<History<Odom>>(capacity, retention);
-            poses_ = std::make_unique<History<Pose>>(capacity, retention);
-            odom_pub_ = node_.create_publisher<Odom>("~/odometry", 5);
-            pose_pub_ = node_.create_publisher<Pose>("~/pose", 5);
-            status_pub_ = node_.create_publisher<Status>("~/localization_status", 1);
-            valid_pub_ = node_.create_publisher<Flag>("~/localization_valid", 1);
-            diagnostics_ = node_.create_publisher<Diagnostics>("~/status", 1);
-            valid_sub_ = node_.create_subscription<Flag>(
-                param<std::string>("lio_valid_topic", "/lio/valid"), 1, [this](const Flag &m) {
-                    const bool lost = !m.data && lio_valid_;
-                    heartbeat_ = SteadyClock::now();
-                    lio_valid_ = m.data;
-                    if (lost) {
-                        odometry_->clear();
-                        poses_->clear();
-                        odom_time_.received = pose_time_.received = {};
-                        report();
-                    }
-                });
+        Localization(rclcpp::Node &node, std::string base, Ms timeout)
+            : node_(node), timeout_(timeout), base_(std::move(base)) {
+            odom_pub_ = node_.create_publisher<Odom>("~/localization/odometry", 5);
+            pose_pub_ = node_.create_publisher<Pose>("~/localization/pose", 5);
+            status_pub_ = node_.create_publisher<Status>("~/localization/status", 1);
+            valid_pub_ = node_.create_publisher<Flag>("~/localization/valid", 1);
+            diagnostics_ = node_.create_publisher<Diagnostics>("~/localization/diagnostics", 1);
             status_sub_ = node_.create_subscription<Status>(
-                param<std::string>("lio_status_topic", "/lio/status"), 1, [this](const Status &m) {
+                "~/status", 1, [this](const Status &m) {
                     if (!fresh(m.header, map_, &status_time_) ||
                         rclcpp::Time(m.header.stamp) <= rclcpp::Time(status_.header.stamp))
                         return;
@@ -81,27 +47,33 @@ namespace robot_state {
                     status_ = m;
                     status_at_ = SteadyClock::now();
                     if (!backend_ready()) {
-                        poses_->clear();
+                        pose_ = {};
                         if (was_valid) report();
                     }
                 });
-            odom_sub_ = node_.create_subscription<Odom>(
-                param<std::string>("odometry_topic", "/lio/base_odometry"), 5,
-                [this](Odom::ConstSharedPtr m) {
-                    if (!frontend_ready() || !fresh(m->header, odom_, &odom_time_) || m->child_frame_id != base_ ||
-                        !valid_pose(m->pose.pose) || !finite(m->twist.twist.linear) ||
-                        !finite(m->twist.twist.angular) || !covariance(m->pose.covariance) ||
-                        !covariance(m->twist.covariance)) return;
-                    if (store(*odometry_, m)) odom_pub_->publish(*m);
-                });
-            pose_sub_ = node_.create_subscription<Pose>(
-                param<std::string>("pose_topic", "/lio/base_pose"), 5,
-                [this](Pose::ConstSharedPtr m) {
-                    if (!frontend_ready() || !backend_ready() || !current(*odometry_, odom_) ||
-                        !fresh(m->header, map_, &pose_time_) || !valid_pose(m->pose)) return;
-                    if (store(*poses_, m)) pose_pub_->publish(*m);
-                });
-            timer_ = node_.create_wall_timer(period, [this] { report(); });
+            pose_sub_ = node_.create_subscription<Pose>("~/base_pose", 5, [this](const Pose &m) {
+                if (!frontend_ready() || !backend_ready() || !current(odometry_, odom_) ||
+                    !fresh(m.header, map_, &pose_time_) || !valid_pose(m.pose)) return;
+                if (store(pose_, m.header)) pose_pub_->publish(m);
+            });
+        }
+
+        void updateFrontend(bool valid) {
+            const bool lost = !valid && lio_valid_;
+            heartbeat_ = SteadyClock::now();
+            lio_valid_ = valid;
+            if (lost) {
+                odometry_ = pose_ = {};
+                odom_time_.received = pose_time_.received = {};
+            }
+            report();
+        }
+
+        void updateOdometry(const Odom &m) {
+            if (!frontend_ready() || !fresh(m.header, odom_, &odom_time_) || m.child_frame_id != base_ ||
+                !valid_pose(m.pose.pose) || !finite(m.twist.twist.linear) || !finite(m.twist.twist.angular) ||
+                !covariance(m.pose.covariance) || !covariance(m.twist.covariance)) return;
+            if (store(odometry_, m.header)) odom_pub_->publish(m);
         }
 
     private:
@@ -156,16 +128,14 @@ namespace robot_state {
             return name + "无有效新帧";
         }
 
-        template<class T>
-        static bool store(History<T> &history, const typename T::ConstSharedPtr &m) {
-            return history.insert({rclcpp::Time(m->header.stamp).nanoseconds(), SteadyClock::now(), m})
-                == InsertResult::accepted;
+        static bool store(Sample &sample, const std_msgs::msg::Header &header) {
+            if (rclcpp::Time(header.stamp) <= rclcpp::Time(sample.header.stamp)) return false;
+            sample = {header, SteadyClock::now()};
+            return true;
         }
 
-        template<class T>
-        bool current(History<T> &history, const std::string &frame) const {
-            const auto last = history.latest(SteadyClock::now(), timeout_);
-            return last.status == LookupStatus::valid && fresh(last.value->message->header, frame);
+        bool current(const Sample &sample, const std::string &frame) const {
+            return SteadyClock::now() - sample.received < timeout_ && fresh(sample.header, frame);
         }
 
         bool frontend_ready() const { return lio_valid_ && SteadyClock::now() - heartbeat_ < timeout_; }
@@ -179,8 +149,8 @@ namespace robot_state {
             Status out = status_;
             out.header.frame_id = map_;
             out.header.stamp = node_.now();
-            out.odometry_valid = frontend_ready() && current(*odometry_, odom_);
-            out.global_valid = out.odometry_valid && backend_ready() && current(*poses_, map_);
+            out.odometry_valid = frontend_ready() && current(odometry_, odom_);
+            out.global_valid = out.odometry_valid && backend_ready() && current(pose_, map_);
             if (!out.global_valid) {
                 const bool stale = SteadyClock::now() - status_at_ >= timeout_ || !fresh(status_.header, map_);
                 if (stale || out.state == Status::MAPPING) {
@@ -211,22 +181,18 @@ namespace robot_state {
 
         rclcpp::Node &node_;
         Ms timeout_{};
-        std::string base_, odom_, map_;
-        std::unique_ptr<History<Odom>> odometry_;
-        std::unique_ptr<History<Pose>> poses_;
+        const std::string base_, odom_ = "odom", map_ = "map";
+        Sample odometry_, pose_;
         SteadyClock::time_point heartbeat_{}, status_at_{};
         Timing odom_time_{"里程计"}, pose_time_{"全局位姿"}, status_time_{"后端状态"};
         Status status_;
         bool lio_valid_ = false, was_valid_ = false;
-        rclcpp::Subscription<Flag>::SharedPtr valid_sub_;
         rclcpp::Subscription<Status>::SharedPtr status_sub_;
-        rclcpp::Subscription<Odom>::SharedPtr odom_sub_;
         rclcpp::Subscription<Pose>::SharedPtr pose_sub_;
         rclcpp::Publisher<Flag>::SharedPtr valid_pub_;
         rclcpp::Publisher<Status>::SharedPtr status_pub_;
         rclcpp::Publisher<Odom>::SharedPtr odom_pub_;
         rclcpp::Publisher<Pose>::SharedPtr pose_pub_;
         rclcpp::Publisher<Diagnostics>::SharedPtr diagnostics_;
-        rclcpp::TimerBase::SharedPtr timer_;
     };
-} // namespace robot_state
+} // namespace zlio::ros

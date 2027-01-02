@@ -5,11 +5,10 @@ common:
   imu_frame_id: imu_link  # IMU 坐标系名称
   nodes:  # 各节点启动开关
     host_comm_node: true  # 下位机串口通信节点
-    robot_state_node: true  # 机器人状态与 IMU 姿态解算节点
     robot_state_publisher: true  # URDF 静态与关节 TF 发布节点
     auto_aim_node: true  # 自瞄视觉与火控节点
     motion_control_node: true  # 云台控制指令仲裁与转发节点
-    robot_model_preview: true  # 预览模式草稿关节角发布开关
+    robot_model_preview: false  # 预览模式草稿关节角发布开关
     foxglove_bridge: true  # Foxglove 可视化桥接节点
 
 # 自瞄相机硬件设置与当前镜头标定内参
@@ -28,21 +27,11 @@ host_comm:
   reconnect_period_ms: 1000  # 串口断线重连间隔，单位 ms
   status_period_ms: 500  # 诊断状态发布周期，单位 ms
   imu_timeout_ms: 500  # IMU 报文超时阈值，单位 ms
+  joint_timeout_ms: 500  # 关节反馈超时阈值，单位 ms
   big_yaw_feedback_available: false  # 下位机是否回传大 Yaw 关节角
-
-robot_state:
-  imu_topic: /host_comm/imu  # 原始 IMU 输入话题
-  joint_states_topic: /host_comm/joint_states  # 关节状态输入话题
-  status_period_ms: 500  # 诊断状态发布周期，单位 ms
-  imu_timeout_ms: 500  # IMU 数据超时阈值，单位 ms
-  joint_timeout_ms: 500  # 关节数据超时阈值，单位 ms
-  imu_target_frame_id: imu_link  # 旋转校正后的 IMU 目标坐标系
   imu_rotation_matrix: [ -1.0,  0.0, 0.0,
                           0.0, -1.0, 0.0,
                           0.0,  0.0, 1.0 ]  # IMU 安装旋转矩阵，绕 Z 轴转 180 度对齐前左上坐标系，按行排列
-  history_capacity: 256  # 历史姿态样本缓存上限
-  history_retention_ms: 5000  # 历史姿态样本保留时长，单位 ms
-  publish_tf: true  # 是否发布姿态与关节 TF
 
 robot_state_publisher:
   frame_prefix: ""  # TF 坐标系名称前缀
@@ -56,7 +45,7 @@ robot_model_preview:
 
 auto_aim:
   # 连接、超时与周期
-  imu_topic: /robot_state/imu  # 订阅的 IMU 姿态话题
+  imu_topic: /host_comm/imu  # 订阅的 IMU 姿态话题
   imu_max_skew_ms: 20  # 图像与 IMU 时间戳最大允许偏差，单位 ms
   read_timeout_ms: 100  # 相机单次取帧超时，单位 ms
   frame_timeout_ms: 1000  # 图像过期判定阈值，单位 ms

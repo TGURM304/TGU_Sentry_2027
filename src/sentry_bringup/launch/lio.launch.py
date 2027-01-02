@@ -59,7 +59,6 @@ def generate_launch_description():
         DeclareLaunchArgument('world_model', default_value='true'),
         DeclareLaunchArgument('static_map', default_value='true'),
         DeclareLaunchArgument('navigation', default_value='true'),
-        DeclareLaunchArgument('robot_state', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
         *(model_preview(share) if params['robot_model']['ros__parameters']['enabled'] else []),
         Node(
@@ -90,11 +89,6 @@ def generate_launch_description():
             on_exit=Shutdown(reason='激光惯性里程计已退出'),
         ),
         Node(
-            package='robot_state', executable='robot_state_node', output='screen',
-            condition=IfCondition(LaunchConfiguration('robot_state')),
-            parameters=[str(config), {'base_frame_id': params['lio']['ros__parameters']['base_frame_id']}],
-        ),
-        Node(
             package='lio', executable='backend_node', output='screen',
             condition=IfCondition(LaunchConfiguration('backend')),
             parameters=[str(config), mapping, {
@@ -114,7 +108,7 @@ def generate_launch_description():
             package='navigation', executable='navigation_node', output='screen',
             condition=IfCondition(AndSubstitution(
                 AndSubstitution(LaunchConfiguration('backend'), LaunchConfiguration('world_model')),
-                AndSubstitution(LaunchConfiguration('robot_state'), LaunchConfiguration('navigation')))),
+                LaunchConfiguration('navigation'))),
             parameters=[str(config), {'timeout_s': lio['timeout_s'], 'body_radius_m': max(0.0, body_radius),
                                       'use_static': use_static}],
         ),

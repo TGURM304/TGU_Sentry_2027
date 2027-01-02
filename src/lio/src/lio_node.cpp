@@ -10,6 +10,7 @@
 #include <tf2_ros/transform_broadcaster.hpp>
 
 #include "ros/conversion.hpp"
+#include "ros/localization.hpp"
 #include "zlio/odometry.hpp"
 
 using namespace std::chrono_literals;
@@ -41,6 +42,8 @@ public:
         mount_ = zlio::ros::mountingPose(
             declare_parameter<std::vector<double>>("base_from_imu.translation", {0., 0., 0.}),
             declare_parameter<std::vector<double>>("base_from_imu.rotation_xyzw", {0., 0., 0., 1.}));
+        localization_ = std::make_unique<zlio::ros::Localization>(
+            *this, base_frame_, std::chrono::ceil<std::chrono::milliseconds>(std::chrono::duration<double>(timeout_)));
         epoch_pub_ = create_publisher<std_msgs::msg::Int64>("~/epoch", rclcpp::QoS(1).transient_local());
         reset();
         publishExtrinsic(base_frame_, frames_.body, mount_);
@@ -105,6 +108,7 @@ private:
         Flag flag;
         flag.data = !odometry_->degraded() && fresh(last_stamp_);
         valid_pub_->publish(flag);
+        localization_->updateFrontend(flag.data);
     }
 
     template<class Add>
@@ -152,6 +156,7 @@ private:
                 odom_pub_->publish(odom);
                 const auto base = zlio::ros::baseOdometry(odom, mount_, base_frame_);
                 base_odom_pub_->publish(base);
+                localization_->updateOdometry(base);
                 if (cloud_pub_->get_subscription_count())
                     cloud_pub_->publish(zlio::ros::makePointCloudMessage(
                         result.cloud, odom.header, frames_.body));
@@ -172,6 +177,7 @@ private:
         }
     }
 
+    std::unique_ptr<zlio::ros::Localization> localization_;
     zlio::Config config_;
     std::unique_ptr<zlio::Odometry> odometry_;
     // MID-360 驱动逐点时间为绝对秒，加速度已经换算为米每二次方秒

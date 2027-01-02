@@ -4,6 +4,7 @@ project(lio LANGUAGES CXX)
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(interfaces REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -34,7 +35,7 @@ target_link_libraries(lio_ros zlio)
 ament_target_dependencies(lio_ros sensor_msgs nav_msgs geometry_msgs std_msgs builtin_interfaces)
 add_executable(lio_node src/lio_node.cpp)
 target_link_libraries(lio_node lio_ros)
-ament_target_dependencies(lio_node rclcpp sensor_msgs std_msgs nav_msgs geometry_msgs
+ament_target_dependencies(lio_node rclcpp interfaces diagnostic_msgs sensor_msgs std_msgs nav_msgs geometry_msgs
         builtin_interfaces tf2_ros)
 add_library(backend STATIC src/backend/keyframe_map.cpp src/backend/pose_graph.cpp
         src/backend/loop.cpp src/backend/registration.cpp)
@@ -54,6 +55,15 @@ install(TARGETS lio_node backend_node DESTINATION lib/${PROJECT_NAME})
 install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
 if (BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)
+    find_package(ament_cmake_pytest REQUIRED)
+    add_executable(localization_fixture test/localization_fixture.cpp)
+    target_compile_features(localization_fixture PRIVATE cxx_std_20)
+    target_include_directories(localization_fixture PRIVATE include)
+    ament_target_dependencies(localization_fixture rclcpp interfaces diagnostic_msgs nav_msgs geometry_msgs std_msgs)
+    ament_add_pytest_test(localization_test test/localization_test.py
+            ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=173
+            LOCALIZATION_TEST_EXECUTABLE=$<TARGET_FILE:localization_fixture>
+            TIMEOUT 40)
     ament_add_gtest(pose_graph_test test/pose_graph_test.cpp test/loop_test.cpp)
     target_link_libraries(pose_graph_test backend)
     ament_add_gtest(tracking_test test/tracking_test.cpp)

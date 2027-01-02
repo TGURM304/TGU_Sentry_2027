@@ -13,12 +13,12 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 SECTIONS = (
-    'common', 'camera', 'host_comm', 'robot_state', 'robot_state_publisher',
+    'common', 'camera', 'host_comm', 'robot_state_publisher',
     'robot_model_preview', 'auto_aim', 'detector', 'motion_control',
 )
 CALIBRATION_SECTIONS = ('common', 'camera', 'camera_calibration', 'foxglove')
 NODES = (
-    'host_comm_node', 'robot_state_node', 'robot_state_publisher', 'auto_aim_node',
+    'host_comm_node', 'robot_state_publisher', 'auto_aim_node',
     'motion_control_node', 'robot_model_preview', 'foxglove_bridge',
 )
 CALIBRATION_NODES = ('camera_calibration_node', 'foxglove_bridge')
@@ -39,7 +39,6 @@ _CALIBRATION_REQUIRED = (
 )
 _SENTRY_REQUIRED = (
     ('common', 'imu_frame_id', str),
-    ('robot_state', 'publish_tf', bool),
     ('detector', 'model_config', str),
     ('detector', 'device', str),
     ('detector', 'confidence_threshold', float),
@@ -155,7 +154,7 @@ def node_parameters(config, section):
             for key in _INTRINSIC_KEYS:
                 parameters.pop(key, None)
         parameters['camera_frame_id'] = common['camera_frame_id']
-    if section in ('host_comm', 'robot_state', 'auto_aim'):
+    if section in ('host_comm', 'auto_aim'):
         parameters['imu_frame_id'] = common['imu_frame_id']
     parameters.update(config[section])
     if section == 'auto_aim':
@@ -194,16 +193,11 @@ def create_nodes(config, selected, start_camera=True):
     if 'auto_aim_node' in active and not config['camera'].get('camera_matrix'):
         raise ValueError('启动自瞄前请先填写 camera 标定内参')
 
-    actions = [
-        _standard_node(config, name, package, section)
-        for name, package, section in (
-            ('host_comm_node', 'host_comm', 'host_comm'),
-            ('robot_state_node', 'robot_state', 'robot_state'),
-        )
-        if name in active
-    ]
+    actions = []
+    if 'host_comm_node' in active:
+        actions.append(_standard_node(config, 'host_comm_node', 'host_comm', 'host_comm'))
 
-    if 'robot_state_publisher' in active and config['robot_state']['publish_tf']:
+    if 'robot_state_publisher' in active:
         preview = 'robot_model_preview' in active
         description = Path(resource_path('urdf/sentry.urdf')).read_text(encoding='utf-8')
         parameters = node_parameters(config, 'robot_state_publisher')

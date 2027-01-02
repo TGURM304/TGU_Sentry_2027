@@ -7,7 +7,7 @@
 #include <tf2/LinearMath/Matrix3x3.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
 
-namespace robot_state {
+namespace host_comm {
     // R 将输入 IMU 坐标分量转换到目标坐标分量，矩阵按行排列
     class ImuTransform {
     public:
@@ -20,4 +20,4 @@ namespace robot_state {
         tf2::Quaternion target_to_input_;
         std::string target_frame_id_;
     };
-} // namespace robot_state
+} // namespace host_comm

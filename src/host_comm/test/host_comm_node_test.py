@@ -85,7 +85,7 @@ class HostCommNodeTest(unittest.TestCase):
         self.node.create_subscription(
             Imu, '/host_comm/imu', self.samples.append, qos_profile_sensor_data)
         self.node.create_subscription(
-            JointState, '/host_comm/joint_states', self.joints.append, qos_profile_sensor_data)
+            JointState, '/joint_states', self.joints.append, qos_profile_sensor_data)
         self.node.create_subscription(
             DiagnosticArray, '/host_comm/status', self.on_status, 5)
         self.node.create_subscription(
@@ -159,6 +159,20 @@ class HostCommNodeTest(unittest.TestCase):
                           and self.connection.connected
                           and self.connection.session_id != 0
                           and self.node.count_publishers('/host_comm/imu') == 1)
+
+    def test_imu_mount_rotation(self):
+        master = self.attach_device()
+        self.start_node(['-p', 'imu_rotation_matrix:=[-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0]'])
+        self.wait_connected()
+        master.write(imu_frame(42))
+        self.wait(lambda: len(self.samples) == 1)
+        sample = self.samples[0]
+        self.assertEqual(sample.header.frame_id, 'test_imu')
+        self.assertEqual(sample.linear_acceleration.x, -1.0)
+        self.assertEqual(sample.angular_velocity.y, -5.0)
+        self.assertEqual(sample.angular_velocity.z, 6.0)
+        self.assertAlmostEqual(abs(sample.orientation.z), 1.0)
+        self.assertAlmostEqual(sample.orientation.w, 0.0)
 
     def test_fragmented_imu_crc_invalid_data_and_timeout(self):
         master = self.attach_device()

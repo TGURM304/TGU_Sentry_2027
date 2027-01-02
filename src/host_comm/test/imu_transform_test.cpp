@@ -1,4 +1,4 @@
-#include "robot_state/imu_transform.hpp"
+#include "imu_transform.hpp"
 
 #include <cmath>
 #include <limits>
@@ -28,7 +28,7 @@ namespace {
 } // namespace
 
 TEST(ImuTransform, IdentityPreservesDataAndStamp) {
-    const robot_state::ImuTransform transform(identity, "target_imu");
+    const host_comm::ImuTransform transform(identity, "target_imu");
     const auto input = sample();
     const auto output = transform.apply(input);
     EXPECT_EQ(output.header.stamp, input.header.stamp);
@@ -42,7 +42,7 @@ TEST(ImuTransform, IdentityPreservesDataAndStamp) {
 }
 
 TEST(ImuTransform, RotatesVectorsCovarianceAndRightMultipliesInverseMountRotation) {
-    const robot_state::ImuTransform transform(quarter_turn_z, "target_imu");
+    const host_comm::ImuTransform transform(quarter_turn_z, "target_imu");
     auto input = sample();
     // 输入绕 X 轴旋转 90 度，与安装 Z 轴旋转不交换
     input.orientation.w = std::sqrt(0.5);
@@ -73,7 +73,7 @@ TEST(ImuTransform, RotatesVectorsCovarianceAndRightMultipliesInverseMountRotatio
 TEST(ImuTransform, HalfTurnZAlignsBackwardRightImuPitchToFlu) {
     // 绕 Z 轴旋转 180 度，将 X 朝后 Y 朝右 Z 朝上的原始 IMU 对齐到前左上坐标系
     const std::vector<double> half_turn_z{-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0};
-    const robot_state::ImuTransform transform(half_turn_z, "imu_link");
+    const host_comm::ImuTransform transform(half_turn_z, "imu_link");
     constexpr double pitch_down_rad = 0.35;
     constexpr double gravity_mps2 = 9.81;
 
@@ -116,7 +116,7 @@ TEST(ImuTransform, HalfTurnZAlignsBackwardRightImuPitchToFlu) {
 }
 
 TEST(ImuTransform, PreservesUnavailableOrientationAndUnknownCovariance) {
-    const robot_state::ImuTransform transform(quarter_turn_z, "target_imu");
+    const host_comm::ImuTransform transform(quarter_turn_z, "target_imu");
     auto input = sample();
     input.orientation_covariance[0] = -1.0;
     input.orientation.w = std::numeric_limits<double>::quiet_NaN();
@@ -129,14 +129,14 @@ TEST(ImuTransform, PreservesUnavailableOrientationAndUnknownCovariance) {
 }
 
 TEST(ImuTransform, RejectsInvalidMatrix) {
-    EXPECT_THROW(robot_state::ImuTransform({1.0, 0.0}, "target"), std::invalid_argument);
-    EXPECT_THROW(robot_state::ImuTransform(identity, ""), std::invalid_argument);
+    EXPECT_THROW(host_comm::ImuTransform({1.0, 0.0}, "target"), std::invalid_argument);
+    EXPECT_THROW(host_comm::ImuTransform(identity, ""), std::invalid_argument);
     auto invalid = identity;
     invalid[0] = 2.0;
-    EXPECT_THROW(robot_state::ImuTransform(invalid, "target"), std::invalid_argument);
+    EXPECT_THROW(host_comm::ImuTransform(invalid, "target"), std::invalid_argument);
     invalid = identity;
     invalid[0] = -1.0;
-    EXPECT_THROW(robot_state::ImuTransform(invalid, "target"), std::invalid_argument);
+    EXPECT_THROW(host_comm::ImuTransform(invalid, "target"), std::invalid_argument);
     invalid[0] = std::numeric_limits<double>::quiet_NaN();
-    EXPECT_THROW(robot_state::ImuTransform(invalid, "target"), std::invalid_argument);
+    EXPECT_THROW(host_comm::ImuTransform(invalid, "target"), std::invalid_argument);
 }

@@ -26,7 +26,11 @@ class LaunchConfigTest(unittest.TestCase):
         aim = node_parameters(self.config, 'auto_aim')
         calibration = node_parameters(self.calibration_config, 'camera_calibration')
         self.assertNotIn('camera_matrix', calibration)
-        self.assertEqual(aim['exposure_us'], 5000.0)
+        self.assertEqual(aim['exposure_us'], self.config['auto_aim']['exposure_us'])
+        self.assertEqual(aim['imu_topic'], '/host_comm/imu')
+        host = node_parameters(self.config, 'host_comm')
+        self.assertEqual(host['imu_frame_id'], aim['imu_frame_id'])
+        self.assertEqual(len(host['imu_rotation_matrix']), 9)
         self.assertEqual(calibration['exposure_us'], 10000.0)
         self.assertGreater(aim['gain'], 0.0)
         self.assertGreater(calibration['gain'], 0.0)
@@ -53,7 +57,7 @@ class LaunchConfigTest(unittest.TestCase):
         expected = {
             'camera_calibration.launch.py': {'camera_calibration', 'foxglove_bridge'},
             'sentry.launch.py': {
-                'host_comm', 'robot_state', 'robot_state_publisher',
+                'host_comm', 'robot_state_publisher',
                 'motion_control', 'auto_aim', 'foxglove_bridge',
             },
         }

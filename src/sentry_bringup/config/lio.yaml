@@ -53,22 +53,6 @@ lio:
           rotation_xyzw: [ 0.0, 0.0, 0.0, 1.0 ]
           translation: [ -0.011, -0.02329, 0.04412 ]
 
-robot_state:
-  ros__parameters:
-    # 独立建图时不接入下位机 IMU、关节反馈或机械 TF
-    localization_only: true
-    publish_tf: false
-    odometry_topic: /lio/base_odometry
-    pose_topic: /lio/base_pose
-    lio_valid_topic: /lio/valid
-    lio_status_topic: /lio/status
-    status_period_ms: 50
-    localization_timeout_ms: 500
-    history_capacity: 256
-    history_retention_ms: 5000
-    odom_frame_id: odom
-    map_frame_id: map
-
 backend:
   ros__parameters:
     full_mapping: false  # 正常定位仅保留回环关键帧，mapping.launch.py 开启三维体素建图

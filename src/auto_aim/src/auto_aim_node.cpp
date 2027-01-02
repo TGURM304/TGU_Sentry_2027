@@ -264,7 +264,7 @@ namespace auto_aim {
             cfg.vehicle_imm.initial_height_offset_m =
                 param("vehicle_initial_height_offset_m", 0.0);
 
-            cfg.imu_topic = param("imu_topic", std::string("/robot_state/imu"));
+            cfg.imu_topic = param("imu_topic", std::string("/host_comm/imu"));
             cfg.imu_frame_id = param("imu_frame_id", std::string("imu_link"));
             cfg.imu_max_skew = Milliseconds{param("imu_max_skew_ms", 20)};
             if (cfg.imu_topic.empty() || cfg.imu_frame_id.empty() || cfg.imu_max_skew.count() <= 0)

@@ -8,6 +8,7 @@
     <license>GPL-2.0-only</license>
     <buildtool_depend>ament_cmake</buildtool_depend>
     <depend>rclcpp</depend>
+    <depend>diagnostic_msgs</depend>
     <depend>interfaces</depend>
     <depend>message_filters</depend>
     <depend>builtin_interfaces</depend>
@@ -18,6 +19,8 @@
     <depend>tf2_ros</depend>
     <depend>eigen</depend>
     <depend>gtsam</depend>
+    <test_depend>ament_cmake_pytest</test_depend>
+    <test_depend>rclpy</test_depend>
     <test_depend>ament_cmake_gtest</test_depend>
     <depend>yaml-cpp</depend>
     <build_depend>libnanoflann-dev</build_depend>

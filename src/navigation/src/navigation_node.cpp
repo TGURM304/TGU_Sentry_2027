@@ -80,7 +80,7 @@ public:
             goal_ = valid(*m) ? m : nullptr;
             clear(goal_ ? "planning" : "invalid_goal");
         });
-        pose_sub_ = create_subscription<Pose>("/robot_state/pose", 1, [this](Pose::ConstSharedPtr m) {
+        pose_sub_ = create_subscription<Pose>("/lio/localization/pose", 1, [this](Pose::ConstSharedPtr m) {
             pose_ = valid(*m) ? m : nullptr;
         });
         if (declare_parameter("use_static", false))
@@ -108,7 +108,7 @@ public:
                 if (!m.data && ready_) clear("waiting_input");
             });
         };
-        location_ = watch("/robot_state/localization_valid", location_stamp_);
+        location_ = watch("/lio/localization/valid", location_stamp_);
         world_ = watch("/world_model/valid", world_stamp_);
         timer_ = create_wall_timer(50ms, [this] { tick(); });
     }

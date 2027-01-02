@@ -8,6 +8,7 @@
     <buildtool_depend>ament_cmake</buildtool_depend>
     <depend>rclcpp</depend>
     <depend>rcl_interfaces</depend>
+    <depend>tf2</depend>
     <depend>sensor_msgs</depend>
     <depend>diagnostic_msgs</depend>
     <depend>interfaces</depend>
