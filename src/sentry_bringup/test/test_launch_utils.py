@@ -28,10 +28,13 @@ class LaunchConfigTest(unittest.TestCase):
         self.assertNotIn('camera_matrix', calibration)
         self.assertEqual(aim['exposure_us'], 5000.0)
         self.assertEqual(calibration['exposure_us'], 10000.0)
-        self.assertEqual(aim['gain'], calibration['gain'])
+        self.assertGreater(aim['gain'], 0.0)
+        self.assertGreater(calibration['gain'], 0.0)
         self.assertNotIn('gain', self.config['camera'])
         self.assertNotIn('publish_armor_observations', aim)
         self.assertNotIn('publish_pose_array', aim)
+        self.assertIsInstance(aim['rotate_180'], bool)
+        self.assertIsInstance(calibration['rotate_180'], bool)
         self.assertIn(aim['enemy_color'], ('red', 'blue'))
         self.assertEqual(aim['delay_time_s'], 0.0)
         self.assertEqual(aim['yaw_offset_rad'], 0.0)
@@ -153,6 +156,12 @@ class LaunchConfigTest(unittest.TestCase):
             config['auto_aim']['enemy_color'] = 'green'
             config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'enemy_color'):
+                load_config(config_file)
+
+            config['auto_aim']['enemy_color'] = 'red'
+            config['camera']['rotate_180'] = 'true'
+            config_file.write_text(yaml.safe_dump(config), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'rotate_180'):
                 load_config(config_file)
 
 

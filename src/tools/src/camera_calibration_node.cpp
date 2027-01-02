@@ -55,6 +55,7 @@ namespace tools {
             auto_aim::CameraConfig camera_config;
             camera_config.serial_number =
                     declare_parameter("serial_number", std::string{}, descriptor);
+            camera_config.rotate_180 = declare_parameter("rotate_180", false, descriptor);
             camera_config.exposure_us = declare_parameter("exposure_us", 5000.0, descriptor);
             camera_config.gain = declare_parameter("gain", 1.0, descriptor);
             const double frame_rate = declare_parameter("frame_rate", 165.0, descriptor);

@@ -70,6 +70,51 @@ TEST(ImuTransform, RotatesVectorsCovarianceAndRightMultipliesInverseMountRotatio
     EXPECT_NEAR((reference_input - reference_output).length(), 0.0, 1e-12);
 }
 
+TEST(ImuTransform, HalfTurnZAlignsBackwardRightImuPitchToFlu) {
+    // 绕 Z 轴旋转 180 度，将 X 朝后 Y 朝右 Z 朝上的原始 IMU 对齐到前左上坐标系
+    const std::vector<double> half_turn_z{-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0};
+    const robot_state::ImuTransform transform(half_turn_z, "imu_link");
+    constexpr double pitch_down_rad = 0.35;
+    constexpr double gravity_mps2 = 9.81;
+
+    // 低头时原始 IMU 绕自身 +Y 轴负向转动，X 轴抬高导致加速度 X 为正
+    auto input = sample();
+    tf2::Quaternion raw_orientation;
+    raw_orientation.setRPY(0.0, -pitch_down_rad, 0.0);
+    input.orientation.w = raw_orientation.w();
+    input.orientation.x = raw_orientation.x();
+    input.orientation.y = raw_orientation.y();
+    input.orientation.z = raw_orientation.z();
+    input.angular_velocity.x = 0.1;
+    input.angular_velocity.y = -0.5;
+    input.angular_velocity.z = 0.8;
+    input.linear_acceleration.x = gravity_mps2 * std::sin(pitch_down_rad);
+    input.linear_acceleration.y = 0.0;
+    input.linear_acceleration.z = gravity_mps2 * std::cos(pitch_down_rad);
+
+    const auto output = transform.apply(input);
+    EXPECT_NEAR(output.angular_velocity.x, -0.1, 1e-12);
+    EXPECT_NEAR(output.angular_velocity.y, 0.5, 1e-12);
+    EXPECT_NEAR(output.angular_velocity.z, 0.8, 1e-12);
+    EXPECT_NEAR(output.linear_acceleration.x, -gravity_mps2 * std::sin(pitch_down_rad), 1e-12);
+    EXPECT_NEAR(output.linear_acceleration.y, 0.0, 1e-12);
+    EXPECT_NEAR(output.linear_acceleration.z, gravity_mps2 * std::cos(pitch_down_rad), 1e-12);
+
+    // 转换后在参考系中前向轴低头角为负，水平正前方目标高度保持为零
+    const tf2::Quaternion output_q(output.orientation.x, output.orientation.y, output.orientation.z,
+                                   output.orientation.w);
+    const tf2::Matrix3x3 rotation_reference_imu(output_q);
+    const auto forward_reference = rotation_reference_imu * tf2::Vector3(1.0, 0.0, 0.0);
+    const double reference_pitch = std::atan2(
+        forward_reference.z(), std::hypot(forward_reference.x(), forward_reference.y()));
+    EXPECT_NEAR(reference_pitch, -pitch_down_rad, 1e-12);
+
+    const tf2::Vector3 level_target_in_pitched_body(
+        2.0 * std::cos(pitch_down_rad), 0.0, 2.0 * std::sin(pitch_down_rad));
+    const auto target_reference = rotation_reference_imu * level_target_in_pitched_body;
+    EXPECT_NEAR(target_reference.z(), 0.0, 1e-12);
+}
+
 TEST(ImuTransform, PreservesUnavailableOrientationAndUnknownCovariance) {
     const robot_state::ImuTransform transform(quarter_turn_z, "target_imu");
     auto input = sample();

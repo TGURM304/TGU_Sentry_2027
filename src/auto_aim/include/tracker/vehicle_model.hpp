@@ -20,18 +20,17 @@ namespace auto_aim {
     // 参考系姿态由图像时刻的 IMU 四元数确定 云台转动通过 IMU 姿态与相机外参组合抵消
     // IMU 安装在 pitch 轴上 其自身姿态变化不会改变参考系朝向
     // 参考系原点取图像时刻本车 IMU 位置 随本车平移 因此速度是本车观测到的相对速度
-    // 车辆默认四板共面 每块板固定倾斜 15 度 由整车中心 速度 yaw 和 yaw 角速度生成
+    // 车辆默认四板共面 每块板固定倾斜 15 度 整车按水平处理
+    // 0 号和 2 号板在前后方向 1 号和 3 号板在左右方向
     struct VehicleState {
         cv::Vec3d center_m{0, 0, 0};
         cv::Vec3d velocity_mps{0, 0, 0};
         double yaw_rad = 0;
-        double pitch_rad = 0;
-        double roll_rad = 0;
         double yaw_rate_radps = 0;
-        // 前后板和左右板分别到整车中心的距离 使用配置中的标定值
+        // 前后板和左右板分别到整车中心的距离 由滤波器在线估计
         double radius_forward_m = 0.2;
         double radius_lateral_m = 0.2;
-        // 左右两组板相对前后两组板的高度差 使用配置中的标定值
+        // 左右两组板相对前后两组板的高度差 左右组高为正 由滤波器在线估计
         double height_offset_m = 0;
         std::size_t armor_count = 4;
         TrackerClock::time_point sampled_at{};
@@ -39,20 +38,17 @@ namespace auto_aim {
 
     struct VehicleImmUkfConfig {
         double mode_transition_probability = 0.03;
-        double translational_acceleration_noise_mps2 = 2.0;
-        double angular_acceleration_noise_radps2 = 5.0;
+        // 过程噪声按目标急加速和急停的量级取值 太小会让速度和角速度滞后并把几何带偏
+        double translational_acceleration_noise_mps2 = 10.0;
+        double angular_acceleration_noise_radps2 = 30.0;
         // 方位与俯仰观测标准差 单位弧度
         double angle_measurement_sigma_rad = 0.040;
         // 距离观测标准差为该系数乘距离平方 单位每米
         double range_measurement_sigma_ratio = 0.024;
-        double attitude_measurement_sigma_rad = 0.12;
-        // 底盘倾角随机游走强度 决定倾角跟随板面姿态的响应速度 过小会停在初值
-        // 单板姿态在斜视和侧视时噪声很大 取秒级时间常数 只跟持续倾斜
-        double attitude_random_walk_radps = 0.02;
-        // 整车几何由标定给出 不参与滤波 首次观测定义为前后组的 0 号板
-        double radius_forward_m = 0.2;
-        double radius_lateral_m = 0.2;
-        double height_offset_m = 0;
+        // 新目标的半径与高度差初值 三个量都在滤波状态里在线估计 未知目标不需要按车配置
+        double initial_radius_forward_m = 0.2;
+        double initial_radius_lateral_m = 0.2;
+        double initial_height_offset_m = 0;
         int nis_window = 100;
         double nis_failure_rate = 0.4;
         double max_velocity_mps = 8.0;
@@ -62,7 +58,8 @@ namespace auto_aim {
     class VehicleImmUkf {
     public:
         static constexpr std::size_t kModeCount = 2;
-        static constexpr std::size_t kStateDimension = 13;
+        // 中心 速度 加速度各三维 整车 yaw 与 yaw 角速度 前后半径 左右半径 两组板高度差
+        static constexpr std::size_t kStateDimension = 14;
 
         using StateVector = cv::Vec<double, kStateDimension>;
         using StateMatrix = cv::Matx<double, kStateDimension, kStateDimension>;
@@ -75,10 +72,6 @@ namespace auto_aim {
         void initialize(const VehicleState &state,
                         const VehicleImmUkfConfig &config = {});
         void set_config(const VehicleImmUkfConfig &config);
-        // 目标级几何更新 半径变化对四块板对称 只有高度差会移动板组质心
-        // 中心按平均板位移动反向补偿 预测轮廓不因几何修正而跳动
-        void set_geometry(double radius_forward_m, double radius_lateral_m,
-                          double height_offset_m);
         bool initialized() const;
         void predict_to(TrackerClock::time_point sampled_at);
         void update(const std::vector<VehicleObservation> &observations,
@@ -90,10 +83,11 @@ namespace auto_aim {
         // 最近一次更新中所有关联和模式的创新协方差最大条件数 无有效关联时为零
         double last_innovation_condition_number() const;
         double nis_failure_rate() const;
+        // NIS 一致性失败率超限或几何超出物理范围
         bool diverged() const;
         VehicleState predict(TrackerClock::time_point sampled_at) const;
         // 指定时刻板位置在参考系中的协方差 单位平方米 包含模式间差异
-        // 仅传播运动状态不确定度 不包含固定几何 外参及弹道参数误差
+        // 传播运动状态与几何的不确定度 不包含外参及弹道参数误差
         std::optional<cv::Matx33d> predict_armor_covariance(
             TrackerClock::time_point sampled_at, std::size_t armor_number) const;
         std::array<ModeProbability, kModeCount> mode_probabilities() const;
@@ -153,26 +147,9 @@ namespace auto_aim {
         std::size_t armor_count = 4;
     };
 
-    // 目标级几何 按目标在线估计 换目标或重建轨迹时回到配置先验
-    // 三个量只由关联板之间的相对位置约束 与整车中心无关
-    struct VehicleGeometry {
-        // 前后半径 左右半径 左右组高度差
-        cv::Vec3d parameters{0.2, 0.2, 0.0};
-        // 递推最小二乘的信息矩阵与信息向量
-        cv::Matx33d information = cv::Matx33d::eye();
-        cv::Vec3d information_vector{0, 0, 0};
-        std::size_t sample_count = 0;
-        int consecutive_rejects = 0;
-
-        // 以配置值为先验重建估计器
-        void reset(double radius_forward_m, double radius_lateral_m,
-                   double height_offset_m);
-    };
-
     struct VehicleTrack {
         VehicleState state;
         VehicleImmUkf filter;
-        VehicleGeometry geometry;
         // 以首块装甲板轨迹 ID 初始化 同一整车换板时保持不变
         std::uint64_t vehicle_id = 0;
         std::size_t armor_number = 0;
@@ -188,8 +165,9 @@ namespace auto_aim {
     };
 
     double unwrap_yaw(double measured_rad, double reference_rad);
-    cv::Vec3d vehicle_body_attitude(const VehicleObservation &observation,
-                                    std::size_t armor_number);
+    // 由板面法向的水平方向推出整车 yaw 等于板朝向减去板在整车上的方位角
+    double vehicle_body_yaw(const VehicleObservation &observation,
+                            std::size_t armor_number);
     VehicleObservation vehicle_observation(const ArmorPose &armor,
                                            const TrackerFrameTransform &transform);
     VehicleArmor generate_vehicle_armor(const VehicleState &state,
@@ -201,15 +179,6 @@ namespace auto_aim {
     std::vector<VehicleAssociation> associate_vehicle_armors(
         const VehicleState &state, const std::vector<VehicleObservation> &observations,
         double max_distance_m, double max_yaw_difference_rad);
-    // 用同一帧关联板之间的相对位置估计目标几何
-    // 相对位置与整车中心无关 运动状态误差不进入几何方程
-    // 接受估计或连续拒绝后回退先验时返回 true 调用方需同步滤波器几何
-    // 没有可解板对或仅拒绝当前观测时保持原估计并返回 false
-    bool accumulate_geometry(const std::vector<VehicleObservation> &observations,
-                             const std::vector<VehicleAssociation> &associations,
-                             const VehicleState &state,
-                             const VehicleImmUkfConfig &config,
-                             VehicleGeometry &geometry);
     // 关联成功即更新同一整车状态 关联失败只做预测
     // 选中单板轨迹更换时先用模型验证是否同一整车 只有超过 lost_timeout 无任何观测才返回空
     std::optional<VehicleTrack> track_vehicle(

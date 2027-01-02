@@ -9,6 +9,7 @@ common:
 # 首次标定可留空内参，填入后可验证 PnP
 camera:
   serial_number: ""  # 留空自动选择相机
+  rotate_180: false  # 相机倒装时旋转图像 180 度
   calibration_width: 0  # 标定分辨率，单位 px
   calibration_height: 0
   camera_matrix: [ ]

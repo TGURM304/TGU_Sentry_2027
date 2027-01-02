@@ -15,11 +15,8 @@ namespace auto_aim {
             VehicleTrack track;
             track.state = state;
             track.armor_number = armor_number;
-            VehicleImmUkfConfig config;
-            config.radius_forward_m = state.radius_forward_m;
-            config.radius_lateral_m = state.radius_lateral_m;
-            config.height_offset_m = state.height_offset_m;
-            track.filter.initialize(state, config);
+            // 几何在滤波状态里 滤波器直接用状态的半径与高度差初始化
+            track.filter.initialize(state);
             return track;
         }
 
@@ -415,8 +412,6 @@ namespace auto_aim {
         VehicleState state;
         state.center_m = {4, 0.2, 0.3};
         state.yaw_rad = 2.6;
-        state.pitch_rad = 0.1;
-        state.roll_rad = -0.1;
         state.radius_forward_m = 0.27;
         state.radius_lateral_m = 0.17;
         state.height_offset_m = 0.04;
@@ -451,8 +446,6 @@ namespace auto_aim {
         state.center_m = {4, 0.3, 0.2};
         state.velocity_mps = {0.1, 0.4, 0};
         state.yaw_rad = std::numbers::pi - 0.2;
-        state.pitch_rad = 0.1;
-        state.roll_rad = -0.1;
         state.yaw_rate_radps = 0.5;
         const auto original = solver.solve_vehicle(
             std::nullopt, track_from(state), solver.tracker_transform(cv::Matx33d::eye()), 0.03);

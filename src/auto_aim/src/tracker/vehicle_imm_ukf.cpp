@@ -15,10 +15,15 @@ namespace auto_aim {
         constexpr std::size_t kAccelerationX = 6;
         constexpr std::size_t kYaw = 9;
         constexpr std::size_t kYawRate = 10;
-        constexpr std::size_t kPitch = 11;
-        constexpr std::size_t kRoll = 12;
-        // 底盘俯仰侧倾的物理上限 用于限制单帧姿态异常造成的整车轮廓倾斜
-        constexpr double kMaxChassisTiltRad = 30.0 * std::numbers::pi / 180.0;
+        constexpr std::size_t kRadiusForward = 11;
+        constexpr std::size_t kRadiusLateral = 12;
+        constexpr std::size_t kHeightOffset = 13;
+        // 板到整车中心的距离和两组板高度差的物理范围 超出即判定整车轨迹发散
+        constexpr double kMinRadiusM = 0.05;
+        constexpr double kMaxRadiusM = 0.5;
+        constexpr double kMaxHeightOffsetM = 0.25;
+        // 新目标几何的初始标准差 覆盖常见装甲板半径的散布
+        constexpr double kInitialGeometrySigmaM = 0.05;
         constexpr double kAlpha = 0.7;
         constexpr double kBeta = 2.0;
         constexpr double kKappa = 0.0;
@@ -26,9 +31,10 @@ namespace auto_aim {
         using Filter = VehicleImmUkf;
         using StateVector = Filter::StateVector;
         using StateMatrix = Filter::StateMatrix;
-        using MeasurementVector = cv::Vec<double, 6>;
-        using MeasurementMatrix = cv::Matx<double, 6, 6>;
-        using CrossCovariance = cv::Matx<double, Filter::kStateDimension, 6>;
+        // 观测量为方位 俯仰 距离和整车 yaw 不含整车俯仰侧倾
+        using MeasurementVector = cv::Vec<double, 4>;
+        using MeasurementMatrix = cv::Matx<double, 4, 4>;
+        using CrossCovariance = cv::Matx<double, Filter::kStateDimension, 4>;
         using SigmaPoints = std::array<StateVector, 2 * Filter::kStateDimension + 1>;
         using MeasurementSigmaPoints =
             std::array<MeasurementVector, 2 * Filter::kStateDimension + 1>;
@@ -39,8 +45,7 @@ namespace auto_aim {
 
         void wrap_measurement(MeasurementVector &vector) {
             vector[0] = wrap_angle(vector[0]);
-            for (int component = 3; component < 6; ++component)
-                vector[component] = wrap_angle(vector[component]);
+            vector[3] = wrap_angle(vector[3]);
         }
 
         template<int N>
@@ -82,10 +87,8 @@ namespace auto_aim {
                 positive(config.angular_acceleration_noise_radps2) &&
                 positive(config.angle_measurement_sigma_rad) &&
                 positive(config.range_measurement_sigma_ratio) &&
-                positive(config.attitude_measurement_sigma_rad) &&
-                positive(config.attitude_random_walk_radps) &&
-                positive(config.radius_forward_m) &&
-                positive(config.radius_lateral_m) &&
+                positive(config.initial_radius_forward_m) &&
+                positive(config.initial_radius_lateral_m) &&
                 positive(config.max_velocity_mps) &&
                 positive(config.max_angular_rate_radps);
             const bool ok =
@@ -93,7 +96,7 @@ namespace auto_aim {
                 std::isfinite(config.mode_transition_probability) &&
                 config.mode_transition_probability >= 0 &&
                 config.mode_transition_probability < 1 &&
-                std::isfinite(config.height_offset_m) &&
+                std::isfinite(config.initial_height_offset_m) &&
                 config.nis_window > 0 &&
                 std::isfinite(config.nis_failure_rate) &&
                 config.nis_failure_rate > 0 && config.nis_failure_rate <= 1;
@@ -110,14 +113,14 @@ namespace auto_aim {
             }
             result[kYaw] = state.yaw_rad;
             result[kYawRate] = state.yaw_rate_radps;
-            result[kPitch] = state.pitch_rad;
-            result[kRoll] = state.roll_rad;
+            result[kRadiusForward] = state.radius_forward_m;
+            result[kRadiusLateral] = state.radius_lateral_m;
+            result[kHeightOffset] = state.height_offset_m;
             return result;
         }
 
         VehicleState vehicle_state(const StateVector &vector,
-                                   TrackerClock::time_point sampled_at,
-                                   const VehicleImmUkfConfig &config) {
+                                   TrackerClock::time_point sampled_at) {
             VehicleState result;
             for (int axis = 0; axis < 3; ++axis) {
                 result.center_m[axis] = vector[axis];
@@ -125,11 +128,9 @@ namespace auto_aim {
             }
             result.yaw_rad = vector[kYaw];
             result.yaw_rate_radps = vector[kYawRate];
-            result.pitch_rad = vector[kPitch];
-            result.roll_rad = vector[kRoll];
-            result.radius_forward_m = config.radius_forward_m;
-            result.radius_lateral_m = config.radius_lateral_m;
-            result.height_offset_m = config.height_offset_m;
+            result.radius_forward_m = vector[kRadiusForward];
+            result.radius_lateral_m = vector[kRadiusLateral];
+            result.height_offset_m = vector[kHeightOffset];
             result.sampled_at = sampled_at;
             return result;
         }
@@ -205,11 +206,7 @@ namespace auto_aim {
             result(kYaw, kYaw) = angular_variance * dt4 / 4.0;
             result(kYaw, kYawRate) = result(kYawRate, kYaw) = angular_variance * dt3 / 2.0;
             result(kYawRate, kYawRate) = angular_variance * dt2;
-
-            const double attitude_variance =
-                config.attitude_random_walk_radps * config.attitude_random_walk_radps * elapsed_s;
-            result(kPitch, kPitch) = attitude_variance;
-            result(kRoll, kRoll) = attitude_variance;
+            // 几何是目标的固有属性 不加过程噪声
             return result;
         }
 
@@ -226,8 +223,9 @@ namespace auto_aim {
             limits[kYaw] = 10.0;
             limits[kYawRate] =
                 config.max_angular_rate_radps * config.max_angular_rate_radps;
-            limits[kPitch] = 2.5;
-            limits[kRoll] = 2.5;
+            // 几何没有过程噪声 方差只会因模式间差异变大 上限取初始标准差的两倍
+            limits[kRadiusForward] = limits[kRadiusLateral] = limits[kHeightOffset] =
+                4.0 * kInitialGeometrySigmaM * kInitialGeometrySigmaM;
             return limits;
         }
 
@@ -352,14 +350,16 @@ namespace auto_aim {
 
         MeasurementVector predict_measurement(const StateVector &vector,
                                               TrackerClock::time_point sampled_at,
-                                              std::size_t armor_number,
-                                              const VehicleImmUkfConfig &config) {
-            const VehicleState state = vehicle_state(vector, sampled_at, config);
+                                              std::size_t armor_number) {
+            VehicleState state = vehicle_state(vector, sampled_at);
+            // 几何初值不确定度大时 sigma 点可能落到非物理半径 截断到发散判据的下限
+            state.radius_forward_m = std::max(state.radius_forward_m, kMinRadiusM);
+            state.radius_lateral_m = std::max(state.radius_lateral_m, kMinRadiusM);
             const VehicleArmor armor = generate_vehicle_armor(state, armor_number);
             const cv::Vec3d &position = armor.position_m;
             return {std::atan2(position[1], position[0]),
                     std::atan2(position[2], std::hypot(position[0], position[1])),
-                    cv::norm(position), state.yaw_rad, state.pitch_rad, state.roll_rad};
+                    cv::norm(position), state.yaw_rad};
         }
 
         double observation_scale(const VehicleObservation &observation) {
@@ -368,9 +368,8 @@ namespace auto_aim {
 
         MeasurementVector observed_measurement(const VehicleObservation &observation,
                                                std::size_t armor_number) {
-            const cv::Vec3d attitude = vehicle_body_attitude(observation, armor_number);
             return {observation.bearing_yaw_rad, observation.bearing_pitch_rad,
-                    observation.distance_m, attitude[0], attitude[1], attitude[2]};
+                    observation.distance_m, vehicle_body_yaw(observation, armor_number)};
         }
 
         void constrain_mode(Filter::StateVector &mean, const VehicleImmUkfConfig &config) {
@@ -384,9 +383,6 @@ namespace auto_aim {
             mean[kYawRate] = std::clamp(mean[kYawRate],
                 -config.max_angular_rate_radps, config.max_angular_rate_radps);
             mean[kYaw] = wrap_angle(mean[kYaw]);
-            // 底盘倾角不可能超过该值 单帧侧视姿态异常时限制整车轮廓倾斜
-            mean[kPitch] = std::clamp(mean[kPitch], -kMaxChassisTiltRad, kMaxChassisTiltRad);
-            mean[kRoll] = std::clamp(mean[kRoll], -kMaxChassisTiltRad, kMaxChassisTiltRad);
         }
 
         double measurement_update(Filter::StateVector &mean,
@@ -402,7 +398,7 @@ namespace auto_aim {
             MeasurementSigmaPoints measurement_points{};
             for (std::size_t index = 0; index < state_points.size(); ++index)
                 measurement_points[index] = predict_measurement(
-                    state_points[index], sampled_at, association.armor_number, config);
+                    state_points[index], sampled_at, association.armor_number);
 
             MeasurementVector measurement_mean{};
             for (std::size_t index = 0; index < measurement_points.size(); ++index)
@@ -436,20 +432,23 @@ namespace auto_aim {
                 std::pow(config.angle_measurement_sigma_rad * scale / alignment, 2);
             const double range_variance =
                 std::pow(config.range_measurement_sigma_ratio * distance * distance * scale, 2);
-            const double attitude_variance =
-                std::pow(config.attitude_measurement_sigma_rad * scale / alignment, 2);
-            for (int component = 0; component < 6; ++component)
-                innovation_covariance(component, component) +=
-                    component < 2 ? angle_variance :
-                    component == 2 ? range_variance : attitude_variance;
+            // 倾角约束优化后的板朝向已消除远距翻转 按距离和偏离视线的角度放宽观测方差
+            const double obliquity =
+                std::acos(std::clamp(observation.alignment, 0.0, 1.0));
+            const double yaw_variance =
+                std::log(distance + 1.0) / 200.0 + 0.09 + 0.06 * std::log(obliquity + 1.0);
+            innovation_covariance(0, 0) += angle_variance;
+            innovation_covariance(1, 1) += angle_variance;
+            innovation_covariance(2, 2) += range_variance;
+            innovation_covariance(3, 3) += yaw_variance;
             symmetrize(innovation_covariance);
-            for (int index = 0; index < 6; ++index)
+            for (int index = 0; index < 4; ++index)
                 innovation_covariance(index, index) =
                     std::max(innovation_covariance(index, index), 1e-9);
 
             cv::Mat singular_values;
             cv::SVD::compute(cv::Mat(innovation_covariance), singular_values);
-            const double smallest = singular_values.at<double>(5);
+            const double smallest = singular_values.at<double>(3);
             condition_number = smallest > 0
                 ? singular_values.at<double>(0) / smallest
                 : std::numeric_limits<double>::infinity();
@@ -471,7 +470,7 @@ namespace auto_aim {
             if (!update_acceleration) {
                 for (int row = static_cast<int>(kAccelerationX);
                      row < static_cast<int>(kYaw); ++row)
-                    for (int column = 0; column < 6; ++column)
+                    for (int column = 0; column < 4; ++column)
                         gain(row, column) = 0;
             }
 
@@ -482,7 +481,7 @@ namespace auto_aim {
                     gain * innovation_covariance * gain.t(),
                 config);
             return -0.5 * (mahalanobis + std::log(determinant) +
-                           6.0 * std::log(2.0 * std::numbers::pi));
+                           4.0 * std::log(2.0 * std::numbers::pi));
         }
     } // namespace
 
@@ -496,12 +495,14 @@ namespace auto_aim {
         last_innovation_condition_number_ = 0;
         const StateVector initial_mean = state_vector(state);
         StateVector variance = StateVector::all(0);
-        variance[0] = variance[1] = variance[2] = 0.04 * 0.04;
+        // 整车中心与 yaw 由单块板的位姿推出 初始不确定度按 PnP 斜视误差和半径初值误差放宽
+        variance[0] = variance[1] = variance[2] = 0.12 * 0.12;
         variance[3] = variance[4] = variance[5] = 1.5 * 1.5;
         variance[6] = variance[7] = variance[8] = 6.0 * 6.0;
-        variance[kYaw] = 0.15 * 0.15;
-        variance[kYawRate] = 4.0 * 4.0;
-        variance[kPitch] = variance[kRoll] = 0.12 * 0.12;
+        variance[kYaw] = 0.30 * 0.30;
+        variance[kYawRate] = 10.0 * 10.0;
+        variance[kRadiusForward] = variance[kRadiusLateral] = variance[kHeightOffset] =
+            kInitialGeometrySigmaM * kInitialGeometrySigmaM;
         const StateMatrix initial_covariance = covariance_from_diagonal(variance);
         for (auto &mode : modes_) {
             mode.mean = initial_mean;
@@ -525,47 +526,20 @@ namespace auto_aim {
     }
 
     bool VehicleImmUkf::diverged() const {
-        return recent_nis_failures_.size() >= static_cast<std::size_t>(config_.nis_window) &&
-               nis_failure_rate() > config_.nis_failure_rate;
+        if (!initialized_) return false;
+        const VehicleState state = estimate();
+        const bool geometry_ok =
+            state.radius_forward_m > kMinRadiusM && state.radius_forward_m < kMaxRadiusM &&
+            state.radius_lateral_m > kMinRadiusM && state.radius_lateral_m < kMaxRadiusM &&
+            std::abs(state.height_offset_m) < kMaxHeightOffsetM;
+        return !geometry_ok ||
+               (recent_nis_failures_.size() >= static_cast<std::size_t>(config_.nis_window) &&
+                nis_failure_rate() > config_.nis_failure_rate);
     }
 
     void VehicleImmUkf::set_config(const VehicleImmUkfConfig &config) {
         validate_config(config);
-        // 几何属于目标 配置只提供先验 已学习的几何不随参数刷新重置
-        VehicleImmUkfConfig merged = config;
-        merged.radius_forward_m = config_.radius_forward_m;
-        merged.radius_lateral_m = config_.radius_lateral_m;
-        merged.height_offset_m = config_.height_offset_m;
-        config_ = merged;
-    }
-
-    void VehicleImmUkf::set_geometry(double radius_forward_m,
-                                     double radius_lateral_m,
-                                     double height_offset_m) {
-        if (!initialized_) {
-            config_.radius_forward_m = radius_forward_m;
-            config_.radius_lateral_m = radius_lateral_m;
-            config_.height_offset_m = height_offset_m;
-            return;
-        }
-        // 四块板均匀分布 半径变化两两抵消 只有高度差会移动板组质心
-        // 中心反向补偿后各板预测位置不变 避免几何修正把整车轮廓拽跳
-        const VehicleState before = estimate();
-        VehicleState after = before;
-        after.radius_forward_m = radius_forward_m;
-        after.radius_lateral_m = radius_lateral_m;
-        after.height_offset_m = height_offset_m;
-        cv::Vec3d shift{0, 0, 0};
-        for (std::size_t number = 0; number < 4; ++number)
-            shift += generate_vehicle_armor(after, number).position_m -
-                     generate_vehicle_armor(before, number).position_m;
-        shift *= 0.25;
-        config_.radius_forward_m = radius_forward_m;
-        config_.radius_lateral_m = radius_lateral_m;
-        config_.height_offset_m = height_offset_m;
-        for (auto &mode : modes_)
-            for (int axis = 0; axis < 3; ++axis)
-                mode.mean[static_cast<int>(kCenterX) + axis] -= shift[axis];
+        config_ = config;
     }
 
     bool VehicleImmUkf::initialized() const { return initialized_; }
@@ -709,7 +683,7 @@ namespace auto_aim {
             means[mode] = modes_[mode].mean;
             probabilities[mode] = modes_[mode].probability;
         }
-        return vehicle_state(mix_means(means, probabilities), sampled_at_, config_);
+        return vehicle_state(mix_means(means, probabilities), sampled_at_);
     }
 
     cv::Vec3d VehicleImmUkf::acceleration_mps2() const {
@@ -751,20 +725,20 @@ namespace auto_aim {
         cv::Matx<double, 3, kStateDimension> jacobian =
             cv::Matx<double, 3, kStateDimension>::zeros();
         for (int axis = 0; axis < 3; ++axis) jacobian(axis, axis) = 1;
-        // 复用整车几何计算姿态导数 避免半径 高度差和底盘倾角的公式出现分叉
-        constexpr double kAngleStepRad = 1e-5;
-        for (const std::size_t angle : {kYaw, kPitch, kRoll}) {
+        // 复用整车几何计算 yaw 和三个几何量的导数 避免半径与高度差的公式出现分叉
+        constexpr double kStep = 1e-5;
+        for (const std::size_t index : {kYaw, kRadiusForward, kRadiusLateral, kHeightOffset}) {
             StateVector plus = mean, minus = mean;
-            plus[angle] += kAngleStepRad;
-            minus[angle] -= kAngleStepRad;
+            plus[index] += kStep;
+            minus[index] -= kStep;
             const auto upper = generate_vehicle_armor(
-                vehicle_state(plus, sampled_at, config_), armor_number);
+                vehicle_state(plus, sampled_at), armor_number);
             const auto lower = generate_vehicle_armor(
-                vehicle_state(minus, sampled_at, config_), armor_number);
+                vehicle_state(minus, sampled_at), armor_number);
             const cv::Vec3d derivative =
-                (upper.position_m - lower.position_m) / (2 * kAngleStepRad);
+                (upper.position_m - lower.position_m) / (2 * kStep);
             for (int axis = 0; axis < 3; ++axis)
-                jacobian(axis, angle) = derivative[axis];
+                jacobian(axis, index) = derivative[axis];
         }
         StateMatrix lower;
         cholesky_with_repair(covariance, lower);

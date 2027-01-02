@@ -42,9 +42,12 @@ namespace auto_aim {
     public:
         explicit PoseSolver(PoseSolverConfig config);
 
-        // 仅使用图像角点和相机标定，在相机机体系求解装甲板位置与朝向
-        std::vector<ArmorPose> solve(const std::vector<ArmorDetection> &detections,
-                                     cv::Size image_size) const;
+        // 使用图像角点和相机标定在相机机体系求解装甲板位置与朝向
+        // 传入参考系到相机的旋转时 按重力对齐先验与固定倾角优化非平衡步兵装甲板偏航角
+        std::vector<ArmorPose> solve(
+            const std::vector<ArmorDetection> &detections,
+            cv::Size image_size,
+            std::optional<cv::Matx33d> rotation_reference_camera = std::nullopt) const;
 
     private:
         PoseSolverConfig config_;

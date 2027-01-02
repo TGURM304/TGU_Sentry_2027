@@ -26,22 +26,6 @@ namespace auto_aim {
             return {c, 0, s, 0, 1, 0, -s, 0, c};
         }
 
-        cv::Matx33d roll_rotation(double roll) {
-            const double c = std::cos(roll), s = std::sin(roll);
-            return {1, 0, 0, 0, c, -s, 0, s, c};
-        }
-
-        cv::Matx33d body_rotation(const VehicleState &state) {
-            return yaw_rotation(state.yaw_rad) * pitch_rotation(state.pitch_rad) *
-                   roll_rotation(state.roll_rad);
-        }
-
-        cv::Vec3d euler_zyx(const cv::Matx33d &rotation) {
-            const double pitch = std::asin(std::clamp(-rotation(2, 0), -1.0, 1.0));
-            return {std::atan2(rotation(1, 0), rotation(0, 0)), pitch,
-                    std::atan2(rotation(2, 1), rotation(2, 2))};
-        }
-
         double armor_offset_rad(std::size_t armor_number, std::size_t armor_count = 4) {
             return 2.0 * std::numbers::pi * static_cast<double>(armor_number) /
                    static_cast<double>(armor_count);
@@ -74,13 +58,11 @@ namespace auto_aim {
         cv::Vec3d center_from_observation(const VehicleState &reference,
                                           const VehicleObservation &observation,
                                           std::size_t armor_number) {
-            const cv::Vec3d attitude = vehicle_body_attitude(observation, armor_number);
             VehicleState inferred = reference;
-            inferred.yaw_rad = unwrap_yaw(attitude[0], reference.yaw_rad);
-            inferred.pitch_rad = attitude[1];
-            inferred.roll_rad = attitude[2];
+            inferred.yaw_rad = unwrap_yaw(vehicle_body_yaw(observation, armor_number),
+                                          reference.yaw_rad);
             return observation.position_m -
-                   body_rotation(inferred) * local_armor_position(inferred, armor_number);
+                   yaw_rotation(inferred.yaw_rad) * local_armor_position(inferred, armor_number);
         }
 
         struct AssociationMetrics {
@@ -122,10 +104,10 @@ namespace auto_aim {
         return reference_rad + wrap_angle(measured_rad - reference_rad);
     }
 
-    cv::Vec3d vehicle_body_attitude(const VehicleObservation &observation,
-                                    std::size_t armor_number) {
-        return euler_zyx(
-            observation.rotation_reference_armor * armor_local_rotation(armor_number).t());
+    double vehicle_body_yaw(const VehicleObservation &observation,
+                            std::size_t armor_number) {
+        // 板面倾角只绕整车横轴 板面法向的水平方向就是整车纵轴方向
+        return wrap_angle(observation.yaw_rad - armor_offset_rad(armor_number));
     }
 
     VehicleObservation vehicle_observation(const ArmorPose &armor,
@@ -160,7 +142,7 @@ namespace auto_aim {
             state.radius_lateral_m <= 0 || armor_number >= 4)
             throw std::invalid_argument(
                 "Vehicle must have four armors and positive forward and lateral radii");
-        const cv::Matx33d vehicle_rotation = body_rotation(state);
+        const cv::Matx33d vehicle_rotation = yaw_rotation(state.yaw_rad);
         const cv::Matx33d rotation = vehicle_rotation * armor_local_rotation(armor_number);
         const cv::Vec3d normal = rotation * cv::Vec3d(1, 0, 0);
         const cv::Vec3d local_position = local_armor_position(state, armor_number);
@@ -279,102 +261,6 @@ namespace auto_aim {
         return result;
     }
 
-    void VehicleGeometry::reset(double radius_forward_m, double radius_lateral_m,
-                                double height_offset_m) {
-        constexpr double kPriorSigma = 0.06;
-        const double weight = 1.0 / (kPriorSigma * kPriorSigma);
-        parameters = {radius_forward_m, radius_lateral_m, height_offset_m};
-        information = cv::Matx33d::eye() * weight;
-        information_vector = parameters * weight;
-        sample_count = 0;
-        consecutive_rejects = 0;
-    }
-
-    bool accumulate_geometry(const std::vector<VehicleObservation> &observations,
-                             const std::vector<VehicleAssociation> &associations,
-                             const VehicleState &state,
-                             const VehicleImmUkfConfig &config,
-                             VehicleGeometry &geometry) {
-        constexpr double kForgetting = 0.99;
-        constexpr double kMinRadiusM = 0.12, kMaxRadiusM = 0.30, kMaxHeightM = 0.10;
-        constexpr int kMaxConsecutiveRejects = 30;
-        // 板号到三个几何量的系数 偶数板用前后半径 奇数板用左右半径并带高度差
-        const auto coefficients = [](std::size_t number) {
-            const double offset = armor_offset_rad(number);
-            const cv::Vec3d radial{std::cos(offset), std::sin(offset), 0};
-            const cv::Vec3d height{0, 0, 1};
-            const bool lateral = number % 2 == 1;
-            return std::array<cv::Vec3d, 3>{
-                lateral ? cv::Vec3d{0, 0, 0} : radial,
-                lateral ? radial : cv::Vec3d{0, 0, 0},
-                lateral ? height : cv::Vec3d{0, 0, 0}};
-        };
-
-        std::vector<VehicleAssociation> valid;
-        std::array<bool, 4> seen{};
-        for (const auto &association : associations) {
-            if (association.observation_index >= observations.size() ||
-                association.armor_number >= 4 || seen[association.armor_number])
-                continue;
-            seen[association.armor_number] = true;
-            valid.push_back(association);
-        }
-        // 单板没有相对位置约束 保持原估计
-        if (valid.size() < 2) return false;
-
-        const cv::Matx33d rotation = body_rotation(state);
-        cv::Matx33d information = geometry.information * kForgetting;
-        cv::Vec3d information_vector = geometry.information_vector * kForgetting;
-        const auto sigma = [&](const VehicleObservation &observation) {
-            const double distance = std::max(observation.distance_m, 0.5);
-            const double alignment = std::max(observation.alignment, 0.15);
-            return std::hypot(
-                config.angle_measurement_sigma_rad * distance / alignment,
-                config.range_measurement_sigma_ratio * distance * distance);
-        };
-        for (std::size_t left = 0; left < valid.size(); ++left)
-            for (std::size_t right = left + 1; right < valid.size(); ++right) {
-                const auto &first = observations[valid[left].observation_index];
-                const auto &second = observations[valid[right].observation_index];
-                const auto first_coefficients = coefficients(valid[left].armor_number);
-                const auto second_coefficients = coefficients(valid[right].armor_number);
-                cv::Matx33d matrix;
-                for (int column = 0; column < 3; ++column)
-                    for (int row = 0; row < 3; ++row)
-                        matrix(row, column) = second_coefficients[column][row] -
-                                              first_coefficients[column][row];
-                const cv::Vec3d value = rotation.t() * (second.position_m - first.position_m);
-                const double variance = sigma(first) * sigma(first) +
-                                        sigma(second) * sigma(second);
-                information += matrix.t() * matrix / variance;
-                information_vector += matrix.t() * value / variance;
-            }
-
-        const cv::Vec3d solution = information.inv(cv::DECOMP_SVD) * information_vector;
-        const bool finite = std::isfinite(solution[0]) && std::isfinite(solution[1]) &&
-                            std::isfinite(solution[2]);
-        const bool physical = finite &&
-                              solution[0] > kMinRadiusM && solution[0] < kMaxRadiusM &&
-                              solution[1] > kMinRadiusM && solution[1] < kMaxRadiusM &&
-                              std::abs(solution[2]) < kMaxHeightM;
-        if (!physical) {
-            // 标签或姿态异常时方程会把几何拖出物理范围 丢弃本帧
-            if (++geometry.consecutive_rejects > kMaxConsecutiveRejects) {
-                geometry.reset(config.radius_forward_m, config.radius_lateral_m,
-                               config.height_offset_m);
-                // 回退也改变几何 通知调用方同步滤波器
-                return true;
-            }
-            return false;
-        }
-        geometry.parameters = solution;
-        geometry.information = information;
-        geometry.information_vector = information_vector;
-        ++geometry.sample_count;
-        geometry.consecutive_rejects = 0;
-        return true;
-    }
-
     std::optional<VehicleTrack> track_vehicle(
         const std::optional<VehicleTrack> &previous,
         const std::optional<TrackedTarget> &selected,
@@ -402,17 +288,15 @@ namespace auto_aim {
                                     std::uint64_t track_id) {
             VehicleTrack track;
             track.state.armor_count = 4;
-            track.state.radius_forward_m = imm_config.radius_forward_m;
-            track.state.radius_lateral_m = imm_config.radius_lateral_m;
-            track.state.height_offset_m = imm_config.height_offset_m;
-            const cv::Vec3d attitude = vehicle_body_attitude(observation, 0);
-            track.state.yaw_rad = attitude[0];
-            track.state.pitch_rad = attitude[1];
-            track.state.roll_rad = attitude[2];
             // 首次观测板定义为 0 号板 整车 yaw 以该板朝向为零点
-            // 非等半径或高度差目标需保证首板属于标定前后组
+            // 半径和高度差从配置初值开始 由滤波器按该目标的观测在线估计
+            track.state.yaw_rad = vehicle_body_yaw(observation, 0);
             track.state.center_m = observation.position_m -
-                body_rotation(track.state) * cv::Vec3d(imm_config.radius_forward_m, 0, 0);
+                yaw_rotation(track.state.yaw_rad) *
+                cv::Vec3d(imm_config.initial_radius_forward_m, 0, 0);
+            track.state.radius_forward_m = imm_config.initial_radius_forward_m;
+            track.state.radius_lateral_m = imm_config.initial_radius_lateral_m;
+            track.state.height_offset_m = imm_config.initial_height_offset_m;
             track.state.sampled_at = sampled_at;
             track.vehicle_id = track_id;
             track.armor_number = 0;
@@ -421,10 +305,6 @@ namespace auto_aim {
             track.last_observed_at = sampled_at;
             track.observed = true;
             track.filter.initialize(track.state, imm_config);
-            // 新目标从配置先验开始学习几何
-            track.geometry.reset(imm_config.radius_forward_m,
-                                 imm_config.radius_lateral_m,
-                                 imm_config.height_offset_m);
             return track;
         };
 
@@ -445,7 +325,7 @@ namespace auto_aim {
         const double gap = std::max(
             0.0, std::chrono::duration<double>(sampled_at - previous->state.sampled_at).count());
         const double distance_gate = max_match_distance_m + cv::norm(predicted.velocity_mps) * gap;
-        const double yaw_gate = std::min(kMaxYawGateRad, 0.6 + max_angular_rate_radps * gap);
+        const double yaw_gate = std::min(kMaxYawGateRad, 1.05 + max_angular_rate_radps * gap);
 
         std::vector<VehicleObservation> observations;
         for (const auto &armor : armors) {
@@ -459,7 +339,7 @@ namespace auto_aim {
         if (selected && selected->observed)
             selected_observation = vehicle_observation(selected->last_armor, transform);
 
-        // 选中板有观测但角度门限内未关联时按最近位置补关联 避免单帧退化导致整车复位
+        // 选中板未进入主关联时按位置硬门限加朝向门限补关联 避免无视朝向错配到背板引发震荡
         if (selected_observation) {
             const bool covered = std::any_of(
                 associations.begin(), associations.end(), [&](const auto &association) {
@@ -468,22 +348,34 @@ namespace auto_aim {
                 });
             if (!covered) {
                 const auto predicted_armors = generate_vehicle_armors(predicted);
-                const auto nearest = std::min_element(
-                    predicted_armors.begin(), predicted_armors.end(),
-                    [&](const auto &left, const auto &right) {
-                        return cv::norm(left.position_m - selected_observation->position_m) <
-                               cv::norm(right.position_m - selected_observation->position_m);
-                    });
                 const double hard_gate = std::max(2 * max_match_distance_m, distance_gate) +
                                          std::max(predicted.radius_forward_m,
                                                   predicted.radius_lateral_m);
-                if (cv::norm(nearest->position_m - selected_observation->position_m) <= hard_gate) {
+                const VehicleArmor *best_armor = nullptr;
+                AssociationMetrics best_metrics{};
+                double best_score = std::numeric_limits<double>::infinity();
+                for (const auto &armor : predicted_armors) {
+                    if (cv::norm(armor.position_m - selected_observation->position_m) > hard_gate)
+                        continue;
                     const auto metrics = compute_association_metrics(
-                        predicted, *selected_observation, *nearest);
+                        predicted, *selected_observation, armor);
+                    if (metrics.yaw_error_rad > kMaxYawGateRad) continue;
+                    const double bearing_yaw = std::atan2(armor.position_m[1], armor.position_m[0]);
+                    const double bearing_error = std::abs(
+                        wrap_angle(selected_observation->bearing_yaw_rad - bearing_yaw));
+                    const double score = metrics.yaw_error_rad + bearing_error;
+                    if (score < best_score) {
+                        best_score = score;
+                        best_armor = &armor;
+                        best_metrics = metrics;
+                    }
+                }
+                if (best_armor) {
                     observations.push_back(*selected_observation);
-                    associations.push_back({observations.size() - 1, nearest->number,
-                                            metrics.center_residual_m, metrics.yaw_error_rad,
-                                            metrics.normal_error_rad});
+                    associations.push_back({observations.size() - 1, best_armor->number,
+                                            best_metrics.center_residual_m,
+                                            best_metrics.yaw_error_rad,
+                                            best_metrics.normal_error_rad});
                 }
             }
         }
@@ -514,13 +406,6 @@ namespace auto_aim {
                 std::max(result.association_normal_error_rad, association.normal_error_rad);
         }
 
-        // 几何按目标在线估计 只用关联板之间的相对位置 与运动状态解耦
-        // 估计更新或回退到先验时同步到滤波器 半径变化对四块板对称 只有高度差会移动质心
-        if (accumulate_geometry(observations, associations, predicted, imm_config,
-                                result.geometry))
-            filter.set_geometry(result.geometry.parameters[0],
-                                result.geometry.parameters[1],
-                                result.geometry.parameters[2]);
         filter.update(observations, associations);
         if (filter.diverged()) return std::nullopt;
         result.filter = filter;

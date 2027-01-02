@@ -29,6 +29,7 @@ _COMMON_REQUIRED = (
     ('common', 'use_sim_time', bool),
     ('common', 'camera_frame_id', str),
     ('camera', 'serial_number', str),
+    ('camera', 'rotate_180', bool),
 )
 _CALIBRATION_REQUIRED = (
     ('foxglove', 'calibration_capabilities', list),

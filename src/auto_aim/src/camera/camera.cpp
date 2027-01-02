@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include <opencv2/core.hpp>
+
 #include "MvCameraControl.h"
 
 namespace auto_aim {
@@ -181,6 +183,7 @@ namespace auto_aim {
         check(MV_CC_ConvertPixelTypeEx(handle_, &conversion), "MV_CC_ConvertPixelTypeEx");
         if (conversion.nDstLen != bytes)
             throw std::runtime_error("Incomplete converted camera frame");
+        if (config_.rotate_180) cv::flip(output.image, output.image, -1);
 
         const int release_result = MV_CC_FreeImageBuffer(handle_, &buffer.frame);
         buffer.acquired = false;

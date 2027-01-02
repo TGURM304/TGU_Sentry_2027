@@ -15,6 +15,7 @@ namespace auto_aim {
         double gain = 0.0;
         std::optional<double> frame_rate; // 未设置时沿用设备帧率配置
         std::optional<unsigned int> bayer_conversion_quality; // 0 快速，1 均衡，2 最优，3 最优+
+        bool rotate_180 = false; // 相机倒装时旋转输出图像 180 度
     };
 
     struct CameraFrame {

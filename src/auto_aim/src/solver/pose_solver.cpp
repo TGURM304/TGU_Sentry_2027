@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
@@ -79,6 +81,152 @@ namespace auto_aim {
             pose.yaw_camera_rad = face_yaw_camera(rotation_camera_armor);
             return pose;
         }
+
+        constexpr double kArmorTiltRad = 15.0 * std::numbers::pi / 180.0;
+
+        bool finite_matrix(const cv::Matx33d &matrix) {
+            return std::all_of(std::begin(matrix.val), std::end(matrix.val),
+                               [](double value) { return std::isfinite(value); });
+        }
+
+        double wrap_angle(double angle) {
+            return std::remainder(angle, 2.0 * std::numbers::pi);
+        }
+
+        cv::Matx33d yaw_rotation(double yaw) {
+            const double c = std::cos(yaw), s = std::sin(yaw);
+            return {c, -s, 0, s, c, 0, 0, 0, 1};
+        }
+
+        cv::Matx33d pitch_rotation(double pitch) {
+            const double c = std::cos(pitch), s = std::sin(pitch);
+            return {c, 0, s, 0, 1, 0, -s, 0, c};
+        }
+
+        bool is_balance_infantry_armor(const ArmorDetection &detection) {
+            return detection.type == ArmorType::big &&
+                   (detection.label == "three" || detection.label == "four" ||
+                    detection.label == "five");
+        }
+
+        cv::Point2f project_optical_point(const cv::Vec3d &point_optical,
+                                          const cv::Matx33d &camera_matrix,
+                                          const cv::Vec<double, 5> &distortion) {
+            const double inv_z = 1.0 / point_optical[2];
+            const double x = point_optical[0] * inv_z;
+            const double y = point_optical[1] * inv_z;
+            const double r2 = x * x + y * y;
+            const double r4 = r2 * r2;
+            const double r6 = r4 * r2;
+            const double radial = 1.0 + distortion[0] * r2 + distortion[1] * r4 +
+                                  distortion[4] * r6;
+            const double xy2 = 2.0 * x * y;
+            const double xd = x * radial + distortion[2] * xy2 +
+                              distortion[3] * (r2 + 2.0 * x * x);
+            const double yd = y * radial + distortion[2] * (r2 + 2.0 * y * y) +
+                              distortion[3] * xy2;
+            return {
+                static_cast<float>(camera_matrix(0, 0) * xd + camera_matrix(0, 1) * yd +
+                                   camera_matrix(0, 2)),
+                static_cast<float>(camera_matrix(1, 1) * yd + camera_matrix(1, 2))
+            };
+        }
+
+        // 固定 PnP 平移和重力参考系下的装甲板倾角 一维搜索使四角点重投影距离和最小的偏航角
+        void optimize_yaw_with_reference(ArmorPose &pose,
+                                         const std::vector<cv::Point3f> &points,
+                                         const PoseSolverConfig &config,
+                                         const cv::Matx33d &rotation_reference_camera) {
+            if (!finite_matrix(rotation_reference_camera) ||
+                is_balance_infantry_armor(pose.detection))
+                return;
+
+            const cv::Vec3d t_optical = optical_to_camera.t() * pose.position_camera_m;
+            if (t_optical[2] <= 0) return;
+
+            const cv::Vec3d to_camera_reference =
+                rotation_reference_camera * (-pose.position_camera_m);
+            const double center_yaw =
+                std::atan2(to_camera_reference[1], to_camera_reference[0]);
+            // 常规装甲板法向向上仰 15 度 前哨站装甲板法向向下倾 15 度
+            const double pitch_rad =
+                pose.detection.label == "outpost" ? kArmorTiltRad : -kArmorTiltRad;
+            const cv::Matx33d rotation_optical_reference =
+                optical_to_camera.t() * rotation_reference_camera.t();
+            const cv::Matx33d rotation_tilt_pnp =
+                pitch_rotation(pitch_rad) * pnp_from_armor.t();
+
+            std::array<cv::Vec3d, 4> object_points{};
+            for (std::size_t i = 0; i < 4; ++i)
+                object_points[i] = {points[i].x, points[i].y, points[i].z};
+
+            auto evaluate_yaw = [&](double yaw,
+                                    std::array<cv::Point2f, 4> *projected_out = nullptr,
+                                    double *rms_out = nullptr) {
+                const cv::Matx33d rotation_optical =
+                    rotation_optical_reference * yaw_rotation(yaw) * rotation_tilt_pnp;
+                double l1_error = 0;
+                double squared_error = 0;
+                for (std::size_t i = 0; i < 4; ++i) {
+                    const cv::Vec3d corner_optical =
+                        rotation_optical * object_points[i] + t_optical;
+                    if (corner_optical[2] <= 0)
+                        return std::numeric_limits<double>::infinity();
+                    const cv::Point2f projected = project_optical_point(
+                        corner_optical, config.camera_matrix, config.distortion);
+                    if (!std::isfinite(projected.x) || !std::isfinite(projected.y))
+                        return std::numeric_limits<double>::infinity();
+                    if (projected_out) (*projected_out)[i] = projected;
+                    const cv::Point2f diff = projected - pose.detection.corners[i];
+                    const double d2 = diff.dot(diff);
+                    squared_error += d2;
+                    l1_error += std::sqrt(d2);
+                }
+                if (rms_out) *rms_out = std::sqrt(squared_error / 4.0);
+                return l1_error;
+            };
+
+            constexpr double kDegToRad = std::numbers::pi / 180.0;
+            double best_yaw = center_yaw;
+            double best_error = std::numeric_limits<double>::infinity();
+            // 1 度粗搜覆盖正负 75 度可见区 再在最优点附近按 0.1 度细搜
+            for (int deg = -75; deg <= 75; ++deg) {
+                const double yaw = wrap_angle(center_yaw + deg * kDegToRad);
+                const double error = evaluate_yaw(yaw);
+                if (error < best_error) {
+                    best_error = error;
+                    best_yaw = yaw;
+                }
+            }
+            if (!std::isfinite(best_error)) return;
+
+            const double coarse_yaw = best_yaw;
+            for (int step = -10; step <= 10; ++step) {
+                const double yaw = wrap_angle(coarse_yaw + step * 0.1 * kDegToRad);
+                const double error = evaluate_yaw(yaw);
+                if (error < best_error) {
+                    best_error = error;
+                    best_yaw = yaw;
+                }
+            }
+
+            const cv::Matx33d rotation_camera_armor =
+                rotation_reference_camera.t() * yaw_rotation(best_yaw) * pitch_rotation(pitch_rad);
+            const cv::Vec3d outward = rotation_camera_armor * cv::Vec3d(1, 0, 0);
+            if (outward.dot(-pose.position_camera_m) <= 0) return;
+
+            std::array<cv::Point2f, 4> projected_corners{};
+            double rms_px = 0;
+            if (!std::isfinite(evaluate_yaw(best_yaw, &projected_corners, &rms_px)) ||
+                !std::isfinite(rms_px))
+                return;
+
+            cv::Rodrigues(rotation_camera_armor, pose.rotation_vector);
+            pose.yaw_camera_rad = face_yaw_camera(rotation_camera_armor);
+            pose.projected_corners = projected_corners;
+            pose.reprojection_rms_px = rms_px;
+            pose.alternative.reset();
+        }
     } // namespace
 
     PoseSolver::PoseSolver(PoseSolverConfig config) : config_(config) {
@@ -103,8 +251,10 @@ namespace auto_aim {
         big_points_ = armor_points(config_.big_armor_width_m, config_.lightbar_length_m);
     }
 
-    std::vector<ArmorPose> PoseSolver::solve(const std::vector<ArmorDetection> &detections,
-                                             cv::Size image_size) const {
+    std::vector<ArmorPose> PoseSolver::solve(
+        const std::vector<ArmorDetection> &detections,
+        cv::Size image_size,
+        std::optional<cv::Matx33d> rotation_reference_camera) const {
         if (image_size != config_.image_size)
             throw std::invalid_argument("Camera image size does not match pose solver calibration");
 
@@ -156,6 +306,9 @@ namespace auto_aim {
                     static_cast<PoseEstimate &>(*best->alternative) =
                             static_cast<const PoseEstimate &>(*alternative);
                 }
+                if (rotation_reference_camera)
+                    optimize_yaw_with_reference(*best, points, config_,
+                                                *rotation_reference_camera);
                 result.push_back(std::move(*best));
             } catch (const cv::Exception &) {
                 // 单个装甲板失败不影响同帧其他目标

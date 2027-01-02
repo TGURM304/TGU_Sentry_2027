@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
+#include <random>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -227,5 +229,97 @@ namespace {
     TEST(PoseSolverTest, RejectsCalibrationResolutionMismatch) {
         const auto_aim::PoseSolver solver(config());
         EXPECT_THROW(solver.solve({}, {960, 720}), std::invalid_argument);
+    }
+
+    // 远距带像素噪声时 传入参考系旋转后按 15 度倾角先验优化偏航角 避免平面解翻转
+    TEST(PoseSolverTest, OptimizesFarRangeYawWithReferenceAttitude) {
+        const auto setup = config();
+        const auto_aim::PoseSolver solver(setup);
+        const cv::Matx33d optical_to_camera(0, 0, 1, -1, 0, 0, 0, -1, 0);
+        const cv::Matx33d pnp_from_armor(0, 1, 0, 0, 0, -1, -1, 0, 0);
+        const auto yaw_rot = [](double yaw) {
+            const double c = std::cos(yaw), s = std::sin(yaw);
+            return cv::Matx33d(c, -s, 0, s, c, 0, 0, 0, 1);
+        };
+        const auto pitch_rot = [](double pitch) {
+            const double c = std::cos(pitch), s = std::sin(pitch);
+            return cv::Matx33d(c, 0, s, 0, 1, 0, -s, 0, c);
+        };
+        const auto roll_rot = [](double roll) {
+            const double c = std::cos(roll), s = std::sin(roll);
+            return cv::Matx33d(1, 0, 0, 0, c, -s, 0, s, c);
+        };
+        const cv::Matx33d rotation_reference_camera =
+            yaw_rot(0.25) * pitch_rot(-0.18) * roll_rot(0.06);
+
+        std::mt19937 rng(2027);
+        std::normal_distribution<float> noise(0.0F, 0.8F);
+        constexpr double tilt = 15.0 * std::numbers::pi / 180.0;
+
+        for (const std::string &label : {"three", "outpost"}) {
+            const double expected_pitch = label == "outpost" ? tilt : -tilt;
+            for (double distance_m : {4.0, 5.5}) {
+                for (double relative_yaw_deg : {-35.0, 25.0, 40.0}) {
+                    const cv::Vec3d position_camera{distance_m, 0.15, -0.1};
+                    const cv::Vec3d to_camera_ref =
+                        rotation_reference_camera * (-position_camera);
+                    const double true_yaw =
+                        std::atan2(to_camera_ref[1], to_camera_ref[0]) +
+                        relative_yaw_deg * std::numbers::pi / 180.0;
+                    const cv::Matx33d r_ref_armor =
+                        yaw_rot(true_yaw) * pitch_rot(expected_pitch);
+                    const cv::Matx33d r_cam_armor =
+                        rotation_reference_camera.t() * r_ref_armor;
+                    cv::Vec3d optical_rotation;
+                    cv::Rodrigues(optical_to_camera.t() * r_cam_armor * pnp_from_armor.t(),
+                                  optical_rotation);
+                    auto target = detection(auto_aim::ArmorType::small,
+                                            optical_to_camera.t() * position_camera,
+                                            optical_rotation);
+                    target.label = label;
+                    for (auto &corner : target.corners)
+                        corner += cv::Point2f(noise(rng), noise(rng));
+
+                    const auto poses = solver.solve({target}, setup.image_size,
+                                                    rotation_reference_camera);
+                    ASSERT_EQ(poses.size(), 1U);
+                    EXPECT_FALSE(poses[0].alternative.has_value());
+                    cv::Matx33d solved_cam_armor;
+                    cv::Rodrigues(poses[0].rotation_vector, solved_cam_armor);
+                    const cv::Matx33d solved_ref_armor =
+                        rotation_reference_camera * solved_cam_armor;
+                    const cv::Vec3d normal = solved_ref_armor * cv::Vec3d(1, 0, 0);
+                    const double solved_yaw = std::atan2(normal[1], normal[0]);
+                    const double yaw_error = std::abs(
+                        std::remainder(solved_yaw - true_yaw, 2.0 * std::numbers::pi));
+                    EXPECT_LT(yaw_error, 0.18) << label << " d=" << distance_m
+                                               << " yaw=" << relative_yaw_deg;
+                    const double expected_nz = -std::sin(expected_pitch);
+                    EXPECT_NEAR(normal[2], expected_nz, 1e-6);
+                }
+            }
+        }
+    }
+
+    // 平衡步兵大装甲板倾角不固定 传入参考系旋转时保持六自由度解算结果
+    TEST(PoseSolverTest, SkipsReferenceYawOptimizationForBalanceInfantry) {
+        const auto setup = config();
+        const auto_aim::PoseSolver solver(setup);
+        const cv::Matx33d optical_to_camera(0, 0, 1, -1, 0, 0, 0, -1, 0);
+        const cv::Matx33d pnp_from_armor(0, 1, 0, 0, 0, -1, -1, 0, 0);
+        // 构造无倾角的平衡步兵大装甲板 若被强行固定为 15 度法向 z 会偏离 0
+        const cv::Matx33d r_cam_armor(-1, 0, 0, 0, -1, 0, 0, 0, 1);
+        cv::Vec3d optical_rotation;
+        cv::Rodrigues(optical_to_camera.t() * r_cam_armor * pnp_from_armor.t(),
+                      optical_rotation);
+        auto target = detection(auto_aim::ArmorType::big, {0.0, 0.0, 2.0}, optical_rotation);
+        target.label = "three";
+
+        const auto poses = solver.solve({target}, setup.image_size, cv::Matx33d::eye());
+        ASSERT_EQ(poses.size(), 1U);
+        cv::Matx33d solved_cam_armor;
+        cv::Rodrigues(poses[0].rotation_vector, solved_cam_armor);
+        const cv::Vec3d normal = solved_cam_armor * cv::Vec3d(1, 0, 0);
+        EXPECT_NEAR(normal[2], 0.0, 0.03);
     }
 } // namespace

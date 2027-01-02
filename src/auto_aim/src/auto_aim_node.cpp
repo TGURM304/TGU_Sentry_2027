@@ -189,6 +189,7 @@ namespace auto_aim {
             if (cfg.enemy_color != "red" && cfg.enemy_color != "blue")
                 throw std::invalid_argument("enemy_color must be red or blue");
             cfg.camera.serial_number = param("serial_number", std::string{});
+            cfg.camera.rotate_180 = param("rotate_180", false);
             cfg.camera.exposure_us = param("exposure_us", 5000.0);
             cfg.camera.gain = param("gain", 1.0);
             const double frame_rate = param("frame_rate", 165.0);
@@ -247,22 +248,21 @@ namespace auto_aim {
             cfg.vehicle_imm.mode_transition_probability =
                 param("vehicle_imm_mode_transition_probability", 0.03);
             cfg.vehicle_imm.translational_acceleration_noise_mps2 =
-                param("vehicle_imm_translational_acceleration_noise_mps2", 2.0);
+                param("vehicle_imm_translational_acceleration_noise_mps2", 10.0);
             cfg.vehicle_imm.angular_acceleration_noise_radps2 =
-                param("vehicle_imm_angular_acceleration_noise_radps2", 5.0);
+                param("vehicle_imm_angular_acceleration_noise_radps2", 30.0);
             cfg.vehicle_imm.angle_measurement_sigma_rad =
                 param("vehicle_imm_angle_measurement_sigma_rad", 0.040);
             cfg.vehicle_imm.range_measurement_sigma_ratio =
                 param("vehicle_imm_range_measurement_sigma_ratio", 0.024);
-            cfg.vehicle_imm.attitude_measurement_sigma_rad =
-                param("vehicle_imm_attitude_measurement_sigma_rad", 0.12);
-            cfg.vehicle_imm.attitude_random_walk_radps =
-                param("vehicle_imm_attitude_random_walk_radps", 0.02);
             cfg.vehicle_imm.nis_window = param("vehicle_nis_window", 100);
             cfg.vehicle_imm.nis_failure_rate = param("vehicle_nis_failure_rate", 0.4);
-            cfg.vehicle_imm.radius_forward_m = param("vehicle_radius_forward_m", 0.2);
-            cfg.vehicle_imm.radius_lateral_m = param("vehicle_radius_lateral_m", 0.2);
-            cfg.vehicle_imm.height_offset_m = param("vehicle_height_offset_m", 0.0);
+            cfg.vehicle_imm.initial_radius_forward_m =
+                param("vehicle_initial_radius_forward_m", 0.2);
+            cfg.vehicle_imm.initial_radius_lateral_m =
+                param("vehicle_initial_radius_lateral_m", 0.2);
+            cfg.vehicle_imm.initial_height_offset_m =
+                param("vehicle_initial_height_offset_m", 0.0);
 
             cfg.imu_topic = param("imu_topic", std::string("/robot_state/imu"));
             cfg.imu_frame_id = param("imu_frame_id", std::string("imu_link"));
@@ -546,7 +546,12 @@ namespace auto_aim {
                                              imu_available);
                     if (!tracking_available)
                         tracker_transform = aim_solver_->tracker_transform(cv::Matx33d::eye());
-                    auto poses = pose_solver_->solve(detections, image->camera.image.size());
+                    const std::optional<cv::Matx33d> rotation_reference_camera = tracking_available
+                        ? std::optional<cv::Matx33d>{tracker_transform.rotation_reference_imu *
+                                                     tracker_transform.rotation_imu_camera}
+                        : std::nullopt;
+                    auto poses = pose_solver_->solve(detections, image->camera.image.size(),
+                                                     rotation_reference_camera);
                     const auto solved = SteadyClock::now();
 
                     std::lock_guard lock(mutex_);
@@ -580,9 +585,31 @@ namespace auto_aim {
                         std::chrono::duration<double>(SteadyClock::now() - image->camera.received_at)
                             .count();
                     VehicleLayout layout;
+                    // IMU 有效时整车滤波直接使用倾角约束优化后的朝向 避免单板角速度限幅引入滞后
+                    std::optional<TrackedTarget> vehicle_selected = selected_target;
+                    if (tracking_available && vehicle_selected && vehicle_selected->observed &&
+                        !poses.empty()) {
+                        const auto matched_pose = std::min_element(
+                            poses.begin(), poses.end(),
+                            [&](const ArmorPose &left, const ArmorPose &right) {
+                                return cv::norm(left.position_camera_m -
+                                                vehicle_selected->last_armor.position_camera_m) <
+                                       cv::norm(right.position_camera_m -
+                                                vehicle_selected->last_armor.position_camera_m);
+                            });
+                        if (cv::norm(matched_pose->position_camera_m -
+                                     vehicle_selected->last_armor.position_camera_m) < 1e-3 &&
+                            matched_pose->detection.label ==
+                                vehicle_selected->last_armor.detection.label &&
+                            matched_pose->detection.color ==
+                                vehicle_selected->last_armor.detection.color)
+                            vehicle_selected->last_armor = *matched_pose;
+                    }
+                    const auto &vehicle_armors =
+                        tracking_available ? poses : tracking.observed_armors;
                     // 选中的单板轨迹丢失时整车状态仍按模型预测到丢失超时
                     vehicle_track_ = track_vehicle(
-                        vehicle_track_, selected_target, tracking.observed_armors,
+                        vehicle_track_, vehicle_selected, vehicle_armors,
                         tracker_transform, layout, image->camera.received_at,
                         config_.tracker.max_match_distance_m, config_.tracker.lost_timeout,
                         config_.tracker.max_velocity_mps, config_.tracker.max_angular_rate_radps,

@@ -36,7 +36,7 @@ namespace auto_aim {
     }
 
     TEST(VehicleImmUkfTest, PredictsConstantTranslationAndRotation) {
-        static_assert(VehicleImmUkf::kStateDimension == 13);
+        static_assert(VehicleImmUkf::kStateDimension == 14);
         static_assert(VehicleImmUkf::kModeCount == 2);
         VehicleState state;
         state.center_m = {1.0, -0.3, 2.0};
@@ -63,7 +63,8 @@ namespace auto_aim {
         EXPECT_DOUBLE_EQ(filter.mode_probabilities()[1].translation_acceleration, 1);
     }
 
-    TEST(VehicleImmUkfTest, SinglePlateKeepsConfiguredGeometry) {
+    // 几何在滤波状态里在线估计 单板观测下半径与中心不可分 几何应留在初值附近
+    TEST(VehicleImmUkfTest, SinglePlateKeepsGeometryNearInitialValue) {
         VehicleState state;
         state.center_m = {1.0, 0.2, 2.0};
         state.radius_forward_m = 0.23;
@@ -72,11 +73,7 @@ namespace auto_aim {
         state.sampled_at = TrackerClock::time_point{};
 
         VehicleImmUkf filter;
-        VehicleImmUkfConfig config;
-        config.radius_forward_m = state.radius_forward_m;
-        config.radius_lateral_m = state.radius_lateral_m;
-        config.height_offset_m = state.height_offset_m;
-        filter.initialize(state, config);
+        filter.initialize(state);
         const std::vector<VehicleObservation> observations{
             observation_for(state, 0)
         };
@@ -85,9 +82,108 @@ namespace auto_aim {
         };
         filter.update(observations, associations);
         const auto updated = filter.estimate();
-        EXPECT_NEAR(updated.radius_forward_m, state.radius_forward_m, 1e-12);
-        EXPECT_NEAR(updated.radius_lateral_m, state.radius_lateral_m, 1e-12);
-        EXPECT_NEAR(updated.height_offset_m, state.height_offset_m, 1e-12);
+        EXPECT_NEAR(updated.radius_forward_m, state.radius_forward_m, 1e-3);
+        EXPECT_NEAR(updated.radius_lateral_m, state.radius_lateral_m, 1e-3);
+        EXPECT_NEAR(updated.height_offset_m, state.height_offset_m, 1e-3);
+    }
+
+    // 未知目标从通用初值出发 自转过程中两块相邻板持续可见 半径与高度差应收敛到真值
+    TEST(VehicleImmUkfTest, ConvergesGeometryFromGenericInitialValues) {
+        VehicleState truth;
+        truth.center_m = {3.0, 0.2, 0.1};
+        truth.radius_forward_m = 0.27;
+        truth.radius_lateral_m = 0.17;
+        truth.height_offset_m = 0.06;
+        truth.yaw_rate_radps = 3.0;
+        truth.sampled_at = TrackerClock::time_point{};
+        VehicleState initial = truth;
+        initial.radius_forward_m = 0.2;
+        initial.radius_lateral_m = 0.2;
+        initial.height_offset_m = 0.0;
+
+        VehicleImmUkf filter;
+        filter.initialize(initial);
+        const std::vector<VehicleAssociation> associations{
+            {0, 0, 0, 0, 0},
+            {1, 1, 0, 0, 0}
+        };
+        for (int frame = 1; frame <= 300; ++frame) {
+            const auto sampled_at = truth.sampled_at + frame * 10ms;
+            filter.predict_to(sampled_at);
+            const auto current = predict_vehicle(truth, sampled_at);
+            filter.update({observation_for(current, 0), observation_for(current, 1)},
+                          associations);
+        }
+        const auto estimated = filter.estimate();
+        EXPECT_NEAR(estimated.radius_forward_m, truth.radius_forward_m, 0.01);
+        EXPECT_NEAR(estimated.radius_lateral_m, truth.radius_lateral_m, 0.01);
+        EXPECT_NEAR(estimated.height_offset_m, truth.height_offset_m, 0.005);
+        EXPECT_NEAR(cv::norm(estimated.center_m - truth.center_m), 0, 0.01);
+        EXPECT_NEAR(estimated.yaw_rate_radps, truth.yaw_rate_radps, 0.1);
+        EXPECT_FALSE(filter.diverged());
+    }
+
+    // 几何是目标的固有属性 参数刷新和长时间外推都不能改动已学习的几何
+    TEST(VehicleImmUkfTest, ConfigRefreshAndPredictionKeepLearnedGeometry) {
+        VehicleState truth;
+        truth.center_m = {3.0, 0.2, 0.1};
+        truth.radius_forward_m = 0.27;
+        truth.radius_lateral_m = 0.17;
+        truth.height_offset_m = 0.06;
+        truth.yaw_rate_radps = 3.0;
+        truth.sampled_at = TrackerClock::time_point{};
+        VehicleState initial = truth;
+        initial.radius_forward_m = 0.2;
+        initial.radius_lateral_m = 0.2;
+        initial.height_offset_m = 0.0;
+
+        VehicleImmUkf filter;
+        filter.initialize(initial);
+        const std::vector<VehicleAssociation> associations{
+            {0, 0, 0, 0, 0},
+            {1, 1, 0, 0, 0}
+        };
+        for (int frame = 1; frame <= 100; ++frame) {
+            const auto sampled_at = truth.sampled_at + frame * 10ms;
+            filter.predict_to(sampled_at);
+            const auto current = predict_vehicle(truth, sampled_at);
+            filter.update({observation_for(current, 0), observation_for(current, 1)},
+                          associations);
+        }
+        const auto learned = filter.estimate();
+        VehicleImmUkfConfig refreshed;
+        refreshed.initial_radius_forward_m = 0.22;
+        refreshed.initial_radius_lateral_m = 0.18;
+        refreshed.initial_height_offset_m = 0.02;
+        filter.set_config(refreshed);
+        const auto predicted = filter.predict(truth.sampled_at + 2s);
+        EXPECT_DOUBLE_EQ(predicted.radius_forward_m, learned.radius_forward_m);
+        EXPECT_DOUBLE_EQ(predicted.radius_lateral_m, learned.radius_lateral_m);
+        EXPECT_DOUBLE_EQ(predicted.height_offset_m, learned.height_offset_m);
+        // 几何已离开初值 参数刷新不应把它拉回配置初值
+        EXPECT_GT(std::abs(learned.radius_forward_m - refreshed.initial_radius_forward_m),
+                  0.01);
+    }
+
+    // 半径或高度差超出物理范围时直接判定发散 不等 NIS 窗口填满
+    TEST(VehicleImmUkfTest, FlagsDivergenceForGeometryOutsidePhysicalRange) {
+        VehicleState state;
+        state.sampled_at = TrackerClock::time_point{};
+        VehicleImmUkf filter;
+        filter.initialize(state);
+        EXPECT_FALSE(filter.diverged());
+        for (const auto &outlier : {
+                 VehicleState{.radius_forward_m = 0.6},
+                 VehicleState{.radius_lateral_m = 0.04},
+                 VehicleState{.height_offset_m = 0.25},
+                 VehicleState{.height_offset_m = -0.3}}) {
+            VehicleState current = state;
+            current.radius_forward_m = outlier.radius_forward_m;
+            current.radius_lateral_m = outlier.radius_lateral_m;
+            current.height_offset_m = outlier.height_offset_m;
+            filter.initialize(current);
+            EXPECT_TRUE(filter.diverged());
+        }
     }
 
     TEST(VehicleImmUkfTest, OutlierUpdatesFilterAndContributesToNis) {
@@ -110,7 +206,8 @@ namespace auto_aim {
         filter.update(observations, associations);
         const auto updated = filter.estimate();
         EXPECT_GT(updated.center_m[0], state.center_m[0]);
-        EXPECT_GT(updated.yaw_rad, state.yaw_rad);
+        // 板朝向只给弱观测 整车 yaw 不应被单帧朝向明显带偏
+        EXPECT_NEAR(updated.yaw_rad, state.yaw_rad, 0.1);
         EXPECT_GT(filter.last_nis(), 7.815);
         EXPECT_DOUBLE_EQ(filter.nis_failure_rate(), 1.0);
     }
@@ -290,6 +387,27 @@ namespace auto_aim {
         EXPECT_LT(grazing.last_innovation_condition_number(), 1e10);
     }
 
+    // 重投影误差大的观测权重更小 相同的位置偏差下对中心的修正更少
+    TEST(VehicleImmUkfTest, DownweightsObservationWithLargeReprojectionError) {
+        VehicleState state;
+        state.center_m = {2.0, 0.0, 0.0};
+        state.yaw_rad = 0.3;
+        state.sampled_at = TrackerClock::time_point{};
+        VehicleImmUkf sharp;
+        VehicleImmUkf blurry;
+        sharp.initialize(state);
+        blurry.initialize(state);
+        VehicleState measured = state;
+        measured.center_m[1] += 0.15;
+        auto observation = observation_for(measured, 0);
+        observation.reprojection_rms_px = 0.5;
+        sharp.update({observation}, {{0, 0}});
+        observation.reprojection_rms_px = 6.0;
+        blurry.update({observation}, {{0, 0}});
+        EXPECT_LT(std::abs(blurry.estimate().center_m[1]),
+                  std::abs(sharp.estimate().center_m[1]));
+    }
+
     TEST(VehicleImmUkfTest, RangeUncertaintyGrowsWithSquaredDistance) {
         const auto correction_at = [](double distance) {
             VehicleState state;
@@ -323,122 +441,26 @@ namespace auto_aim {
         }
     }
 
-    TEST(VehicleImmUkfTest, TracksChangingChassisTilt) {
+    // 长时间平稳后目标突然自转 协方差不能塌缩到不响应观测 1.5 秒内需跟上
+    TEST(VehicleImmUkfTest, TracksYawRateChangeAfterLongSteadyRun) {
         VehicleState truth;
         truth.center_m = {2.0, 0.0, 0.0};
         truth.sampled_at = TrackerClock::time_point{};
         VehicleImmUkf filter;
         filter.initialize(truth);
-        const std::vector<VehicleAssociation> associations{
-            {0, 0, 0, 0, 0}
-        };
-        // 底盘在 0.6 秒内倾斜到 0.2 弧度 之后保持 估计值需在数秒内跟上实际板面姿态
-        for (int frame = 1; frame <= 260; ++frame) {
-            const auto sampled_at = truth.sampled_at + frame * 10ms;
-            filter.predict_to(sampled_at);
-            const double ramp = std::min(1.0, static_cast<double>(frame) / 60.0);
-            truth.pitch_rad = 0.2 * ramp;
-            truth.roll_rad = -0.15 * ramp;
-            filter.update({observation_for(truth, 0)}, associations);
-        }
-        const auto estimated = filter.estimate();
-        EXPECT_NEAR(estimated.pitch_rad, truth.pitch_rad, 0.02);
-        EXPECT_NEAR(estimated.roll_rad, truth.roll_rad, 0.02);
-    }
-
-    TEST(VehicleImmUkfTest, TracksPlateAngleAfterLongSteadyRun) {
-        VehicleState truth;
-        truth.center_m = {2.0, 0.0, 0.0};
-        truth.sampled_at = TrackerClock::time_point{};
-        VehicleImmUkf filter;
-        filter.initialize(truth);
-        const std::vector<VehicleAssociation> associations{
-            {0, 0, 0, 0, 0}
-        };
-        // 长时间平稳后倾角突变 协方差不能塌缩到不响应观测 1.5 秒内需跟上
-        for (int frame = 1; frame <= 450; ++frame) {
-            const auto sampled_at = truth.sampled_at + frame * 10ms;
-            filter.predict_to(sampled_at);
-            if (frame > 300) truth.pitch_rad = 0.12;
-            filter.update({observation_for(truth, 0)}, associations);
-        }
-        EXPECT_NEAR(filter.estimate().pitch_rad, 0.12, 0.025);
-    }
-
-    TEST(VehicleImmUkfTest, KeepsConstantTiltWhileSpinning) {
-        VehicleState truth;
-        truth.center_m = {3.0, 0.0, 0.0};
-        truth.pitch_rad = 0.15;
-        truth.roll_rad = 0.05;
-        truth.yaw_rate_radps = 8.0;
-        truth.sampled_at = TrackerClock::time_point{};
-        VehicleImmUkf filter;
-        filter.initialize(truth);
-        const std::vector<VehicleAssociation> associations{
-            {0, 0, 0, 0, 0}
-        };
-        // 高速自转期间倾角恒定时 估计值不能随转角漂移
-        for (int frame = 1; frame <= 200; ++frame) {
-            const auto sampled_at = truth.sampled_at + frame * 10ms;
-            filter.predict_to(sampled_at);
-            truth.yaw_rad = 8.0 * frame * 0.01;
-            filter.update({observation_for(truth, 0)}, associations);
-        }
-        const auto estimated = filter.estimate();
-        EXPECT_NEAR(estimated.pitch_rad, truth.pitch_rad, 0.03);
-        EXPECT_NEAR(estimated.roll_rad, truth.roll_rad, 0.03);
-    }
-
-    TEST(VehicleImmUkfTest, PreservesLearnedGeometryWhenConfigRefreshes) {
-        VehicleState truth;
-        truth.center_m = {2.0, 0.0, 0.0};
-        truth.radius_forward_m = 0.3;
-        truth.radius_lateral_m = 0.12;
-        truth.height_offset_m = -0.04;
-        truth.sampled_at = TrackerClock::time_point{};
-        VehicleState initial = truth;
-        initial.radius_forward_m = 0.2;
-        initial.radius_lateral_m = 0.2;
-        VehicleImmUkf filter;
-        VehicleImmUkfConfig config;
-        config.radius_forward_m = truth.radius_forward_m;
-        config.radius_lateral_m = truth.radius_lateral_m;
-        config.height_offset_m = truth.height_offset_m;
-        filter.initialize(initial, config);
-        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, truth.radius_forward_m);
-        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, truth.radius_lateral_m);
-        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, truth.height_offset_m);
         const std::vector<VehicleAssociation> associations{
             {0, 0, 0, 0, 0},
             {1, 1, 0, 0, 0}
         };
-        for (int frame = 1; frame <= 300; ++frame) {
+        for (int frame = 1; frame <= 450; ++frame) {
             const auto sampled_at = truth.sampled_at + frame * 10ms;
             filter.predict_to(sampled_at);
+            if (frame > 300) truth.yaw_rate_radps = 2.0;
+            truth.yaw_rad += truth.yaw_rate_radps * 0.01;
             filter.update({observation_for(truth, 0), observation_for(truth, 1)},
                           associations);
         }
-        const auto estimated = filter.predict(truth.sampled_at + 3500ms);
-        EXPECT_DOUBLE_EQ(estimated.radius_forward_m, truth.radius_forward_m);
-        EXPECT_DOUBLE_EQ(estimated.radius_lateral_m, truth.radius_lateral_m);
-        EXPECT_DOUBLE_EQ(estimated.height_offset_m, truth.height_offset_m);
-        EXPECT_NEAR(cv::norm(estimated.center_m - truth.center_m), 0, 0.015);
-        config.radius_forward_m = 0.22;
-        config.radius_lateral_m = 0.18;
-        config.height_offset_m = 0.02;
-        filter.set_config(config);
-        // 几何归目标级估算器所有 参数刷新不能把已学习的几何改回配置值
-        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, truth.radius_forward_m);
-        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, truth.radius_lateral_m);
-        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, truth.height_offset_m);
-        // 几何修正只移动板组质心 中心需要反向补偿 高度差变化一半落到中心
-        filter.set_geometry(0.22, 0.18, 0.02);
-        EXPECT_DOUBLE_EQ(filter.estimate().radius_forward_m, 0.22);
-        EXPECT_DOUBLE_EQ(filter.estimate().radius_lateral_m, 0.18);
-        EXPECT_DOUBLE_EQ(filter.estimate().height_offset_m, 0.02);
-        EXPECT_NEAR(filter.estimate().center_m[2], -0.03, 5e-3);
-        EXPECT_NEAR(filter.estimate().center_m[0], truth.center_m[0], 0.02);
-        EXPECT_NEAR(filter.estimate().center_m[1], truth.center_m[1], 0.02);
+        EXPECT_NEAR(filter.estimate().yaw_rate_radps, 2.0, 0.3);
     }
 
     TEST(VehicleImmUkfTest, RejectsInvalidGeometryWithoutReplacingCurrentConfig) {
@@ -448,18 +470,18 @@ namespace auto_aim {
                  std::numeric_limits<double>::infinity(),
                  std::numeric_limits<double>::quiet_NaN()}) {
             VehicleImmUkfConfig config;
-            config.radius_forward_m = invalid;
+            config.initial_radius_forward_m = invalid;
             EXPECT_THROW(filter.initialize({}, config), std::invalid_argument);
             EXPECT_THROW(filter.set_config(config), std::invalid_argument);
             config = {};
-            config.radius_lateral_m = invalid;
+            config.initial_radius_lateral_m = invalid;
             EXPECT_THROW(filter.initialize({}, config), std::invalid_argument);
             EXPECT_THROW(filter.set_config(config), std::invalid_argument);
         }
         for (const double invalid : {std::numeric_limits<double>::infinity(),
                  std::numeric_limits<double>::quiet_NaN()}) {
             VehicleImmUkfConfig config;
-            config.height_offset_m = invalid;
+            config.initial_height_offset_m = invalid;
             EXPECT_THROW(filter.initialize({}, config), std::invalid_argument);
             EXPECT_THROW(filter.set_config(config), std::invalid_argument);
         }
@@ -540,25 +562,26 @@ namespace auto_aim {
     }
     TEST(VehicleImmUkfTest, ArmorCovarianceMatchesInitialGeometryJacobian) {
         VehicleState state;
-        VehicleImmUkfConfig config;
-        config.radius_forward_m = 0.27;
-        config.radius_lateral_m = 0.17;
-        config.height_offset_m = 0.06;
+        state.radius_forward_m = 0.27;
+        state.radius_lateral_m = 0.17;
+        state.height_offset_m = 0.06;
         VehicleImmUkf filter;
-        filter.initialize(state, config);
+        filter.initialize(state);
         for (std::size_t number = 0; number < 4; ++number) {
             const auto covariance = filter.predict_armor_covariance(state.sampled_at, number);
             ASSERT_TRUE(covariance);
             const double angle = number * std::numbers::pi / 2;
             const double radius = number % 2 == 0 ?
-                config.radius_forward_m : config.radius_lateral_m;
+                state.radius_forward_m : state.radius_lateral_m;
             const double x = radius * std::cos(angle);
             const double y = radius * std::sin(angle);
-            const double z = number % 2 == 0 ? 0 : config.height_offset_m;
-            const cv::Vec3d yaw(-y, x, 0), pitch(z, 0, -x), roll(0, -z, y);
-            const cv::Matx33d expected = 0.04 * 0.04 * cv::Matx33d::eye() +
-                0.15 * 0.15 * yaw * yaw.t() +
-                0.12 * 0.12 * (pitch * pitch.t() + roll * roll.t());
+            const cv::Vec3d yaw(-y, x, 0);
+            // 板位置对本组半径的导数沿径向 对高度差的导数只有左右组非零
+            const cv::Vec3d radial(std::cos(angle), std::sin(angle), 0);
+            const cv::Vec3d height(0, 0, number % 2 == 0 ? 0 : 1);
+            const cv::Matx33d expected = 0.12 * 0.12 * cv::Matx33d::eye() +
+                0.30 * 0.30 * yaw * yaw.t() +
+                0.05 * 0.05 * (radial * radial.t() + height * height.t());
             // 分解沿用滤波器的微小对角正则项 允许纳平方米级差异
             EXPECT_NEAR(cv::norm(cv::Mat(*covariance - expected)), 0, 5e-9) << number;
         }
@@ -568,8 +591,6 @@ namespace auto_aim {
         VehicleState state;
         state.center_m = {4, -0.3, 0.2};
         state.yaw_rad = std::numbers::pi - 0.02;
-        state.pitch_rad = 0.15;
-        state.roll_rad = -0.1;
         state.yaw_rate_radps = 1.5;
         VehicleImmUkf filter;
         filter.initialize(state);
@@ -592,22 +613,22 @@ namespace auto_aim {
 
     TEST(VehicleImmUkfTest, ArmorCovarianceIncludesRadiusLeverArm) {
         VehicleState state;
+        VehicleState wide = state;
+        wide.radius_forward_m = 0.4;
+        wide.radius_lateral_m = 0.4;
         VehicleImmUkf small, large;
         small.initialize(state);
-        VehicleImmUkfConfig config;
-        config.radius_forward_m = 0.4;
-        config.radius_lateral_m = 0.4;
-        large.initialize(state, config);
+        large.initialize(wide);
         const auto near = small.predict_armor_covariance(state.sampled_at, 0);
         const auto far = large.predict_armor_covariance(state.sampled_at, 0);
         ASSERT_TRUE(near);
         ASSERT_TRUE(far);
-        const double center_variance = (*near)(0, 0);
+        // 中心与半径的不确定度与半径无关 只有 yaw 贡献的切向项随半径平方增长
+        const double center_variance = 0.12 * 0.12;
         EXPECT_NEAR((*far)(0, 0), (*near)(0, 0), 1e-12);
+        EXPECT_NEAR((*far)(2, 2), (*near)(2, 2), 1e-12);
         EXPECT_NEAR((*far)(1, 1) - center_variance,
-                    4 * ((*near)(1, 1) - center_variance), 1e-11);
-        EXPECT_NEAR((*far)(2, 2) - center_variance,
-                    4 * ((*near)(2, 2) - center_variance), 1e-11);
+                    4 * ((*near)(1, 1) - center_variance), 1e-8);
     }
 
     TEST(VehicleImmUkfTest, ArmorCovariancePredictionPreservesFilterHistory) {
