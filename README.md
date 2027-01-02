@@ -21,8 +21,8 @@ source install/setup.bash
 ros2 launch sentry_bringup lio.launch.py
 ```
 
-独立启动 LIO 时默认使用下位机关节反馈驱动 URDF，已启动整车时追加 `robot_model:=false foxglove:=false`，避免重复打开串口和发布 TF、重复启动 Bridge
+独立启动 LIO 时默认启动下位机通信、关节 TF 与运动控制节点，已启动整车时追加 `robot_model:=false foxglove:=false`，避免重复打开串口、发布 TF、仲裁指令或启动 Bridge
 
-导航使用 WorldModel 栅格、T-DT YAstar 和 MinimumSnap，参数见 `lio.yaml` 的 `navigation.ros__parameters.optimizer`，不下发底盘指令
+导航使用 WorldModel 栅格、T-DT YAstar 和 MinimumSnap，跟踪控制器将 `/navigation/path` 转为 `base_link` 速度发布到 `/motion_control/cmd_vel`，经 `motion_control` 与 `host_comm` 下发 `0x202` 底盘指令，建图或仅验证规划时可加 `controller:=false`
 
 Foxglove 选择 `map`，向 `/navigation/goal` 发布 PoseStamped，对比 `/navigation/raw_path` 和 `/navigation/path`，通过 `/navigation/corridor` 查看优化走廊

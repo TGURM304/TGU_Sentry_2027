@@ -55,6 +55,7 @@ namespace host_comm {
         tf2::Quaternion input_to_target;
         rotation_.getRotation(input_to_target);
         target_to_input_ = input_to_target.normalized().inverse();
+        yaw_offset_rad_ = std::atan2(rotation_[1][0], rotation_[0][0]);
     }
 
     sensor_msgs::msg::Imu ImuTransform::apply(const sensor_msgs::msg::Imu &input) const {

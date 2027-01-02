@@ -126,6 +126,7 @@ namespace host_comm {
         }
 
         void connection_failed(std::string error) {
+            chassis_active_ = false;
             gimbal_active_ = false;
             if (connection_error_ != error) {
                 RCLCPP_WARN(get_logger(), "%s", error.c_str());
@@ -251,24 +252,29 @@ namespace host_comm {
 
         bool handle_chassis_request(const MotionRequest &message,
                                     const rclcpp::Time &current_time) {
-            if (!message.chassis_valid) return true;
-            const auto &linear = message.chassis_velocity.linear;
-            const auto &angular = message.chassis_velocity.angular;
-            const auto remaining = expires_in_ms(message.chassis_expires_at, current_time);
-            if (remaining <= 0 || !finite_float(linear.x) || !finite_float(linear.y) ||
-                !finite_float(angular.z) || linear.z != 0.0 || angular.x != 0.0 ||
-                angular.y != 0.0) {
-                ++rejected_motion_;
+            host_packets::ChassisCommand packet{};
+            if (message.chassis_valid) {
+                const auto &linear = message.chassis_velocity.linear;
+                const auto &angular = message.chassis_velocity.angular;
+                const auto remaining = expires_in_ms(message.chassis_expires_at, current_time);
+                if (remaining <= 0 || !finite_float(linear.x) || !finite_float(linear.y) ||
+                    !finite_float(angular.z) || linear.z != 0.0 || angular.x != 0.0 ||
+                    angular.y != 0.0) {
+                    ++rejected_motion_;
+                    return true;
+                }
+                packet.valid_for_ms = static_cast<std::uint16_t>(
+                    std::min<std::int64_t>(remaining, std::numeric_limits<std::uint16_t>::max()));
+                packet.forward_mps = static_cast<float>(linear.x);
+                packet.left_mps = static_cast<float>(linear.y);
+                packet.yaw_rate_radps = static_cast<float>(angular.z);
+                ++prepared_chassis_;
+            } else if (!chassis_active_) {
                 return true;
             }
-            host_packets::ChassisCommand packet{};
+            // 底盘活动请求失效时只发送一次零速清除包，空闲期间不重复发送
             packet.sequence = ++chassis_sequence_;
-            packet.valid_for_ms = static_cast<std::uint16_t>(
-                std::min<std::int64_t>(remaining, std::numeric_limits<std::uint16_t>::max()));
-            packet.forward_mps = static_cast<float>(linear.x);
-            packet.left_mps = static_cast<float>(linear.y);
-            packet.yaw_rate_radps = static_cast<float>(angular.z);
-            ++prepared_chassis_;
+            chassis_active_ = message.chassis_valid;
             if constexpr (motion_tx_enabled) {
                 if (!serial_.send(packet)) {
                     connection_failed("Chassis command send failed");
@@ -282,50 +288,56 @@ namespace host_comm {
                                    bool gimbal_valid) {
             host_packets::GimbalCommand packet{};
             if (gimbal_valid) {
-                const auto &gimbal = message.gimbal;
                 const auto remaining = expires_in_ms(message.gimbal_expires_at, current_time);
-                const bool valid_ref_time =
-                    valid_stamp(gimbal.header.stamp) &&
-                    rclcpp::Time(gimbal.header.stamp).nanoseconds() > 0;
-                if (remaining <= 0 || gimbal.header.frame_id != "imu_reference" ||
-                    !valid_ref_time ||
-                    (gimbal.yaw_valid && !finite_float(gimbal.yaw_delta_rad)) ||
-                    (gimbal.pitch_valid && !finite_float(gimbal.pitch_delta_rad)) ||
-                    (gimbal.reference_attitude_valid &&
-                     (!finite_float(gimbal.reference_yaw_rad) ||
-                      !finite_float(gimbal.reference_pitch_rad)))) {
+                const bool values_valid =
+                    (!message.big_yaw_valid ||
+                     (finite_float(message.big_yaw_target_rad) &&
+                      finite_float(message.big_yaw_vel_ff_radps))) &&
+                    (!message.small_yaw_valid ||
+                     (finite_float(message.small_yaw_target_rad) &&
+                      finite_float(message.small_yaw_vel_ff_radps))) &&
+                    (!message.pitch_valid ||
+                     (finite_float(message.pitch_target_rad) &&
+                      finite_float(message.pitch_vel_ff_radps)));
+                if (remaining <= 0 || !values_valid) {
                     ++rejected_motion_;
                     return;
                 }
-                packet.reference_timestamp_ms = static_cast<std::uint32_t>(
-                    rclcpp::Time(gimbal.header.stamp).nanoseconds() / 1'000'000);
-                const auto fire_remaining = gimbal.fire_permitted
-                    ? expires_in_ms(gimbal.fire_expires_at, current_time) : 0;
-                // 含发射许可的包不能超过火控截止时间 到期后仍可继续云台控制
+                const auto fire_remaining = message.fire_permitted
+                    ? expires_in_ms(message.fire_expires_at, current_time) : 0;
+                // 含发射许可的包不能超过火控截止时间，到期后仍可继续云台控制
                 const auto valid_for_ms =
                     fire_remaining > 0 ? std::min(remaining, fire_remaining) : remaining;
                 packet.valid_for_ms = static_cast<std::uint16_t>(
                     std::min<std::int64_t>(valid_for_ms, std::numeric_limits<std::uint16_t>::max()));
-                if (gimbal.yaw_valid) {
-                    packet.flags |= host_packets::GimbalCommand::FLAG_YAW_VALID;
-                    packet.yaw_delta_rad = static_cast<float>(gimbal.yaw_delta_rad);
+                // 统一在发包点叠加 IMU 安装航向偏置，将前左上系目标换算到下位机 INS 坐标系
+                const double yaw_offset = imu_transform_->yaw_offset_rad();
+                if (message.big_yaw_valid) {
+                    packet.flags |= host_packets::GimbalCommand::FLAG_BIG_YAW_VALID;
+                    packet.big_yaw_target_rad =
+                        static_cast<float>(message.big_yaw_target_rad + yaw_offset);
+                    packet.big_yaw_vel_ff_radps =
+                        static_cast<float>(message.big_yaw_vel_ff_radps);
                 }
-                if (gimbal.pitch_valid) {
+                if (message.small_yaw_valid) {
+                    packet.flags |= host_packets::GimbalCommand::FLAG_SMALL_YAW_VALID;
+                    packet.small_yaw_target_rad =
+                        static_cast<float>(message.small_yaw_target_rad + yaw_offset);
+                    packet.small_yaw_vel_ff_radps =
+                        static_cast<float>(message.small_yaw_vel_ff_radps);
+                }
+                if (message.pitch_valid) {
                     packet.flags |= host_packets::GimbalCommand::FLAG_PITCH_VALID;
-                    packet.pitch_delta_rad = static_cast<float>(gimbal.pitch_delta_rad);
+                    packet.pitch_target_rad = static_cast<float>(message.pitch_target_rad);
+                    packet.pitch_vel_ff_radps = static_cast<float>(message.pitch_vel_ff_radps);
                 }
                 if (fire_remaining > 0)
                     packet.flags |= host_packets::GimbalCommand::FLAG_FIRE_PERMITTED;
-                if (gimbal.reference_attitude_valid) {
-                    packet.flags |= host_packets::GimbalCommand::FLAG_REFERENCE_ATTITUDE_VALID;
-                    packet.reference_yaw_rad = static_cast<float>(gimbal.reference_yaw_rad);
-                    packet.reference_pitch_rad = static_cast<float>(gimbal.reference_pitch_rad);
-                }
                 ++prepared_gimbal_;
             } else if (!gimbal_active_) {
                 return;
             }
-            // 活动请求失效时只发送一次清除包 空闲期间不重复发送
+            // 活动请求失效时只发送一次清除包，空闲期间不重复发送
             packet.sequence = ++gimbal_sequence_;
             gimbal_active_ = gimbal_valid;
             if constexpr (motion_tx_enabled) {
@@ -336,7 +348,8 @@ namespace host_comm {
 
         void receive_motion(const MotionRequest &message) {
             const auto current_time = now();
-            const bool gimbal_valid = message.gimbal.yaw_valid || message.gimbal.pitch_valid;
+            const bool gimbal_valid =
+                message.big_yaw_valid || message.small_yaw_valid || message.pitch_valid;
             const auto header_ok =
                 message.header.frame_id == "base_link" && serial_.is_open() &&
                 message.session_id != 0 && message.session_id == session_id_ &&
@@ -429,6 +442,7 @@ namespace host_comm {
         std::optional<std::uint32_t> last_mcu_timestamp_, last_gimbal_timestamp_;
         std::uint64_t sessions_{}, session_id_{}, published_imu_{}, invalid_imu_{};
         std::uint64_t published_joint_states_{}, invalid_joint_states_{}, invalid_joint_values_{};
+        bool chassis_active_ = false;
         bool gimbal_active_ = false;
         std::uint32_t chassis_sequence_{}, gimbal_sequence_{};
         std::uint64_t prepared_chassis_{}, prepared_gimbal_{}, rejected_motion_{};

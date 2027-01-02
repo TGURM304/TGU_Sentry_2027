@@ -408,6 +408,7 @@ namespace auto_aim {
             interfaces::msg::GimbalAngleRequest request;
             request.header = header;
             request.header.frame_id = config_.imu_reference_frame_id;
+            request.mode = interfaces::msg::GimbalAngleRequest::MODE_HOLD;
             gimbal_delta_publisher_->publish(request);
         }
 
@@ -631,8 +632,10 @@ namespace auto_aim {
                     interfaces::msg::GimbalAngleRequest request;
                     request.header = image->header;
                     request.header.frame_id = config_.imu_reference_frame_id;
+                    request.mode = interfaces::msg::GimbalAngleRequest::MODE_HOLD;
                     if (tracking_available && solution && solution->gimbal_delta_yaw_pitch_rad &&
                         solution->reference_yaw_pitch_rad) {
+                        request.mode = interfaces::msg::GimbalAngleRequest::MODE_TRACK;
                         request.yaw_valid = true;
                         request.pitch_valid = true;
                         request.yaw_delta_rad = (*solution->gimbal_delta_yaw_pitch_rad)[0];

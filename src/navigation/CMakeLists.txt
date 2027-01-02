@@ -12,6 +12,12 @@ foreach(dep IN LISTS deps)
     find_package(${dep} REQUIRED)
 endforeach()
 
+add_library(navigation_controller_core STATIC src/pure_pursuit_tracker.cpp)
+target_compile_features(navigation_controller_core PUBLIC cxx_std_20)
+target_compile_options(navigation_controller_core PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(navigation_controller_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(navigation_controller_core PUBLIC Eigen3::Eigen)
+
 add_executable(navigation_node src/navigation_node.cpp src/planner.cpp src/recovery.cpp
     src/optimizer.cpp src/tdt/yastar.cpp src/tdt/minimum_snap.cpp src/tdt/sfc_square.cpp)
 if(NOT CMAKE_BUILD_TYPE)
@@ -22,6 +28,24 @@ target_compile_features(navigation_node PRIVATE cxx_std_20)
 target_include_directories(navigation_node PRIVATE ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(navigation_node PRIVATE Eigen3::Eigen OsqpEigen::OsqpEigen ${OpenCV_LIBS})
 ament_target_dependencies(navigation_node PUBLIC ${deps})
-install(TARGETS navigation_node DESTINATION lib/${PROJECT_NAME})
+
+add_executable(controller_node src/controller_node.cpp)
+if(NOT CMAKE_BUILD_TYPE)
+    target_compile_options(controller_node PRIVATE -O2)
+endif()
+target_compile_features(controller_node PRIVATE cxx_std_20)
+target_compile_options(controller_node PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(controller_node PRIVATE navigation_controller_core)
+ament_target_dependencies(controller_node PUBLIC geometry_msgs nav_msgs rclcpp std_msgs)
+
+install(TARGETS navigation_node controller_node DESTINATION lib/${PROJECT_NAME})
 install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+    find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(controller_test test/controller_test.cpp)
+    target_compile_options(controller_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(controller_test navigation_controller_core)
+endif()
+
 ament_package()

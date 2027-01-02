@@ -152,21 +152,27 @@ namespace {
                   static_cast<ssize_t>(chassis_actual.size()));
         EXPECT_TRUE(
             std::equal(chassis_actual.begin(), chassis_actual.end(), std::begin(chassis_expected)));
-        static_assert(sizeof(host_packets::GimbalCommand) == 27);
+        static_assert(sizeof(host_packets::GimbalCommand) == 31);
         host_packets::GimbalCommand gimbal{};
         gimbal.sequence = 3;
-        gimbal.reference_timestamp_ms = 1234;
         gimbal.valid_for_ms = 150;
-        gimbal.flags = host_packets::GimbalCommand::FLAG_YAW_VALID |
+        gimbal.flags = host_packets::GimbalCommand::FLAG_BIG_YAW_VALID |
+                       host_packets::GimbalCommand::FLAG_SMALL_YAW_VALID |
                        host_packets::GimbalCommand::FLAG_PITCH_VALID |
-                       host_packets::GimbalCommand::FLAG_FIRE_PERMITTED |
-                       host_packets::GimbalCommand::FLAG_REFERENCE_ATTITUDE_VALID;
-        gimbal.yaw_delta_rad = 0.25f;
-        gimbal.pitch_delta_rad = -0.125f;
-        gimbal.reference_yaw_rad = 0.5f;
-        gimbal.reference_pitch_rad = -0.25f;
+                       host_packets::GimbalCommand::FLAG_FIRE_PERMITTED;
+        gimbal.big_yaw_target_rad = 0.5f;
+        gimbal.big_yaw_vel_ff_radps = 0.25f;
+        gimbal.small_yaw_target_rad = 0.75f;
+        gimbal.small_yaw_vel_ff_radps = -0.5f;
+        gimbal.pitch_target_rad = -0.125f;
+        gimbal.pitch_vel_ff_radps = 0.125f;
         ASSERT_TRUE(serial.send(gimbal));
-        constexpr std::uint8_t gimbal_expected[] = {0xa5, 0x5a, 0x01, 0x02, 0x1b, 0x00, 0x03, 0x00, 0x00, 0x00, 0xd2, 0x04, 0x00, 0x00, 0x96, 0x00, 0x0f, 0x00, 0x00, 0x80, 0x3e, 0x00, 0x00, 0x00, 0xbe, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x80, 0xbe, 0x4a, 0x32};
+        constexpr std::uint8_t gimbal_expected[] = {
+            0xa5, 0x5a, 0x01, 0x02, 0x1f, 0x00, 0x03, 0x00, 0x00, 0x00, 0x96, 0x00, 0x0f,
+            0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x80, 0x3e, 0x00, 0x00, 0x40, 0x3f,
+            0x00, 0x00, 0x00, 0xbf, 0x00, 0x00, 0x00, 0xbe, 0x00, 0x00, 0x00, 0x3e,
+            0x92, 0x0d
+        };
         std::array<std::uint8_t, sizeof(gimbal_expected)> gimbal_actual{};
         ASSERT_EQ(::read(master, gimbal_actual.data(), gimbal_actual.size()),
                   static_cast<ssize_t>(gimbal_actual.size()));

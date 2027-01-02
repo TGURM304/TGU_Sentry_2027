@@ -34,23 +34,24 @@ namespace host_packets {
         float pitch_torque{}; // N·m
     };
 
-    // 云台角度统一在 imu_reference 表达
+    // 云台三轴独立惯性闭环目标，统一在下位机 INS 惯性参考系表达（左正右负，上正下负）
     struct GimbalCommand {
         static constexpr std::uint16_t ID = 0x201;
 
-        static constexpr std::uint8_t FLAG_YAW_VALID = 1U << 0U;
-        static constexpr std::uint8_t FLAG_PITCH_VALID = 1U << 1U;
-        static constexpr std::uint8_t FLAG_FIRE_PERMITTED = 1U << 2U;
-        static constexpr std::uint8_t FLAG_REFERENCE_ATTITUDE_VALID = 1U << 3U;
+        static constexpr std::uint8_t FLAG_BIG_YAW_VALID = 1U << 0U;
+        static constexpr std::uint8_t FLAG_SMALL_YAW_VALID = 1U << 1U;
+        static constexpr std::uint8_t FLAG_PITCH_VALID = 1U << 2U;
+        static constexpr std::uint8_t FLAG_FIRE_PERMITTED = 1U << 3U;
 
-        std::uint32_t sequence{};
-        std::uint32_t reference_timestamp_ms{}; // 参考采样时间戳，ms（低 32 位）
+        std::uint32_t sequence{}; // 递增发送序号
         std::uint16_t valid_for_ms{}; // 接收后剩余有效时间，0 清除请求及发射许可
-        std::uint8_t flags{}; // 有效位与发射许可标志
-        float yaw_delta_rad{}; // 相对参考时刻的 yaw 误差角，向左为正，rad
-        float pitch_delta_rad{}; // 相对参考时刻的 pitch 误差角，向上为正，rad
-        float reference_yaw_rad{}; // 参考时刻枪口在参考系中的 yaw，rad
-        float reference_pitch_rad{}; // 参考时刻枪口在参考系中的 pitch，rad
+        std::uint8_t flags{}; // 各轴有效位与发射许可标志
+        float big_yaw_target_rad{}; // 大 yaw 空间惯性航向目标角，rad
+        float big_yaw_vel_ff_radps{}; // 大 yaw 空间角速度前馈，rad/s
+        float small_yaw_target_rad{}; // 小 yaw 空间惯性航向目标角，rad
+        float small_yaw_vel_ff_radps{}; // 小 yaw 空间角速度前馈，rad/s
+        float pitch_target_rad{}; // pitch 空间惯性俯仰目标角，rad
+        float pitch_vel_ff_radps{}; // pitch 角速度前馈，rad/s
     };
 
     struct ChassisCommand {
@@ -67,6 +68,6 @@ namespace host_packets {
 
     static_assert(sizeof(Imu) == 44);
     static_assert(sizeof(GimbalState) == 40);
-    static_assert(sizeof(GimbalCommand) == 27);
+    static_assert(sizeof(GimbalCommand) == 31);
     static_assert(sizeof(ChassisCommand) == 18);
 } // namespace host_packets

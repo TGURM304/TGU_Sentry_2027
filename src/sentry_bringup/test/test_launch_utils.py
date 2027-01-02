@@ -149,6 +149,10 @@ class LaunchConfigTest(unittest.TestCase):
         self.assertTrue(setup.condition.evaluate(context))
         actions = setup.execute(context)
         self.assertEqual([node._Node__node_name for node in actions],
+                         ['host_comm', 'robot_state_publisher', 'motion_control'])
+        context.launch_configurations['navigation'] = 'false'
+        mapping_actions = setup.execute(context)
+        self.assertEqual([node._Node__node_name for node in mapping_actions],
                          ['host_comm', 'robot_state_publisher'])
         context.launch_configurations['robot_model'] = 'false'
         self.assertFalse(setup.condition.evaluate(context))

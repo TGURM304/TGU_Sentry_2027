@@ -105,7 +105,7 @@ world_model:
 navigation:
   ros__parameters:
     map_timeout_s: 1.5  # 全局地图最大帧龄，单位秒
-    inflation_radius_m: 0.15  # 仅供手持测试，装车后按底盘外接圆加安全余量调整
+    inflation_radius_m: 0.42  # 按实车底盘外接圆半径约 0.36 m 加安全余量设置
     cost_margin_m: 0.25  # 禁行圈外的可通行代价带宽度，单位米，0 关闭
     path_switch_gain: 0.10  # 旧路径仍可通行时，切换路线所需的加权代价下降比例
     path_deviation_cost: 0.20  # 旧路受阻重算时，偏离旧路超过膨胀半径的附加代价，0 关闭，最大 1
@@ -115,8 +115,8 @@ navigation:
     recovery:
       enabled: true
       release_frames: 3  # 连续离开禁行区的地图帧数，达到后退出脱困状态
-      allow_start_overlap: true  # 手持规划测试，允许向外退出起点重叠，局部观测确认碰撞时禁止
-      collision_radius_m: 0.05  # 手持雷达测试占位，装车时按底盘外接圆设置，膨胀半径需更大
+      allow_start_overlap: false  # 实车关闭起点重叠自动退出，避免贴障盲退
+      collision_radius_m: 0.36  # 实车 560x520 mm 圆角底盘外接圆半径，须小于膨胀半径
       search_radius_m: 0.8  # 向外退出的最大距离，单位米
       angle_step_deg: 5.0  # 全向搜索角度间隔，单位度
       goal_tolerance_m: 0.30  # 目标最大修正距离，单位米，0 关闭修正
@@ -131,3 +131,41 @@ navigation:
       max_cost_ratio: 1.10  # 平滑后允许的加权代价与原折线代价之比上限
       max_iterations: 4  # 含首次求解的碰撞修复轮数上限
       time_limit_ms: 20.0  # 单次优化预算，超时回退
+
+navigation_controller:
+  ros__parameters:
+    # 话题与坐标系设置
+    path_topic: /navigation/path
+    planner_status_topic: /navigation/status
+    pose_topic: /lio/localization/pose
+    odom_topic: /lio/localization/odometry
+    localization_valid_topic: /lio/localization/valid
+    world_valid_topic: /world_model/valid
+    local_map_topic: /world_model/local/occupancy
+    cmd_vel_topic: /motion_control/cmd_vel
+    map_frame_id: map
+
+    # 控制周期与超时保护
+    control_hz: 50.0  # 速度控制发布频率，单位 Hz
+    path_timeout_s: 2.0  # 规划路径与状态超时阈值，单位秒
+    stop_hold_s: 0.3  # 到达或异常停止时持续下发零速的时长，单位秒
+    publish_zero_when_idle: false  # 空闲时是否持续发布零速
+
+    # 跟踪器算法与运动约束，后期接入 MPPI 时切换 tracker_type
+    tracker_type: pure_pursuit
+    max_speed: 1.5  # 最大平面跟踪线速度，单位米每秒
+    recovery_max_speed: 0.6  # 脱困阶段最大线速度，单位米每秒
+    min_speed: 0.08  # 未到达容差前的最低爬行速度，单位米每秒
+    max_accel: 2.0  # 最大加速率，单位米每二次方秒
+    max_decel: 2.5  # 最大减速率，单位米每二次方秒
+    lookahead_min_m: 0.35  # 最小前瞻距离，单位米
+    lookahead_max_m: 1.0  # 最大前瞻距离，单位米
+    lookahead_gain: 0.4  # 速度前瞻增益，单位秒
+    goal_tolerance_m: 0.10  # 到达终点的位置容差，单位米
+    goal_hysteresis_m: 0.18  # 离开到达状态的滞回距离，单位米
+    goal_approach_kp: 3.0  # 终点末段比例收敛增益，单位每秒
+    curvature_slowdown_angle_rad: 0.7854  # 触发最低过弯速度的前方拐角阈值，单位弧度
+    min_corner_speed_ratio: 0.35  # 急弯处的最低速度比例
+    max_path_deviation_m: 1.5  # 偏离当前路径触发安全停车的距离上限，单位米，0 关闭
+    local_obstacle_check: true  # 前瞻方向局部栅格突发障碍急停开关
+    obstacle_check_distance_m: 0.6  # 前向突发障碍检测距离上限，单位米

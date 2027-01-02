@@ -15,9 +15,13 @@ namespace host_comm {
 
         sensor_msgs::msg::Imu apply(const sensor_msgs::msg::Imu &input) const;
 
+        // 绕 Z 轴的安装航向偏置，用于将上位机前左上航向目标换算回下位机 INS 坐标系
+        double yaw_offset_rad() const { return yaw_offset_rad_; }
+
     private:
         tf2::Matrix3x3 rotation_;
         tf2::Quaternion target_to_input_;
+        double yaw_offset_rad_ = 0.0;
         std::string target_frame_id_;
     };
 } // namespace host_comm

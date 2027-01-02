@@ -7,7 +7,7 @@ common:
     host_comm_node: true  # 下位机串口通信节点
     robot_state_publisher: true  # URDF 静态与关节 TF 发布节点
     auto_aim_node: true  # 自瞄视觉与火控节点
-    motion_control_node: true  # 云台控制指令仲裁与转发节点
+    motion_control_node: true  # 底盘与云台控制指令仲裁与转发节点
     robot_model_preview: false  # 预览模式草稿关节角发布开关
     foxglove_bridge: true  # Foxglove 可视化桥接节点
 
@@ -28,6 +28,8 @@ host_comm:
   status_period_ms: 500  # 诊断状态发布周期，单位 ms
   imu_timeout_ms: 500  # IMU 报文超时阈值，单位 ms
   joint_timeout_ms: 500  # 关节反馈超时阈值，单位 ms
+  chassis_max_linear_speed_mps: 3.0  # 底盘平面合成线速度安全上限，单位 m/s
+  chassis_max_yaw_rate_radps: 8.0  # 底盘角速度安全上限，单位 rad/s
   imu_rotation_matrix: [ -1.0,  0.0, 0.0,
                           0.0, -1.0, 0.0,
                           0.0,  0.0, 1.0 ]  # IMU 安装旋转矩阵，绕 Z 轴转 180 度对齐前左上坐标系，按行排列
@@ -52,8 +54,8 @@ auto_aim:
   status_period_ms: 1000  # 诊断状态发布周期，单位 ms
 
   # 相机采集参数
-  exposure_us: 3000.0  # 相机曝光时间，单位 us
-  gain: 8.0  # 相机增益，单位 dB
+  exposure_us: 4000.0  # 相机曝光时间，单位 us
+  gain: 10.0  # 相机增益，单位 dB
   frame_rate: 165.0  # 期望采集帧率，单位 Hz
   bayer_conversion_quality: 0  # Bayer 插值质量，-1 自动，0 到 3 递增
   camera_body_frame_id: camera  # 相机机体坐标系名称
@@ -68,11 +70,11 @@ auto_aim:
   rotation_pitch_camera: [ 1.0, 0.0, 0.0,
                            0.0, 1.0, 0.0,
                            0.0, 0.0, 1.0 ]  # 相机到 pitch 系的旋转矩阵，按行排列
-  position_pitch_camera_m: [ 0.12, 0.0, 0.025 ]  # 相机在 pitch 系中的平移，单位 m
+  position_pitch_camera_m: [ 0.125, 0.1, 0.04 ]  # 相机在 pitch 系中的平移，单位 m
   rotation_pitch_imu: [ 0.999564, -0.027880, -0.009755,
                         0.027786,  0.999567, -0.009634,
                         0.010019,  0.009359,  0.999906 ]  # IMU 到 pitch 系的旋转矩阵，按行排列
-  position_pitch_imu_m: [ 0.0, 0.0, 0.0 ]  # IMU 在 pitch 系中的平移，单位 m
+  position_pitch_imu_m: [ 0.07, -0.055, 0.02 ]  # IMU 在 pitch 系中的平移，单位 m
   rotation_pitch_muzzle: [ 1.0, 0.0, 0.0,
                            0.0, 1.0, 0.0,
                            0.0, 0.0, 1.0 ]  # 枪口到 pitch 系的旋转矩阵，按行排列
@@ -147,7 +149,31 @@ detector:
   corner_refine_threshold: 150  # 角点精修三通道最大值二值化阈值
 
 motion_control:
+  imu_topic: /host_comm/imu  # 订阅的小 yaw 惯性姿态话题
+  joint_states_topic: /joint_states  # 订阅的云台关节状态话题
+  small_yaw_joint_name: small_yaw_joint  # 小 yaw 相对大 yaw 机械关节名称
   processing_hz: 100.0  # 请求处理与下发频率，单位 Hz
   status_period_ms: 200  # 诊断状态发布周期，单位 ms
-  request_timeout_ms: 200  # 自瞄请求超时阈值，单位 ms
+  request_timeout_ms: 200  # 上游运动请求超时阈值，单位 ms
   host_timeout_ms: 1000  # 下位机连接超时阈值，单位 ms
+  imu_timeout_ms: 500  # IMU 反馈超时阈值，单位 ms
+  joint_timeout_ms: 500  # 关节反馈超时阈值，单位 ms
+  deadband_enter_rad: 0.1048  # 实测与目标偏移均回到约 6° 以内时停止跟随，单位 rad
+  deadband_exit_rad: 0.4364  # 实测或目标偏移超过约 25° 时开始跟随，单位 rad
+  big_yaw_max_vel_radps: 3.0  # 大 yaw 目标角速度上限，单位 rad/s
+  big_yaw_max_accel_radps2: 8.0  # 大 yaw 目标角加速度上限，单位 rad/s^2
+  big_yaw_follow_kp: 4.0  # 跟踪模式下大 yaw 回中跟随比例增益，单位 1/s
+  small_yaw_soft_min_rad: -0.80  # 小 yaw 相对大 yaw 软限位下界，单位 rad
+  small_yaw_soft_max_rad: 0.80  # 小 yaw 相对大 yaw 软限位上界，单位 rad
+  small_yaw_hard_min_rad: -0.872664626  # 小 yaw 相对大 yaw 机械硬限位下界（-50°），单位 rad
+  small_yaw_hard_max_rad: 0.872664626  # 小 yaw 相对大 yaw 机械硬限位上界（+50°），单位 rad
+  pitch_min_rad: -0.35  # Pitch 惯性俯仰下限，单位 rad
+  pitch_max_rad: 0.37  # Pitch 惯性俯仰上限，单位 rad
+  search_big_yaw_speed_radps: 1.2  # 无目标搜索模式大 yaw 匀速旋转角速度，单位 rad/s
+  search_small_yaw_amplitude_rad: 0.35  # 无目标搜索模式小 yaw 往复摆动幅度，单位 rad
+  search_small_yaw_period_s: 2.4  # 无目标搜索模式小 yaw 摆动周期，单位 s
+  search_pitch_min_rad: -0.30  # 无目标搜索模式 Pitch 摆动最低角度，单位 rad
+  search_pitch_max_rad: 0.0  # 无目标搜索模式 Pitch 摆动最高角度（零位），单位 rad
+  search_pitch_period_s: 3.0  # 无目标搜索模式 Pitch 摆动周期，单位 s
+  small_yaw_recenter_max_vel_radps: 4.0  # 转向与切换时小 yaw 平滑回中角速度上限，单位 rad/s
+  pitch_transition_max_vel_radps: 3.0  # 模式切换时 Pitch 平滑过渡角速度上限，单位 rad/s

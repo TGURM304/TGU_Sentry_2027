@@ -19,7 +19,12 @@ from launch_utils import create_nodes, load_config
 
 def model_nodes(context):
     config = load_config(LaunchConfiguration('sentry_config').perform(context))
-    return create_nodes(config, ('host_comm_node', 'robot_state_publisher', 'robot_model_preview'))
+    selected = ['host_comm_node', 'robot_state_publisher', 'robot_model_preview']
+    # 导航与跟踪控制器启用时一并启动运动控制节点，补齐底盘指令下发链路
+    enabled = lambda name: context.launch_configurations.get(name, 'true').lower() in ('true', '1', 'yes')
+    if all(enabled(name) for name in ('backend', 'world_model', 'navigation', 'controller')):
+        selected.append('motion_control_node')
+    return create_nodes(config, tuple(selected))
 
 
 def generate_launch_description():
@@ -49,11 +54,12 @@ def generate_launch_description():
         DeclareLaunchArgument('world_model', default_value='true'),
         DeclareLaunchArgument('static_map', default_value='true'),
         DeclareLaunchArgument('navigation', default_value='true'),
+        DeclareLaunchArgument('controller', default_value='true'),
         DeclareLaunchArgument('foxglove', default_value='true'),
         DeclareLaunchArgument('sentry_config', default_value=str(share / 'config' / 'sentry.yaml')),
         DeclareLaunchArgument(
             'robot_model', default_value=str(params['robot_model']['ros__parameters']['enabled']).lower(),
-            description='启动下位机通信和关节 TF，与整车同时运行时关闭',
+            description='启动下位机通信、关节 TF 与底盘运动控制，与整车同时运行时关闭',
         ),
         OpaqueFunction(function=model_nodes, condition=IfCondition(LaunchConfiguration('robot_model'))),
         Node(
@@ -106,5 +112,19 @@ def generate_launch_description():
                 LaunchConfiguration('navigation'))),
             parameters=[str(config), {'timeout_s': lio['timeout_s'], 'body_radius_m': max(0.0, body_radius),
                                       'use_static': use_static}],
+        ),
+        Node(
+            package='navigation', executable='controller_node', output='screen',
+            condition=IfCondition(AndSubstitution(
+                AndSubstitution(
+                    AndSubstitution(LaunchConfiguration('backend'), LaunchConfiguration('world_model')),
+                    LaunchConfiguration('navigation')),
+                LaunchConfiguration('controller'))),
+            parameters=[str(config), {
+                'timeout_s': lio['timeout_s'],
+                'base_frame_id': lio['base_frame_id'],
+                'occupied_threshold': params['navigation']['ros__parameters']['occupied_threshold'],
+                'collision_radius_m': params['navigation']['ros__parameters']['recovery']['collision_radius_m'],
+            }],
         ),
     ])
