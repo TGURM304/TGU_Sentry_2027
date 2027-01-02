@@ -52,7 +52,7 @@ auto_aim:
   status_period_ms: 1000  # 诊断状态发布周期，单位 ms
 
   # 相机采集参数
-  exposure_us: 5000.0  # 相机曝光时间，单位 us
+  exposure_us: 3000.0  # 相机曝光时间，单位 us
   gain: 8.0  # 相机增益，单位 dB
   frame_rate: 165.0  # 期望采集帧率，单位 Hz
   bayer_conversion_quality: 0  # Bayer 插值质量，-1 自动，0 到 3 递增
