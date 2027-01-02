@@ -4,10 +4,13 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <map>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace host_comm {
@@ -33,11 +36,30 @@ namespace host_comm {
     // 同一节点线程调用，报文 ID 与长度在注册时确定
     class Receiver {
     public:
+        // 兼容只关心最新值的轮询调用，同一 ID 不可混用两种模式
         template<typename T>
         bool receive(T &packet) {
             check_packet<T>();
             static_assert(T::ID >= 0x100 && T::ID <= 0x1ff);
             return read(T::ID, &packet, sizeof(T));
+        }
+
+        // 每帧校验通过后按线序同步调用，回调内不可重入解析器
+        template<typename T, typename Handler>
+        bool on_packet(Handler handler) {
+            check_packet<T>();
+            static_assert(T::ID >= 0x100 && T::ID <= 0x1ff);
+            auto [it, inserted] = slots_.try_emplace(T::ID, sizeof(T));
+            if (!inserted) {
+                ++counters_.registration_failed;
+                return false;
+            }
+            it->second.dispatch = [handler = std::move(handler)](const std::uint8_t *data) {
+                T packet{};
+                std::memcpy(&packet, data, sizeof(T));
+                handler(packet);
+            };
+            return true;
         }
 
         void input(Bytes data);
@@ -57,7 +79,9 @@ namespace host_comm {
 
     private:
         struct Slot {
+            explicit Slot(std::size_t size) : data(size) {}
             std::vector<std::uint8_t> data;
+            std::function<void(const std::uint8_t *)> dispatch;
             bool fresh = false;
         };
 

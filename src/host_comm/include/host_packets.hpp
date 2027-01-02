@@ -21,9 +21,17 @@ namespace host_packets {
 
         std::uint32_t timestamp{}; // 下位机状态快照时间，ms
 
-        float big_yaw_relative_angle{}; // 大 yaw 相对底盘的关节角，rad
-        float small_yaw_relative_angle{}; // 小 yaw 的关节角，rad
-        float pitch_relative_angle{}; // pitch 的关节角，rad
+        float big_yaw_relative_angle{}; // 大 yaw 相对底盘的连续角度，rad
+        float small_yaw_relative_angle{}; // 小 yaw 相对大 yaw 的角度，rad
+        float pitch_relative_angle{}; // pitch 相对小 yaw 的角度，rad
+
+        float big_yaw_velocity{}; // rad/s
+        float small_yaw_velocity{}; // rad/s
+        float pitch_velocity{}; // rad/s
+
+        float big_yaw_torque{}; // N·m
+        float small_yaw_torque{}; // GM6020 由电流估算，N·m
+        float pitch_torque{}; // N·m
     };
 
     // 云台角度统一在 imu_reference 表达
@@ -58,7 +66,7 @@ namespace host_packets {
 #pragma pack(pop)
 
     static_assert(sizeof(Imu) == 44);
-    static_assert(sizeof(GimbalState) == 16);
+    static_assert(sizeof(GimbalState) == 40);
     static_assert(sizeof(GimbalCommand) == 27);
     static_assert(sizeof(ChassisCommand) == 18);
 } // namespace host_packets

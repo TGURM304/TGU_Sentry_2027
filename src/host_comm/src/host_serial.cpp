@@ -105,19 +105,24 @@ namespace host_comm {
 
     bool Serial::process_rx() {
         if (!is_open()) return false;
+        // 非阻塞读到暂时无数据为止，限制单轮工作量以免其他回调饥饿
         std::array<std::uint8_t, 1024> buffer;
-        const auto count = ::read(port_, buffer.data(), buffer.size());
-        if (count > 0) {
-            last_rx_ = std::chrono::steady_clock::now();
-            receiver_.input({buffer.data(), static_cast<std::size_t>(count)});
-            return true;
+        for (int batch = 0; batch < 8; ++batch) {
+            const auto count = ::read(port_, buffer.data(), buffer.size());
+            if (count > 0) {
+                last_rx_ = std::chrono::steady_clock::now();
+                receiver_.input({buffer.data(), static_cast<std::size_t>(count)});
+                continue;
+            }
+            if (count < 0 && errno == EINTR) continue;
+            if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                if (std::chrono::steady_clock::now() - last_rx_ >= idle_timeout_)
+                    receiver_.expire_fragment();
+                break;
+            }
+            close();
+            return false;
         }
-        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-            if (std::chrono::steady_clock::now() - last_rx_ >= idle_timeout_)
-                receiver_.expire_fragment();
-            return true;
-        }
-        close();
-        return false;
+        return true;
     }
 } // namespace host_comm

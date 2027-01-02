@@ -7,7 +7,7 @@
 #include <unistd.h>
 
 namespace {
-    static_assert(sizeof(host_packets::GimbalState) == 16);
+    static_assert(sizeof(host_packets::GimbalState) == 40);
 #pragma pack(push, 1)
     struct Temperature {
         static constexpr std::uint16_t ID = 0x120;
@@ -38,6 +38,30 @@ namespace {
         EXPECT_EQ(+value.samples[1], 17);
         EXPECT_FALSE(receiver.receive(value));
         EXPECT_EQ(receiver.stats().overwritten, before.overwritten + 1);
+    }
+
+    TEST(Receiver, DispatchesEveryFrameAcrossReadsAndSessionReset) {
+        host_comm::Receiver receiver;
+        int delivered = 0;
+        const auto handler = [&](const Temperature &packet) {
+            EXPECT_EQ(packet.channel, 5);
+            ++delivered;
+        };
+        ASSERT_TRUE(receiver.on_packet<Temperature>(handler));
+        EXPECT_FALSE(receiver.on_packet<Temperature>(handler));
+        std::vector<std::uint8_t> batch;
+        for (int i = 0; i < 500; ++i)
+            batch.insert(batch.end(), std::begin(sample), std::end(sample));
+        receiver.input(std::span(batch).first(7));
+        receiver.input(std::span(batch).subspan(7));
+        EXPECT_EQ(delivered, 500);
+        receiver.input(std::span(sample).first(7));
+        receiver.reset_session();
+        receiver.input(std::span(sample).subspan(7));
+        receiver.input(sample);
+        EXPECT_EQ(delivered, 501);
+        EXPECT_EQ(receiver.stats().received, 501u);
+        EXPECT_EQ(receiver.stats().overwritten, 0u);
     }
 
     TEST(Receiver, SkipsWrongLengthAndRecoversAfterBadCRC) {

@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import threading
 import unittest
 
 import rclpy
@@ -19,23 +20,24 @@ from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import TwistStamped
 from interfaces.msg import ConnectionState, GimbalAngleRequest, MotionRequest
 from rclpy.duration import Duration
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
 
 EXECUTABLE = os.environ['HOST_COMM_TEST_EXECUTABLE']
 
 
-def imu_frame(timestamp, *, invalid=False, orientation=(1.0, 0.0, 0.0, 0.0)):
-    accel = (float('nan') if invalid else 1.0, 2.0, 3.0)
+def imu_frame(timestamp, *, accel_x=1.0, invalid=False, orientation=(1.0, 0.0, 0.0, 0.0)):
+    accel = (float('nan') if invalid else accel_x, 2.0, 3.0)
     gyro = (4.0, 5.0, 6.0)
     payload = struct.pack('<I10f', timestamp, *accel, *gyro, *orientation)
     data = struct.pack('<HH', 0x101, len(payload)) + payload
     return b'\xa5\x5a' + data + struct.pack('<H', binascii.crc_hqx(data, 0xffff))
 
 
-def gimbal_frame(timestamp, angles=(0.4, -0.3, 0.2)):
-    payload = struct.pack('<I3f', timestamp, *angles)
-    assert len(payload) == 16
+def gimbal_frame(timestamp, angles=(0.4, -0.3, 0.2), velocities=(1.5, -2.0, 0.75),
+                 torques=(-0.5, 0.25, 1.25)):
+    payload = struct.pack('<I9f', timestamp, *angles, *velocities, *torques)
+    assert len(payload) == 40
     data = struct.pack('<HH', 0x102, len(payload)) + payload
     return b'\xa5\x5a' + data + struct.pack('<H', binascii.crc_hqx(data, 0xffff))
 
@@ -78,14 +80,15 @@ class HostCommNodeTest(unittest.TestCase):
         self.addCleanup(rclpy.shutdown)
         self.node = rclpy.create_node('host_comm_node_test')
         self.addCleanup(self.node.destroy_node)
+        telemetry = QoSProfile(depth=256, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.samples = []
         self.joints = []
         self.report = None
         self.connection = None
         self.node.create_subscription(
-            Imu, '/host_comm/imu', self.samples.append, qos_profile_sensor_data)
+            Imu, '/host_comm/imu', self.samples.append, telemetry)
         self.node.create_subscription(
-            JointState, '/joint_states', self.joints.append, qos_profile_sensor_data)
+            JointState, '/joint_states', self.joints.append, telemetry)
         self.node.create_subscription(
             DiagnosticArray, '/host_comm/status', self.on_status, 5)
         self.node.create_subscription(
@@ -271,13 +274,13 @@ class HostCommNodeTest(unittest.TestCase):
 
     def test_gimbal_feedback_maps_angles_and_rejects_invalid_data(self):
         master = self.attach_device()
-        self.start_node(('-p', 'big_yaw_feedback_available:=true'))
+        self.start_node()
         self.wait_connected()
-        # 旧版 36 字节载荷必须拒收，防止将旧字段误解释为关节角
-        old_payload = struct.pack('<I8f', 98, 1.0, 0.0, 0.0, 0.0, 0.5, 0.4, -0.3, 0.2)
-        old_data = struct.pack('<HH', 0x102, len(old_payload)) + old_payload
-        master.write(b'\xa5\x5a' + old_data + struct.pack('<H', binascii.crc_hqx(old_data, 0xffff)))
-        self.wait(lambda: self.values()['bad_length'] == '1')
+        # 拒收历史版本的载荷，避免按新布局误读
+        for count, size in enumerate((16, 36), 1):
+            old_data = struct.pack('<HH', 0x102, size) + bytes(size)
+            master.write(b'\xa5\x5a' + old_data + struct.pack('<H', binascii.crc_hqx(old_data, 0xffff)))
+            self.wait(lambda: self.values()['bad_length'] == str(count))
         self.assertEqual(len(self.joints), 0)
         frame = gimbal_frame(100)
         master.write(imu_frame(99) + frame[:10])
@@ -288,13 +291,16 @@ class HostCommNodeTest(unittest.TestCase):
         self.assertEqual(self.joints[0].name, ['chassis_joint', 'small_yaw_joint', 'pitch_joint'])
         for actual, expected in zip(self.joints[0].position, [0.4, -0.3, 0.2]):
             self.assertAlmostEqual(actual, expected)
-        self.assertEqual(len(self.joints[0].velocity), 0)
-        self.assertEqual(len(self.joints[0].effort), 0)
+        self.assertEqual(len(self.joints[0].position), 3)
+        self.assertEqual(list(self.joints[0].velocity), [1.5, -2.0, 0.75])
+        self.assertEqual(list(self.joints[0].effort), [-0.5, 0.25, 1.25])
         self.assertGreater(self.joints[0].header.stamp.sec, 0)
         master.write(gimbal_frame(101, angles=(0.0, float('nan'), 0.0)))
         self.wait(lambda: len(self.joints) == 2 and self.values()['invalid_joint_values'] == '1')
         self.assertEqual(self.joints[1].name, ['chassis_joint', 'pitch_joint'])
         self.assertEqual(list(self.joints[1].position), [0.0, 0.0])
+        self.assertEqual(list(self.joints[1].velocity), [1.5, 0.75])
+        self.assertEqual(list(self.joints[1].effort), [-0.5, 1.25])
         self.assertEqual(self.values()['last_gimbal_timestamp_ms'], '101')
         self.assertEqual(self.values()['joint_stamp_source'], 'host_receive_time')
         self.assertEqual(len(self.samples), 1)
@@ -655,11 +661,57 @@ class HostCommNodeTest(unittest.TestCase):
             self.assertGreater(packet[2], 0)
             self.assertEqual(packet[3] & 0x07, 0x03)
 
-    def test_big_yaw_placeholder_is_suppressed_when_feedback_is_unavailable(self):
+    def test_invalid_velocity_and_effort_preserve_joint_alignment(self):
         master = self.attach_device()
-        self.start_node(('-p', 'big_yaw_feedback_available:=false'))
+        self.start_node()
         self.wait_connected()
-        master.write(gimbal_frame(12, angles=(0.0, -0.3, 0.2)))
+        master.write(gimbal_frame(12, velocities=(float('inf'), 2.0, 3.0),
+                                  torques=(1.0, -0.5, float('nan'))))
         self.wait(lambda: len(self.joints) == 1)
-        self.assertEqual(self.joints[0].name, ['small_yaw_joint', 'pitch_joint'])
-        self.assertEqual(self.values()['big_yaw_feedback_available'], '0')
+        self.assertEqual(self.joints[0].name, ['small_yaw_joint'])
+        self.assertAlmostEqual(self.joints[0].position[0], -0.3)
+        self.assertEqual(list(self.joints[0].velocity), [2.0])
+        self.assertEqual(list(self.joints[0].effort), [-0.5])
+        master.write(gimbal_frame(17, torques=(float('nan'),) * 3))
+        self.wait(lambda: self.values()['invalid_joint_states'] == '1')
+        self.assertEqual(len(self.joints), 1)
+        master.write(gimbal_frame(22, angles=(7.5, 0.0, 0.0)))
+        self.wait(lambda: len(self.joints) == 2)
+        self.assertEqual(list(self.joints[1].position), [7.5, 0.0, 0.0])
+
+    def test_dual_stream_1khz(self):
+        master = self.attach_device()
+        self.start_node(('-p', 'poll_period_ms:=1'))
+        self.wait_connected()
+        self.wait(lambda: self.node.count_publishers('/joint_states') == 1)
+        self.spin_for(0.1)
+        count = 2000
+        # 将序号写入两个可观测字段，逐帧检查覆盖、重复和乱序
+        frames = [imu_frame(i, accel_x=float(i)) + gimbal_frame(i, angles=(float(i), 0., 0.))
+                  for i in range(1, count + 1)]
+
+        def transmit():
+            start = time.monotonic()
+            for i, frame in enumerate(frames):
+                time.sleep(max(0., start + i * 0.001 - time.monotonic()))
+                master.write(frame)
+
+        sender = threading.Thread(target=transmit)
+        sender.start()
+        while sender.is_alive():
+            rclpy.spin_once(self.node, timeout_sec=0.01)
+        sender.join()
+        self.wait(lambda: int(self.values()['received']) >= 2 * count)
+        self.spin_for(0.2)
+        stats = self.values()
+        print('双路测试', stats['received'], stats['published_imu'], stats['published_joint_states'],
+              stats['overwritten'], len(self.samples), len(self.joints))
+        self.assertEqual(int(stats['rx_bytes']), count * 100)
+        self.assertEqual(int(stats['received']), 2 * count)
+        self.assertEqual(int(stats['published_imu']), count)
+        self.assertEqual(int(stats['published_joint_states']), count)
+        for key in ('overwritten', 'bad_crc', 'bad_length', 'invalid_imu', 'invalid_joint_states'):
+            self.assertEqual(stats[key], '0', key)
+        expected = list(range(1, count + 1))
+        self.assertEqual([m.linear_acceleration.x for m in self.samples], expected)
+        self.assertEqual([m.position[0] for m in self.joints], expected)

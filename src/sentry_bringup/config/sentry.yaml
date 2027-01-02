@@ -28,7 +28,6 @@ host_comm:
   status_period_ms: 500  # 诊断状态发布周期，单位 ms
   imu_timeout_ms: 500  # IMU 报文超时阈值，单位 ms
   joint_timeout_ms: 500  # 关节反馈超时阈值，单位 ms
-  big_yaw_feedback_available: false  # 下位机是否回传大 Yaw 关节角
   imu_rotation_matrix: [ -1.0,  0.0, 0.0,
                           0.0, -1.0, 0.0,
                           0.0,  0.0, 1.0 ]  # IMU 安装旋转矩阵，绕 Z 轴转 180 度对齐前左上坐标系，按行排列

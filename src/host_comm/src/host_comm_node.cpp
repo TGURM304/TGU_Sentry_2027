@@ -3,11 +3,9 @@
 #include "imu_transform.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -70,9 +68,10 @@ namespace host_comm {
         HostCommNode() : Node("host_comm") {
             load_parameters();
             // 在此添加遥测发布者与对应的数据包处理函数
-            imu_publisher_ = create_publisher<ImuMessage>("~/imu", rclcpp::SensorDataQoS());
-            joint_publisher_ = create_publisher<JointMessage>("/joint_states",
-                                                              rclcpp::SensorDataQoS().keep_last(1));
+            // 为批量到达的遥测帧保留历史，兼容可靠和尽力而为两类订阅端
+            const auto telemetry_qos = rclcpp::QoS(128).reliable();
+            imu_publisher_ = create_publisher<ImuMessage>("~/imu", telemetry_qos);
+            joint_publisher_ = create_publisher<JointMessage>("/joint_states", telemetry_qos);
             status_publisher_ = create_publisher<DiagnosticArray>("~/status", 5);
             connection_publisher_ = create_publisher<ConnectionState>("~/connection", 5);
             motion_subscription_ = create_subscription<MotionRequest>(
@@ -101,7 +100,7 @@ namespace host_comm {
                 }
                 return Milliseconds(value);
             };
-            poll_period_ = period("poll_period_ms", 5);
+            poll_period_ = period("poll_period_ms", 1);
             reconnect_period_ = period("reconnect_period_ms", 1000);
             status_period_ = period("status_period_ms", 500);
             imu_timeout_ = period("imu_timeout_ms", 500);
@@ -109,8 +108,6 @@ namespace host_comm {
 
             const auto imu_frame_id =
                     declare_parameter("imu_frame_id", std::string("imu_link"), startup_only);
-            big_yaw_feedback_available_ =
-                    declare_parameter("big_yaw_feedback_available", false, startup_only);
 
             if (device_.empty() || imu_frame_id.empty()) {
                 throw std::invalid_argument("device and imu_frame_id must be nonempty");
@@ -121,13 +118,11 @@ namespace host_comm {
 
         template<typename Packet>
         void add_receiver(void (HostCommNode::*publish)(const Packet &)) {
-            Packet packet{};
-            receiver_.receive(packet);
-            receivers_.emplace_back([this, packet, publish]() mutable {
-                if (receiver_.receive(packet)) {
+            if (!receiver_.on_packet<Packet>([this, publish](const Packet &packet) {
                     (this->*publish)(packet);
-                }
-            });
+                })) {
+                throw std::logic_error("Duplicate telemetry packet ID");
+            }
         }
 
         void connection_failed(std::string error) {
@@ -171,13 +166,7 @@ namespace host_comm {
                 }
                 return;
             }
-            if (!serial_.process_rx()) {
-                connection_failed("Serial input disconnected");
-                return;
-            }
-            for (auto &receive: receivers_) {
-                receive();
-            }
+            if (!serial_.process_rx()) connection_failed("Serial input disconnected");
         }
 
         void publish_imu(const host_packets::Imu &packet) {
@@ -227,25 +216,27 @@ namespace host_comm {
         void publish_joints(const host_packets::GimbalState &packet) {
             JointMessage message;
             message.header.stamp = now();
-            constexpr std::array names{"chassis_joint", "small_yaw_joint", "pitch_joint"};
-            const std::array angles{
-                packet.big_yaw_relative_angle, packet.small_yaw_relative_angle,
-                packet.pitch_relative_angle
-            };
-            for (std::size_t index = 0; index < names.size(); ++index) {
-                if (index == 0 && !big_yaw_feedback_available_) continue;
-                if (!std::isfinite(angles[index])) {
+            const auto append_joint = [&](const char *name, float angle, float velocity, float torque) {
+                // 按关节整体校验，保证各数组的下标始终对应同一关节
+                if (!std::isfinite(angle) || !std::isfinite(velocity) || !std::isfinite(torque)) {
                     ++invalid_joint_values_;
-                    continue;
+                    return;
                 }
-                message.name.emplace_back(names[index]);
-                message.position.emplace_back(angles[index]);
-            }
+                message.name.emplace_back(name);
+                message.position.push_back(angle);
+                message.velocity.push_back(velocity);
+                message.effort.push_back(torque);
+            };
+            append_joint("chassis_joint", packet.big_yaw_relative_angle,
+                         packet.big_yaw_velocity, packet.big_yaw_torque);
+            append_joint("small_yaw_joint", packet.small_yaw_relative_angle,
+                         packet.small_yaw_velocity, packet.small_yaw_torque);
+            append_joint("pitch_joint", packet.pitch_relative_angle,
+                         packet.pitch_velocity, packet.pitch_torque);
             if (message.name.empty()) {
                 ++invalid_joint_states_;
                 return;
             }
-            // 当前报文未提供关节速度和力矩，保留对应数组为空
             const auto stamp_ns = rclcpp::Time(message.header.stamp).nanoseconds();
             if (stamp_ns <= joint_stamp_ns_) {
                 ++invalid_joint_states_;
@@ -411,8 +402,6 @@ namespace host_comm {
             add_diagnostic_number(status, "published_joint_states", published_joint_states_);
             add_diagnostic_number(status, "invalid_joint_states", invalid_joint_states_);
             add_diagnostic_number(status, "invalid_joint_values", invalid_joint_values_);
-            add_diagnostic_number(status, "big_yaw_feedback_available",
-                                  big_yaw_feedback_available_);
             add_diagnostic_number(status, "joint_timed_out",
                                   !last_gimbal_timestamp_ || time - last_joint_at_ >= joint_timeout_);
             if (last_gimbal_timestamp_) {
@@ -440,14 +429,12 @@ namespace host_comm {
         std::optional<std::uint32_t> last_mcu_timestamp_, last_gimbal_timestamp_;
         std::uint64_t sessions_{}, session_id_{}, published_imu_{}, invalid_imu_{};
         std::uint64_t published_joint_states_{}, invalid_joint_states_{}, invalid_joint_values_{};
-        bool big_yaw_feedback_available_ = false;
         bool gimbal_active_ = false;
         std::uint32_t chassis_sequence_{}, gimbal_sequence_{};
         std::uint64_t prepared_chassis_{}, prepared_gimbal_{}, rejected_motion_{};
 
         Receiver receiver_;
         Serial serial_{receiver_};
-        std::vector<std::function<void()> > receivers_;
         rclcpp::Publisher<ImuMessage>::SharedPtr imu_publisher_;
         rclcpp::Publisher<JointMessage>::SharedPtr joint_publisher_;
         rclcpp::Publisher<DiagnosticArray>::SharedPtr status_publisher_;

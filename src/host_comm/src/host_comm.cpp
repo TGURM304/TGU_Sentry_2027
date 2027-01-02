@@ -21,10 +21,10 @@ namespace host_comm {
     } // namespace
 
     bool Receiver::read(std::uint16_t id, void *out, std::size_t size) {
-        auto [it, inserted] = slots_.try_emplace(id, Slot{std::vector<std::uint8_t>(size)});
+        auto [it, inserted] = slots_.try_emplace(id, size);
         if (inserted) return false;
         auto &entry = it->second;
-        if (entry.data.size() != size) {
+        if (entry.dispatch || entry.data.size() != size) {
             ++counters_.registration_failed;
             return false;
         }
@@ -93,10 +93,14 @@ namespace host_comm {
                 ++counters_.bad_length;
             } else {
                 auto &entry = it->second;
-                if (entry.fresh) ++counters_.overwritten;
-                std::memcpy(entry.data.data(), p + 6, length);
-                entry.fresh = true;
                 ++counters_.received;
+                if (entry.dispatch) {
+                    entry.dispatch(p + 6);
+                } else {
+                    if (entry.fresh) ++counters_.overwritten;
+                    std::memcpy(entry.data.data(), p + 6, length);
+                    entry.fresh = true;
+                }
             }
             pos += total;
         }
